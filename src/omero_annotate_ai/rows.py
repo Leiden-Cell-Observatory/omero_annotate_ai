@@ -74,6 +74,10 @@ class Row(BaseModel):
     mask_iscc: str | None = Field(
         default=None, description="ISCC Image-Code of mask (provenance extra)"
     )
+    segmented_with: str | None = Field(
+        default=None,
+        description="Model and parameters that proposed the mask (pre-segmentation)",
+    )
     claimed_by: str = Field(
         default="",
         description="Session holding the unit (see omero_annotate_ai.claims)",
@@ -209,6 +213,7 @@ COLUMNS: tuple[str, ...] = (
     "mask_digest",
     "input_iscc",
     "mask_iscc",
+    "segmented_with",
     "claimed_by",
     "claimed_at",
 )
@@ -313,6 +318,7 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
             "mask_digest": r.mask_digest or "",
             "input_iscc": r.input_iscc or "",
             "mask_iscc": r.mask_iscc or "",
+            "segmented_with": r.segmented_with or "",
             "claimed_by": r.claimed_by,
             "claimed_at": r.claimed_at,
             **({"error": r.error or ""} if local else {}),
@@ -381,6 +387,7 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 mask_digest=_str(row, "mask_digest") or None,
                 input_iscc=_str(row, "input_iscc") or None,
                 mask_iscc=_str(row, "mask_iscc") or None,
+                segmented_with=_str(row, "segmented_with") or None,
                 claimed_by=_str(row, "claimed_by"),
                 claimed_at=_str(row, "claimed_at"),
                 error=_str(row, "error") or None,
@@ -390,11 +397,13 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
 
 
 def keep_local_codes(row: Row, local: Row | None) -> None:
-    """Keep the ISCC codes of ``local`` that ``row`` (from the table) lacks.
+    """Keep the ISCC codes and ``segmented_with`` of ``local`` that ``row`` (from
+    the table) lacks.
 
     A table made before the ISCC columns existed (0.5.0) returns rows without
-    codes; the local CSV still has them. A code is kept only while the pixel
-    digest it belongs to is unchanged.
+    codes, and an older one lacks ``segmented_with``; the local CSV still
+    has them. A value is kept only while the pixel digest it belongs to is
+    unchanged.
     """
     if local is None:
         return
@@ -406,6 +415,12 @@ def keep_local_codes(row: Row, local: Row | None) -> None:
         row.input_iscc = local.input_iscc
     if not row.mask_iscc and local.mask_iscc and row.mask_digest == local.mask_digest:
         row.mask_iscc = local.mask_iscc
+    if (
+        not row.segmented_with
+        and local.segmented_with
+        and row.mask_digest == local.mask_digest
+    ):
+        row.segmented_with = local.segmented_with
 
 
 # --- Reports --------------------------------------------------------------------

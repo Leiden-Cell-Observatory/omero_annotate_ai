@@ -46,6 +46,7 @@ STRING_WIDTHS: dict[str, int] = {
     "mask_digest": 64,
     "input_iscc": 64,
     "mask_iscc": 64,
+    "segmented_with": 512,
     "claimed_by": 160,
     "claimed_at": 40,
 }

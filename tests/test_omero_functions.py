@@ -685,6 +685,25 @@ class TestTrackingTableModule:
         assert added == {"annotation_id": ["c"], "processed": [False], "Roi": [0]}
         table.close.assert_called_once()
 
+    def test_write_rows_ignores_columns_the_table_lacks(self):
+        # A table made before segmented_with existed: the new column is not written.
+        from omero_annotate_ai.omero import tracking_table as tt
+
+        table = self._table(["a"])
+        df = pd.DataFrame(
+            {
+                "annotation_id": ["a", "b"],
+                "processed": [True, True],
+                "roi_id": [3, 4],
+                "segmented_with": ["stardist:x", "stardist:x"],
+            }
+        )
+        with patch.object(tt, "_open", return_value=table):
+            assert tt.write_rows(Mock(), 7, df) == {"updated": 1, "added": 1}
+        updated = {c.name for c in table.update.call_args.args[0].columns}
+        added = {c.name for c in table.addData.call_args.args[0]}
+        assert "segmented_with" not in updated | added
+
     def test_too_long_string_is_refused_before_writing(self):
         from omero_annotate_ai.omero import tracking_table as tt
 

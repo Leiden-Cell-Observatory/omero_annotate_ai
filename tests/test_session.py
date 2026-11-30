@@ -298,6 +298,71 @@ def local_rows(ts):
     return pd.read_csv(ts.bundle_dir / "tracking_table.csv").set_index("annotation_id")
 
 
+PROPOSAL = "stardist:2D_versatile_fluo prob_thresh=0.5"
+
+
+@pytest.mark.unit
+class TestSegmentedWith:
+    def test_commit_records_segmented_with(self, tmp_path):
+        pipeline, omero = ready_pipeline(tmp_path)
+        session = pipeline.start_session()
+        batch = session.next_batch()
+        first = batch.items[0].annotation_id
+
+        session.commit(batch, masks_for(batch), segmented_with={first: PROPOSAL})
+
+        by_id = {r.annotation_id: r for r in pipeline.rows}
+        assert by_id[first].segmented_with == PROPOSAL
+        assert by_id[batch.items[1].annotation_id].segmented_with is None
+        assert local_rows(pipeline).loc[first, "segmented_with"] == PROPOSAL
+        table = omero.tables[pipeline.table_id].set_index("annotation_id")
+        assert table.loc[first, "segmented_with"] == PROPOSAL
+
+    def test_commit_without_proposal_keeps_earlier_value(self, tmp_path):
+        ts, _, _ = annotated_set(tmp_path, n_images=1)
+        (row,) = ts.rows
+        row.segmented_with = PROPOSAL
+        session = ts.start_session(review=True)
+        batch = session.next_batch()
+        result = {}
+        batch.mask_dir.mkdir(parents=True, exist_ok=True)
+        for position, item in enumerate(batch.items):
+            path = batch.mask_dir / f"seg_{position:05}.tif"
+            tifffile.imwrite(path, edited(item.pixels, item.initial_mask))
+            result[item.annotation_id] = path
+        session.commit(batch, result)
+        assert ts.rows[0].segmented_with == PROPOSAL
+
+    def _review(self, ts, change, segmented_with):
+        session = ts.start_session(review=True)
+        batch = session.next_batch()
+        batch.mask_dir.mkdir(parents=True, exist_ok=True)
+        result = {}
+        for position, item in enumerate(batch.items):
+            path = batch.mask_dir / f"seg_{position:05}.tif"
+            mask = (
+                edited(item.pixels, item.initial_mask) if change else item.initial_mask
+            )
+            tifffile.imwrite(path, mask)
+            result[item.annotation_id] = path
+        ids = {item.annotation_id: segmented_with for item in batch.items}
+        return session.commit(batch, result, segmented_with=ids)
+
+    def test_unchanged_review_keeps_segmented_with(self, tmp_path):
+        ts, _, _ = annotated_set(tmp_path, n_images=1)
+        report = self._review(ts, change=False, segmented_with=PROPOSAL)
+        assert report.unchanged and not report.committed
+        assert ts.rows[0].segmented_with is None
+
+    def test_revised_review_records_segmented_with(self, tmp_path):
+        ts, _, omero = annotated_set(tmp_path, n_images=1)
+        report = self._review(ts, change=True, segmented_with=PROPOSAL)
+        assert report.committed
+        assert ts.rows[0].segmented_with == PROPOSAL
+        table = omero.tables[ts.table_id].set_index("annotation_id")
+        assert table.loc[ts.rows[0].annotation_id, "segmented_with"] == PROPOSAL
+
+
 @pytest.mark.unit
 class TestExclude:
     def test_excluded_unit_is_done_without_uploads(self, tmp_path):
