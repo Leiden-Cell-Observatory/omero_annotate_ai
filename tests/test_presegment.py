@@ -1,0 +1,117 @@
+"""The optional Pre-segment dock (napari-multi-segmenter) next to micro-SAM.
+
+These tests use the real widget with a stub model runner, so no model environment is
+needed. They need a checkout of napari-multi-segmenter on PYTHONPATH and are skipped
+without one.
+"""
+
+from __future__ import annotations
+
+import threading
+
+import numpy as np
+import pytest
+
+from omero_annotate_ai import presegment
+
+
+def test_available_is_false_without_the_package(monkeypatch):
+    monkeypatch.setattr(presegment.importlib.util, "find_spec", lambda name: None)
+    assert presegment.available() is False
+
+
+segmenter = pytest.importorskip("napari_multi_segmenter")
+widget_module = pytest.importorskip("napari_multi_segmenter._widget")
+
+
+class StubRunner:
+    """Stands in for the Appose workers: one object, labelled 1, in every block."""
+
+    gate: threading.Event | None = None
+
+    def run(self, name, pixels, params):
+        if StubRunner.gate is not None:
+            StubRunner.gate.wait(timeout=10)
+        labels = np.zeros(pixels.shape, np.uint32)
+        labels[2:6, 2:6] = 1
+        return labels
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def viewer(make_napari_viewer, monkeypatch):
+    monkeypatch.setattr(widget_module, "Presegmenter", StubRunner)
+    StubRunner.gate = None
+    v = make_napari_viewer()
+    v.add_image(np.zeros((16, 16), np.float32), name="image")
+    v.add_labels(np.zeros((16, 16), np.uint32), name="auto_segmentation")
+    return v
+
+
+IMAGES = {"a1": np.zeros((16, 16), np.float32), "a2": np.ones((16, 16), np.float32)}
+
+
+def _attach(viewer):
+    ids = {id(pixels): name for name, pixels in IMAGES.items()}
+    viewer.layers["image"].data = IMAGES["a1"]
+    tracker = presegment.PresegmentTracker()
+    tracker.attach(viewer, ids.get)
+    return tracker
+
+
+def _expected(tracker):
+    widget = tracker.widget
+    return segmenter.describe(widget.model.value, widget._params())
+
+
+def test_attach_docks_the_widget_on_the_image_layer(viewer):
+    tracker = _attach(viewer)
+    assert tracker.widget.image.value is viewer.layers["image"]
+    assert "Pre-segment" in viewer.window._dock_widgets
+
+
+def test_proposal_is_recorded_for_the_shown_image(viewer, qtbot):
+    tracker = _attach(viewer)
+    tracker.widget._clicked()
+    qtbot.waitUntil(lambda: tracker.segmented_with("a1") is not None, timeout=10_000)
+    assert tracker.segmented_with("a1") == _expected(tracker)
+    assert viewer.layers["auto_segmentation"].data.max() == 1
+    assert tracker.collected() == {"a1": _expected(tracker)}
+
+
+def test_proposal_follows_the_image_it_was_made_on(viewer, qtbot):
+    tracker = _attach(viewer)
+    tracker.widget._clicked()
+    qtbot.waitUntil(lambda: tracker.segmented_with("a1") is not None, timeout=10_000)
+    viewer.layers["image"].data = IMAGES["a2"]
+    assert tracker.segmented_with("a2") is None
+    viewer.layers["image"].data = IMAGES["a1"]
+    assert tracker.segmented_with("a1") == _expected(tracker)
+
+
+def test_late_proposal_goes_to_the_image_it_started_on(viewer, qtbot):
+    tracker = _attach(viewer)
+    StubRunner.gate = threading.Event()
+    tracker.widget._clicked()
+    viewer.layers["image"].data = IMAGES["a2"]  # the user moves on before it returns
+    StubRunner.gate.set()
+    qtbot.waitUntil(lambda: tracker.collected() != {}, timeout=10_000)
+    assert set(tracker.collected()) == {"a1"}
+
+
+def test_auto_segmentation_is_emptied_on_image_change(viewer):
+    tracker = _attach(viewer)
+    viewer.layers["auto_segmentation"].data[3, 3] = 5
+    viewer.layers["image"].data = IMAGES["a2"]
+    assert viewer.layers["auto_segmentation"].data.max() == 0
+    tracker.detach()
+
+
+def test_detach_twice_is_safe(viewer):
+    tracker = _attach(viewer)
+    tracker.detach()
+    tracker.detach()
+    assert "Pre-segment" not in viewer.window._dock_widgets
+    presegment.PresegmentTracker().detach()  # never attached

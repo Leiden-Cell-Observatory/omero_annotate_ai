@@ -64,6 +64,11 @@ napari = [
     "micro-sam>=1.8,<1.9",
     "qtpy>=2.4",
 ]
+# Optional Pre-segment dock (Cellpose / StarDist proposals) next to micro-SAM. The
+# model environments come from a checkout of that repository (SEGMENTER_ENVS).
+presegment = [
+    "napari-multi-segmenter @ git+https://github.com/maartenpaul/napari-multi-segmenter.git",
+]
 dev = [
     "pytest>=6.0",
     "pytest-cov>=2.0",
@@ -199,6 +204,9 @@ pre-commit = ">=4.7.0,<5"
 ruff = ">=0.17.4,<0.18"
 pyright = ">=1.1.414,<2"
 pytest-qt = ">=4.4,<5"
+# Imported by napari-multi-segmenter (the optional Pre-segment dock); its tests put a
+# checkout of that repository on PYTHONPATH and are skipped without one.
+appose = ">=0.12,<0.13"
 
 # Documentation feature
 [tool.pixi.feature.docs.dependencies]
