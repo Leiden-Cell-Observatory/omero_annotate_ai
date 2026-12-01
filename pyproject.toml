@@ -254,7 +254,9 @@ bioimage-annotation-schema = { git = "https://github.com/Leiden-Cell-Observatory
 [tool.pixi.tasks]
 # Testing
 test = {cmd = "pytest tests/ -v"}
-test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker)\""}
+test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or napari)\""}
+# Qt/napari dock tests (headless); CI runs them on Linux only. Run them locally too.
+test-gui = {cmd = "pytest tests/ -v -m napari"}
 test-cov = { cmd = "pytest tests/ --cov=omero_annotate_ai --cov-report=xml" }
 
 # Git hooks (run once per clone): ruff + nbstripout on commit, and the nbstripout git

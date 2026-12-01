@@ -122,9 +122,14 @@ folder into the agent's skills folder (`~/.claude/skills/` for Claude Code).
 git clone https://github.com/Leiden-Cell-Observatory/omero_annotate_ai.git
 cd omero_annotate_ai
 pixi install
-pixi run -e dev pytest tests/      # tests
+pixi run -e dev test-unit          # tests without OMERO and without napari (as CI on all OSes)
+pixi run -e dev test-gui           # napari dock tests, headless (CI: Linux only)
 pixi run -e docs docs-serve        # this documentation, live at http://localhost:8000
 ```
+
+Before merging a change to the napari dock, run it once with real micro-SAM and real
+models on a GPU machine: `scripts/check_dock_gpu.py <set folder>` (see its docstring;
+it needs napari-multi-segmenter and `SEGMENTER_ENVS`). It works on a copy of the set.
 
 `pixi install` picks the CUDA build of PyTorch when it finds an NVIDIA driver for CUDA
 12.8 or newer, and the CPU build otherwise. It needs pixi 0.84 or newer
