@@ -18,6 +18,9 @@ Newest first. The full list of pull requests per version is on
   parameters that proposed an image's objects are saved per image (new column
   `segmented_with`; older tables are written without it) and the exported set lists
   them as tools, with the method semi-automatic.
+- **Webclient address of the server.** `omero_server.web_url` in a config template is
+  kept when the set is created on that server (host and database ID still come from the
+  connection), so the exported description links to OMERO.web.
 - **Agent skill** in `skills/omero-annotate-ai`: helps coding agents (Claude Code, Codex,
   Cursor, ...) set up, run and debug omero-annotate-ai. See the README.
 - **Finding data in the widgets.** The workflow and training-data widgets pick

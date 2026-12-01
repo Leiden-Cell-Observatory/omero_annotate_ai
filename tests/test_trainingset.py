@@ -32,6 +32,26 @@ class TestCreate:
         ts = create_set(config, source, omero, tmp_path / "home")
         assert ts._config.omero_server.host == "fake.omero:4064"
 
+    def test_web_url_of_the_template_is_kept(self, tmp_path):
+        # The connection gives host and database; the webclient address only the
+        # template can give.
+        config, source, omero = omero_set(tmp_path)
+        config.omero_server = bas.OmeroServer(
+            host="fake.omero", web_url="https://fake.omero/webclient/"
+        )
+        ts = create_set(config, source, omero, tmp_path / "home")
+        saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")
+        assert saved.omero_server.host == "fake.omero:4064"
+        assert saved.omero_server.web_url == "https://fake.omero/webclient/"
+
+    def test_web_url_of_another_server_is_dropped(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        config.omero_server = bas.OmeroServer(
+            host="old.example.org:4064", web_url="https://old.example.org/webclient/"
+        )
+        ts = create_set(config, source, omero, tmp_path / "home")
+        assert ts._config.omero_server.web_url is None
+
     def test_omero_set_gets_table_folder_and_published_config(self, tmp_path):
         ts, _, omero = new(tmp_path)
 
