@@ -68,6 +68,12 @@ jobs:
         
     - name: Run unit tests
       run: pixi run -e dev test-unit
+
+    # Qt windows with background threads crash on headless macOS runners; the napari
+    # dock tests run on Linux here and locally with `pixi run -e dev test-gui`.
+    - name: napari dock tests (Linux only)
+      if: matrix.os == 'ubuntu-latest'
+      run: pixi run -e dev test-gui
       
     - name: Start test OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'

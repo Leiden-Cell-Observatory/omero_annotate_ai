@@ -17,6 +17,8 @@ from omero_annotate_ai import presegment
 # Tests that need no napari-multi-segmenter: test_presegment_optional.py
 
 
+pytestmark = pytest.mark.napari
+
 segmenter = pytest.importorskip("napari_multi_segmenter")
 widget_module = pytest.importorskip("napari_multi_segmenter._widget")
 

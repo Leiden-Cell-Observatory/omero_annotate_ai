@@ -2,7 +2,6 @@
 
 import inspect
 import os
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -142,11 +141,6 @@ def _start(widget, qtbot) -> None:
     )
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="Qt widgets with background threads segfault on headless GitHub macOS "
-    "runners (not reproduced on Linux/Windows); run these locally on macOS",
-)
 class TestDock:
     """The annotate loop end to end on the real core; only micro-SAM is faked."""
 
@@ -937,10 +931,6 @@ def _browsable(conn, containers=((1, "nuclei dataset"), (2, "other data"))):
     return conn
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="see TestDock",
-)
 class TestWizard:
     """Server -> Data -> New training set -> annotate, on the fakes."""
 
@@ -1113,10 +1103,6 @@ class TestWizard:
 
 
 @pytest.mark.docker
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="see TestDock",
-)
 class TestDockOnOmero:
     """The dock against the Docker test OMERO: annotate, then review, same set."""
 
@@ -1466,10 +1452,6 @@ def test_manifest_is_valid_and_points_at_the_widget():
     assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="see TestDock",
-)
 def test_teardown_detaches_the_tracker(make_napari_viewer):
     from omero_annotate_ai.napari_plugin._controller import MicroSamController
 
@@ -1485,10 +1467,6 @@ def test_teardown_detaches_the_tracker(make_napari_viewer):
     assert Tracker.detached == 1
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="see TestDock",
-)
 def test_micro_sam_dock_gets_the_spare_height(make_napari_viewer, qtbot):
     # napari stretches every side dock, so the OMERO dock above micro-SAM took half
     # the column (an empty area) and micro-SAM's widget had to scroll.
@@ -1503,10 +1481,6 @@ def test_micro_sam_dock_gets_the_spare_height(make_napari_viewer, qtbot):
     qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
 
 
-@pytest.mark.skipif(
-    sys.platform == "darwin" and bool(os.environ.get("CI")),
-    reason="see TestDock",
-)
 def test_spare_height_after_the_dock_above_got_shorter(make_napari_viewer, qtbot):
     # The OMERO dock's start page is tall; Qt keeps a dock's minimum height at the
     # tallest content it had, so after switching to the short annotate page the dock

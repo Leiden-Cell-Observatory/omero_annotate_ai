@@ -169,7 +169,8 @@ git clone https://github.com/Leiden-Cell-Observatory/omero_annotate_ai.git
 cd omero_annotate_ai
 pixi install                         # default env: everything to run the notebooks (CUDA PyTorch if an NVIDIA GPU is found)
 pixi run -e dev install-hooks        # once per clone: ruff hook + nbstripout hook and git filter
-pixi run -e dev pytest tests/        # dev env adds test, lint and type-check tools
+pixi run -e dev test-unit            # tests without OMERO and without napari (as CI on all OSes)
+pixi run -e dev test-gui             # napari dock tests, headless (CI: Linux only)
 ```
 
 Issues and pull requests are welcome on [GitHub](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/issues).
