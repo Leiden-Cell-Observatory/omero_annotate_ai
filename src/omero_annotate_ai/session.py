@@ -176,6 +176,7 @@ def commit_unit(
     annotation: Row,
     mask_source: Path,
     session: int,
+    segmented_with: str | None = None,
 ) -> bool:
     """Save one unit's mask: steps 1-3 of the write order (see the module docstring).
 
@@ -189,6 +190,8 @@ def commit_unit(
     annotation.mask_digest = file_digest(target)
     annotation.mask_iscc = file_code(target, mask=True)
     annotation.session = session
+    if segmented_with is not None:
+        annotation.segmented_with = segmented_with
     annotation.error = None
     annotation.claimed_by = annotation.claimed_at = ""  # the table write releases it
     annotation.mark_processed(annotation_type=training_set.annotation_type)
@@ -213,7 +216,11 @@ def _same_labels(reviewed: Path, saved: Path) -> bool:
 
 
 def review_unit(
-    training_set: TrainingSet, annotation: Row, mask_source: Path, session: int
+    training_set: TrainingSet,
+    annotation: Row,
+    mask_source: Path,
+    session: int,
+    segmented_with: str | None = None,
 ) -> Literal["revised", "unchanged", "failed"]:
     """Save a reviewed mask: replace the unit's mask and uploads if it changed."""
     digest = file_digest(mask_source)
@@ -231,6 +238,8 @@ def review_unit(
     annotation.mask_digest = digest
     annotation.mask_iscc = file_code(target, mask=True)
     annotation.session = session
+    if segmented_with is not None:
+        annotation.segmented_with = segmented_with
     annotation.error = None
     annotation.claimed_by = annotation.claimed_at = ""
     annotation.mark_processed(annotation_type=training_set.annotation_type)
@@ -398,12 +407,15 @@ class AnnotationSession:
         result: Mapping[str, Path],
         *,
         publish_config: bool = True,
+        segmented_with: Mapping[str, str] | None = None,
     ) -> BatchReport:
         """Save the masks in ``result`` (``{annotation_id: file}``), then update the table.
 
         ``result`` may cover part of the batch, and a unit already committed is
         skipped, so calling this again is safe. A unit this session excluded is
-        saved as a normal annotation. With ``publish_config=False`` the config on
+        saved as a normal annotation. ``segmented_with`` (``{annotation_id: text}``)
+        records which model proposed a saved mask; units without an entry keep
+        their earlier value. With ``publish_config=False`` the config on
         OMERO is only replaced at :meth:`finish`.
 
         Raises:
@@ -424,14 +436,15 @@ class AnnotationSession:
         for done, annotation_id in enumerate(todo, start=1):
             check_cancel(self._set, self._cancel, "upload")
             row, mask = by_id[annotation_id], result[annotation_id]
+            proposed = (segmented_with or {}).get(annotation_id)
             if self._saved_elsewhere(row, mask):
                 outcome["conflict"].append(annotation_id)
             elif self.review:
-                outcome[review_unit(self._set, row, mask, self.session)].append(
-                    annotation_id
-                )
+                outcome[
+                    review_unit(self._set, row, mask, self.session, proposed)
+                ].append(annotation_id)
             else:
-                ok = commit_unit(self._set, row, mask, self.session)
+                ok = commit_unit(self._set, row, mask, self.session, proposed)
                 outcome["revised" if ok else "failed"].append(annotation_id)
             waiting.discard(annotation_id)
             self._set.events(Progress("upload", done, len(todo)))
@@ -520,7 +533,12 @@ class AnnotationSession:
         )
 
     def revise(
-        self, annotation_id: str, mask: Path, *, publish_config: bool = True
+        self,
+        annotation_id: str,
+        mask: Path,
+        *,
+        publish_config: bool = True,
+        segmented_with: str | None = None,
     ) -> Literal["revised", "unchanged", "failed", "conflict"]:
         """Replace the saved mask of a unit saved in this session (the annotator
         went back to it), as a review would: an unchanged mask keeps its upload.
@@ -538,7 +556,7 @@ class AnnotationSession:
             if theirs is not None and theirs.label_id != row.label_id:
                 self._take_theirs(theirs, Path(mask))
                 return "conflict"
-        outcome = review_unit(self._set, row, Path(mask), self.session)
+        outcome = review_unit(self._set, row, Path(mask), self.session, segmented_with)
         if outcome == "revised":
             if annotation_id not in self._counted:  # a review first left unchanged
                 self._counted.add(annotation_id)

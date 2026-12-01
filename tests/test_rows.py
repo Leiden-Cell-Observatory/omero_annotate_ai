@@ -7,6 +7,7 @@ from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     OMERO_ID_UNSET,
     Row,
+    keep_local_codes,
     progress_summary,
     rows_from_frame,
     rows_to_frame,
@@ -82,6 +83,27 @@ class TestCodec:
         assert frame.loc[0, "well_metadata"] == '{"compound": "DMSO"}'
         (again,) = rows_from_frame(frame)
         assert again == row
+
+    def test_row_round_trips_segmented_with_through_the_dataframe(self):
+        row = _zarr_row(
+            processed=True, segmented_with="stardist:2D_versatile_fluo pmin=1"
+        )
+        frame = rows_to_frame([row])
+        assert frame.loc[0, "segmented_with"] == "stardist:2D_versatile_fluo pmin=1"
+        (again,) = rows_from_frame(frame)
+        assert again.segmented_with == "stardist:2D_versatile_fluo pmin=1"
+        (plain,) = rows_from_frame(rows_to_frame([_zarr_row()]))
+        assert plain.segmented_with is None
+
+    def test_old_table_keeps_the_local_segmented_with(self):
+        # A table without the column returns rows without it; the local CSV has it.
+        local = _zarr_row(mask_digest="d", segmented_with="stardist:x")
+        theirs = _zarr_row(mask_digest="d")
+        keep_local_codes(theirs, local)
+        assert theirs.segmented_with == "stardist:x"
+        other_mask = _zarr_row(mask_digest="e")
+        keep_local_codes(other_mask, local)
+        assert other_mask.segmented_with is None
 
     def test_unset_ids_are_zero_on_the_table_and_none_back(self):
         frame = rows_to_frame([Row(image_id=5, image_name="a", annotation_id="x")])

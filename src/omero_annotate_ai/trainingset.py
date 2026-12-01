@@ -1353,7 +1353,11 @@ class TrainingSet:
         annotator = annotator if annotator is not None else MicroSamAnnotator()
         try:
             while (batch := session.next_batch()) is not None:
-                session.commit(batch, annotator.annotate(batch))
+                result = annotator.annotate(batch)
+                # Optional: which model proposed each mask (MicroSamAnnotator with
+                # the Segment with model dock, see presegment.py).
+                proposed = getattr(annotator, "segmented_with", None)
+                session.commit(batch, result, segmented_with=proposed)
                 session.release(batch)
         except BaseException:
             session.finish(status="interrupted")

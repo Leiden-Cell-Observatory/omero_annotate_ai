@@ -49,6 +49,7 @@ class FakeController:
         self.mask = np.zeros((16, 16), np.uint32)
         self.torn_down = False
         self.conflict: str | None = None
+        self.tracker = None  # the Segment with model tracker, when a test gives one
 
     def check_layers(self) -> None:
         # A fresh exception each time: a stored one keeps its traceback (and with it
@@ -192,6 +193,82 @@ class TestDock:
             [h for h in controller.held if h is not None], controller.shown, strict=True
         ):
             assert held is shown
+
+    class FakeTracker:
+        """Stands in for presegment.PresegmentTracker: proposals per annotation ID."""
+
+        def __init__(self, values):
+            self.values = values
+            self.detached = False
+
+        def segmented_with(self, annotation_id):
+            return self.values.get(annotation_id)
+
+        def detach(self):
+            self.detached = True
+
+    def test_accept_passes_segmented_with_for_the_accepted_image(
+        self, tmp_path, make_dock, qtbot
+    ):
+        ts, source, _, home = _make_set(tmp_path, "local")
+        widget, controller, _ = make_dock(home, source)
+        _start(widget, qtbot)
+        first = widget._batch.items[0].annotation_id
+        controller.tracker = self.FakeTracker({first: "stardist:x pmin=1"})
+
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 1, timeout=5000)
+        controller.mask[2:6, 2:6] = 2
+        widget.accept_button.click()
+
+        def saved() -> bool:
+            return sum(r.processed for r in widget._session._set.rows) == 2
+
+        qtbot.waitUntil(saved, timeout=5000)
+        values = {r.annotation_id: r.segmented_with for r in widget._session._set.rows}
+        assert values[first] == "stardist:x pmin=1"
+        assert sorted(v or "" for v in values.values()) == ["", "", "stardist:x pmin=1"]
+
+    def test_revised_image_records_segmented_with(self, tmp_path, make_dock, qtbot):
+        ts, source, omero, home = _make_set(tmp_path, "omero")
+        widget, controller, _ = make_dock(home, source, omero, conn=omero.conn())
+        _start(widget, qtbot)
+        first = widget._batch.items[0].annotation_id
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 1, timeout=5000)
+        controller.tracker = self.FakeTracker({first: "cellpose4:pretrained"})
+
+        widget.prev_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 0, timeout=5000)
+        controller.mask[2:6, 2:6] = 3
+        widget.accept_button.click()
+
+        def recorded() -> bool:
+            row = next(r for r in widget._session._set.rows if r.annotation_id == first)
+            return row.segmented_with == "cellpose4:pretrained"
+
+        qtbot.waitUntil(recorded, timeout=5000)
+
+    def test_shown_context_channels_map_to_their_unit(self, tmp_path, make_dock):
+        _, source, _, home = _make_set(tmp_path, "local")
+        widget, _, _ = make_dock(home, source)
+        pixels, h2b = np.zeros((4, 4)), np.ones((4, 4))
+        widget._register_shown(pixels, "u1", {"H2B": h2b})
+        assert widget._shown_ids[id(pixels)] == "u1"
+        assert widget._shown_ids[id(h2b)] == "u1"
+
+    def test_accept_without_tracker_passes_nothing(self, tmp_path, make_dock, qtbot):
+        ts, source, _, home = _make_set(tmp_path, "local")
+        widget, controller, _ = make_dock(home, source)
+        _start(widget, qtbot)
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(
+            lambda: any(r.processed for r in widget._session._set.rows), timeout=5000
+        )
+        assert all(r.segmented_with is None for r in widget._session._set.rows)
 
     def test_omero_set_uploads_each_accepted_image_once(
         self, tmp_path, make_dock, qtbot
@@ -1387,3 +1464,66 @@ def test_manifest_is_valid_and_points_at_the_widget():
     module, _, attr = (command.python_name or "").partition(":")
     widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
     assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" and bool(os.environ.get("CI")),
+    reason="see TestDock",
+)
+def test_teardown_detaches_the_tracker(make_napari_viewer):
+    from omero_annotate_ai.napari_plugin._controller import MicroSamController
+
+    class Tracker:
+        detached = 0
+
+        def detach(self):
+            Tracker.detached += 1
+
+    controller = MicroSamController(make_napari_viewer(), tracker=Tracker())
+    assert controller.tracker is not None
+    controller.teardown()
+    assert Tracker.detached == 1
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" and bool(os.environ.get("CI")),
+    reason="see TestDock",
+)
+def test_micro_sam_dock_gets_the_spare_height(make_napari_viewer, qtbot):
+    # napari stretches every side dock, so the OMERO dock above micro-SAM took half
+    # the column (an empty area) and micro-SAM's widget had to scroll.
+    from qtpy.QtWidgets import QLabel
+
+    from omero_annotate_ai.napari_plugin._controller import give_spare_height
+
+    viewer = make_napari_viewer(show=True)
+    above = viewer.window.add_dock_widget(QLabel("buttons"), name="top", area="right")
+    below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
+    give_spare_height(viewer, below)  # straight after docking, as the controller does
+    qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin" and bool(os.environ.get("CI")),
+    reason="see TestDock",
+)
+def test_spare_height_after_the_dock_above_got_shorter(make_napari_viewer, qtbot):
+    # The OMERO dock's start page is tall; Qt keeps a dock's minimum height at the
+    # tallest content it had, so after switching to the short annotate page the dock
+    # could not shrink and micro-SAM still got only half the column.
+    from qtpy.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    from omero_annotate_ai.napari_plugin._controller import give_spare_height
+
+    viewer = make_napari_viewer(show=True)
+    viewer.window._qt_window.resize(1200, 1000)
+    content = QWidget()
+    page = QLabel("start page")
+    page.setMinimumHeight(450)
+    QVBoxLayout(content).addWidget(page)
+    above = viewer.window.add_dock_widget(content, name="top", area="right")
+    qtbot.wait(100)
+    page.setMinimumHeight(20)  # the short annotate page
+    below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
+    give_spare_height(viewer, below)
+    qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)

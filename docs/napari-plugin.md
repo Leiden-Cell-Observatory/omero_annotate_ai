@@ -103,6 +103,15 @@ many images are being annotated elsewhere. Your own claims never block you, for
 example after a dropped connection. An image another computer saved first is not
 uploaded again: your mask is kept in the set folder and the plugin names the file.
 
+## Segment with model: Cellpose or StarDist
+
+With napari-multi-segmenter installed
+(`pip install git+https://github.com/maartenpaul/napari-multi-segmenter.git`, and `SEGMENTER_ENVS` pointing at the `envs` folder of a checkout where its `./setup.sh`
+ran), a **Segment with model** dock opens (left, below the layer list) on the first image. Pick a model,
+press *Run model*, commit the proposal in micro-SAM, correct it and Accept. The model
+and its parameters are saved with the image (`segmented_with`); see
+[Annotate with micro-SAM](tutorials/microsam-annotation-pipeline.md#start-from-cellpose-or-stardist-segment-with-model).
+
 ## Known limits
 
 - Annotating is 2D only: a 3D set can be made in the dock but is annotated with the

@@ -24,6 +24,7 @@ from omero_annotate_ai.schema_export import (
     SPLIT_REPORT_FILE,
     annotation_records,
     annotation_set,
+    presegment_tools,
     write_schema_documents,
     write_split_report,
 )
@@ -252,6 +253,52 @@ class TestSchemaDocuments:
         (tool,) = annotation_set(config).methodology.tools
         assert (tool.name, tool.model.name) == ("micro-sam", "vit_b_lm")
 
+    @staticmethod
+    def _rows(*values):
+        return [
+            Row(
+                image_uri="omero:image:1",
+                image_name="a",
+                annotation_id=f"a_{i}",
+                segmented_with=value,
+            )
+            for i, value in enumerate(values)
+        ]
+
+    def test_presegment_tools_one_per_distinct_value(self):
+        rows = self._rows(
+            "stardist:2D_versatile_fluo prob_thresh=0.5 pmin=1",
+            "stardist:2D_versatile_fluo prob_thresh=0.5 pmin=1",
+            "cellpose4:cp_nuclei#0123456789ab diameter=30",
+            None,
+        )
+        tools = presegment_tools(rows)
+        assert [(t.name, t.mode, t.model.name) for t in tools] == [
+            ("stardist", "automatic", "2D_versatile_fluo"),
+            ("cellpose4", "automatic", "cp_nuclei#0123456789ab"),
+        ]
+        assert tools[0].parameters == {"prob_thresh": 0.5, "pmin": 1.0}
+
+    def test_annotation_set_becomes_semi_automatic_with_proposals(self):
+        config = create_default_config()
+        config.methodology.method = "manual"
+        exported = annotation_set(config, self._rows("stardist:x pmin=1")).methodology
+        assert exported.method == "semi_automatic"
+        assert [t.name for t in exported.tools] == ["micro-sam", "stardist"]
+
+    def test_annotation_set_without_proposals_is_unchanged(self):
+        config = create_default_config()
+        config.methodology.method = "manual"
+        exported = annotation_set(config, self._rows(None)).methodology
+        assert exported.method == "manual"
+        assert [t.name for t in exported.tools] == ["micro-sam"]
+
+    def test_automatic_method_is_not_downgraded(self):
+        config = create_default_config()
+        config.methodology.method = "automatic"
+        exported = annotation_set(config, self._rows("stardist:x")).methodology
+        assert exported.method == "automatic"
+
     def test_publication_address_is_exported(self):
         config = create_default_config()
         config.url = "https://doi.org/10.5281/zenodo.0000000"
@@ -270,6 +317,15 @@ class TestSchemaDocuments:
         assert read_set(set_path).schema_version == "0.1.0"
         assert read_records(records_path)[0].status == "pending"
         assert (tmp_path / SPLIT_REPORT_FILE).is_file()
+
+    def test_documents_with_proposals_pass_the_schema(self, tmp_path):
+        config = create_default_config()
+        config.omero_server = bas.OmeroServer(host="omero.example.org:4064")
+        rows = self._rows("stardist:2D_versatile_fluo prob_thresh=0.5", None)
+        set_path, _ = write_schema_documents(config, rows, tmp_path)
+        methodology = read_set(set_path).methodology
+        assert methodology.method == "semi_automatic"
+        assert methodology.tools[-1].parameters == {"prob_thresh": 0.5}
 
     def test_split_report_leaves_excluded_units_out(self, tmp_path):
         config = create_default_config()

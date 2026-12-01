@@ -43,7 +43,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "typing-extensions>=4.0.0",
     "ezomero>=3.1.0",
-    "opencv-python",
+    "opencv-python-headless",  # no Qt plugins: the full wheel breaks napari on Linux
     "tifffile",
     "bioimage-annotation-schema",
 ]
@@ -64,6 +64,8 @@ napari = [
     "micro-sam>=1.8,<1.9",
     "qtpy>=2.4",
 ]
+# The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
+# dependencies given by URL. Install it from git next to this package; see the docs.
 dev = [
     "pytest>=6.0",
     "pytest-cov>=2.0",
@@ -210,6 +212,9 @@ ruff = ">=0.17.4,<0.18"
 pyright = ">=1.1.414,<2"
 pytest-qt = ">=4.4,<5"
 nbstripout = ">=0.8.1,<0.9"
+# Imported by napari-multi-segmenter (the optional Pre-segment dock); its tests put a
+# checkout of that repository on PYTHONPATH and are skipped without one.
+appose = ">=0.12,<0.13"
 
 # Documentation feature
 [tool.pixi.feature.docs.dependencies]

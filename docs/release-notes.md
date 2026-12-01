@@ -11,6 +11,13 @@ Newest first. The full list of pull requests per version is on
   dataset description) into the set's folder, from the schema library. They need the
   set's `description`, `authors` and `url` (bioimage.io also `keywords` and a paper with
   a DOI) and name what is missing.
+- **Segment with model: Cellpose or StarDist.** With the optional
+  [napari-multi-segmenter](https://github.com/maartenpaul/napari-multi-segmenter)
+  (`pip install git+https://github.com/maartenpaul/napari-multi-segmenter.git`), its Segment with model dock opens next to
+  micro-SAM in `ts.annotate()` / `ts.review()` and in the napari plugin. The model and
+  parameters that proposed an image's objects are saved per image (new column
+  `segmented_with`; older tables are written without it) and the exported set lists
+  them as tools, with the method semi-automatic.
 - **Agent skill** in `skills/omero-annotate-ai`: helps coding agents (Claude Code, Codex,
   Cursor, ...) set up, run and debug omero-annotate-ai. See the README.
 - **Finding data in the widgets.** The workflow and training-data widgets pick

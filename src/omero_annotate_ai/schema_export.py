@@ -111,6 +111,45 @@ def _tools(config: AnnotationConfig) -> list[bas.Tool]:
     ]
 
 
+def _parameter(value: str) -> float | str:
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def presegment_tools(rows: Sequence[Row]) -> list[bas.Tool]:
+    """One tool per distinct ``Row.segmented_with``: the model that proposed masks.
+
+    The text is ``"<software>:<model> key=value ..."`` as napari-multi-segmenter's
+    ``describe()`` writes it; numbers become floats.
+    """
+    tools: list[bas.Tool] = []
+    seen: set[str] = set()
+    for row in rows:
+        text = row.segmented_with
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        head, *pairs = text.split()
+        name, _, model = head.partition(":")
+        parameters = {
+            key: _parameter(value)
+            for key, _, value in (pair.partition("=") for pair in pairs)
+        }
+        tools.append(
+            bas.Tool.model_validate(
+                {
+                    "name": name,
+                    "mode": "automatic",
+                    "model": {"name": model} if model else None,
+                    "parameters": parameters or None,
+                }
+            )
+        )
+    return tools
+
+
 def annotation_set(
     config: AnnotationConfig, rows: Sequence[Row] = ()
 ) -> bas.AnnotationSet:
@@ -118,9 +157,12 @@ def annotation_set(
     sessions, normalisation and tools the tool recorded, and, when ``rows`` carry
     ISCC codes, how those codes were made."""
     norm = config.normalization
-    methodology = config.methodology.model_copy(
-        update={"tools": _tools(config) or None}
-    )
+    proposed = presegment_tools(rows)
+    update: dict[str, Any] = {"tools": [*_tools(config), *proposed] or None}
+    if proposed and config.methodology.method in (None, "manual"):
+        # Masks proposed by a model and corrected by hand.
+        update["method"] = "semi_automatic"
+    methodology = config.methodology.model_copy(update=update)
     schema_fields: dict[str, Any] = {
         name: getattr(config, name)
         for name in (
