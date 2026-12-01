@@ -66,6 +66,12 @@ def _resize_column(viewer: napari.Viewer, dock: Any) -> None:
     ]
     if dock not in column:
         return
+    for other in column:
+        # Qt keeps a dock's minimum height at the tallest content it ever had (the
+        # OMERO dock's start page); recompute it from what the dock shows now.
+        other.setMinimumHeight(0)
+        if other.layout() is not None:
+            other.layout().activate()
     sizes = [window.height() if other is dock else 1 for other in column]
     window.resizeDocks(column, sizes, Qt.Orientation.Vertical)
 

@@ -1493,3 +1493,25 @@ def test_micro_sam_dock_gets_the_spare_height(make_napari_viewer, qtbot):
     below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
     give_spare_height(viewer, below)  # straight after docking, as the controller does
     qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
+
+
+def test_spare_height_after_the_dock_above_got_shorter(make_napari_viewer, qtbot):
+    # The OMERO dock's start page is tall; Qt keeps a dock's minimum height at the
+    # tallest content it had, so after switching to the short annotate page the dock
+    # could not shrink and micro-SAM still got only half the column.
+    from qtpy.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+    from omero_annotate_ai.napari_plugin._controller import give_spare_height
+
+    viewer = make_napari_viewer(show=True)
+    viewer.window._qt_window.resize(1200, 1000)
+    content = QWidget()
+    page = QLabel("start page")
+    page.setMinimumHeight(450)
+    QVBoxLayout(content).addWidget(page)
+    above = viewer.window.add_dock_widget(content, name="top", area="right")
+    qtbot.wait(100)
+    page.setMinimumHeight(20)  # the short annotate page
+    below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
+    give_spare_height(viewer, below)
+    qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
