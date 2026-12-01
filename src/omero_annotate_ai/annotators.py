@@ -13,7 +13,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 import tifffile
@@ -173,12 +173,12 @@ def _annotation_id_of(viewer: Any, batch: Batch) -> Callable[[int], str | None]:
         if source in by_id:
             return by_id[source]
         try:
-            shown = viewer.layers["image"].data
+            shown: Any = viewer.layers["image"].data
         except Exception:  # noqa: BLE001 - no image layer (closing viewer)
             return None
         if id(shown) != source or not isinstance(shown, np.ndarray):
             return None
-        index = image_index(images, shown)
+        index = image_index(images, cast(np.ndarray, shown))
         return None if index is None else batch.items[index].annotation_id
 
     return annotation_id_of

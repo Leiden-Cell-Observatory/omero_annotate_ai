@@ -533,7 +533,12 @@ class AnnotationSession:
         )
 
     def revise(
-        self, annotation_id: str, mask: Path, *, publish_config: bool = True
+        self,
+        annotation_id: str,
+        mask: Path,
+        *,
+        publish_config: bool = True,
+        segmented_with: str | None = None,
     ) -> Literal["revised", "unchanged", "failed", "conflict"]:
         """Replace the saved mask of a unit saved in this session (the annotator
         went back to it), as a review would: an unchanged mask keeps its upload.
@@ -551,7 +556,7 @@ class AnnotationSession:
             if theirs is not None and theirs.label_id != row.label_id:
                 self._take_theirs(theirs, Path(mask))
                 return "conflict"
-        outcome = review_unit(self._set, row, Path(mask), self.session)
+        outcome = review_unit(self._set, row, Path(mask), self.session, segmented_with)
         if outcome == "revised":
             if annotation_id not in self._counted:  # a review first left unchanged
                 self._counted.add(annotation_id)

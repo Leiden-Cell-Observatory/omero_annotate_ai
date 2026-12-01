@@ -348,6 +348,21 @@ class TestSegmentedWith:
         ids = {item.annotation_id: segmented_with for item in batch.items}
         return session.commit(batch, result, segmented_with=ids)
 
+    def test_revise_records_segmented_with(self, tmp_path):
+        pipeline, _ = ready_pipeline(tmp_path)
+        session = pipeline.start_session()
+        batch = session.next_batch()
+        first = batch.items[0].annotation_id
+        session.commit(batch, masks_for(batch, {0}))
+        corrected = tmp_path / "corrected.tif"
+        tifffile.imwrite(corrected, np.full(batch.items[0].pixels.shape, 2, np.uint16))
+
+        outcome = session.revise(first, corrected, segmented_with=PROPOSAL)
+
+        assert outcome == "revised"
+        row = next(r for r in pipeline.rows if r.annotation_id == first)
+        assert row.segmented_with == PROPOSAL
+
     def test_unchanged_review_keeps_segmented_with(self, tmp_path):
         ts, _, _ = annotated_set(tmp_path, n_images=1)
         report = self._review(ts, change=False, segmented_with=PROPOSAL)

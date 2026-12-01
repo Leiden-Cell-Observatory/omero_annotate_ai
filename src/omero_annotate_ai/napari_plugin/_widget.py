@@ -43,6 +43,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from .. import presegment
 from ..annotators import Batch, BatchItem
 from ..bundle import home_dir
 from ..errors import TableWriteError
@@ -224,7 +225,13 @@ class OMEROAnnotateDock(QWidget):
         self._home = home_dir(home)
         # Extra TrainingSet.open() arguments (tests pass an image source and fake OMERO).
         self._core_options = dict(core_options or {})
-        self._controller = controller or MicroSamController(napari_viewer)
+        # id() of the pixels shown -> their unit, for the Pre-segment dock.
+        self._shown_ids: dict[int, str] = {}
+        self._controller = controller or MicroSamController(
+            napari_viewer,
+            tracker=presegment.PresegmentTracker() if presegment.available() else None,
+            annotation_id_of=self._shown_ids.get,
+        )
         self._io = Worker("oai-io")
         self._compute = Worker("oai-compute")
         self._embedder = embedder or Embedder(self._compute)
@@ -952,6 +959,7 @@ class OMEROAnnotateDock(QWidget):
         start = (
             None if item.initial_mask is None else item.initial_mask.astype(np.uint32)
         )
+        self._shown_ids[id(item.pixels)] = item.annotation_id
         self._present(
             item.pixels, path, batch.model_type, start, False, current, item.context
         )
@@ -988,6 +996,7 @@ class OMEROAnnotateDock(QWidget):
             if self._finishing or not current():
                 return
             pixels, mask = unit
+            self._shown_ids[id(pixels)] = annotation_id
             self._present(
                 pixels, path, model_type, mask.astype(np.uint32), True, current, context
             )
@@ -1109,25 +1118,39 @@ class OMEROAnnotateDock(QWidget):
         self._committed.add(index)
         self._skipped.discard(item.annotation_id)
         result = {item.annotation_id: path}
+        proposed = self._proposed(item.annotation_id)
         # The OMERO config is replaced once, at finish, not after every image.
         self._io.run(
-            lambda: session.commit(batch, result, publish_config=False),
+            lambda: session.commit(
+                batch,
+                result,
+                publish_config=False,
+                segmented_with={item.annotation_id: proposed} if proposed else None,
+            ),
             lambda report: self._unsaved.update(report.failed, report.conflicts),
             self._on_error,
         )
         self._advance()
 
+    def _proposed(self, annotation_id: str) -> str | None:
+        """The model that proposed objects for this image (Pre-segment dock), if any."""
+        tracker = getattr(self._controller, "tracker", None)
+        return None if tracker is None else tracker.segmented_with(annotation_id)
+
     def _revise(
         self, session: AnnotationSession, annotation_id: str, mask: np.ndarray
     ) -> None:
         """Save corrected objects of an image saved earlier in this session."""
+        proposed = self._proposed(annotation_id)
 
         def revise() -> str:
             # The session's folder is inside the set's folder: the mask moves into
             # place on the same filesystem.
             path = session.scratch / f"{annotation_id}_mask.tif"
             tifffile.imwrite(path, mask.astype(np.uint32), compression="zlib")
-            return session.revise(annotation_id, path, publish_config=False)
+            return session.revise(
+                annotation_id, path, publish_config=False, segmented_with=proposed
+            )
 
         def revised(outcome: str) -> None:
             if outcome == "failed":

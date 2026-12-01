@@ -49,6 +49,7 @@ class FakeController:
         self.mask = np.zeros((16, 16), np.uint32)
         self.torn_down = False
         self.conflict: str | None = None
+        self.tracker = None  # the Pre-segment tracker, when a test gives one
 
     def check_layers(self) -> None:
         # A fresh exception each time: a stored one keeps its traceback (and with it
@@ -192,6 +193,74 @@ class TestDock:
             [h for h in controller.held if h is not None], controller.shown, strict=True
         ):
             assert held is shown
+
+    class FakeTracker:
+        """Stands in for presegment.PresegmentTracker: proposals per annotation ID."""
+
+        def __init__(self, values):
+            self.values = values
+            self.detached = False
+
+        def segmented_with(self, annotation_id):
+            return self.values.get(annotation_id)
+
+        def detach(self):
+            self.detached = True
+
+    def test_accept_passes_segmented_with_for_the_accepted_image(
+        self, tmp_path, make_dock, qtbot
+    ):
+        ts, source, _, home = _make_set(tmp_path, "local")
+        widget, controller, _ = make_dock(home, source)
+        _start(widget, qtbot)
+        first = widget._batch.items[0].annotation_id
+        controller.tracker = self.FakeTracker({first: "stardist:x pmin=1"})
+
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 1, timeout=5000)
+        controller.mask[2:6, 2:6] = 2
+        widget.accept_button.click()
+
+        def saved() -> bool:
+            return sum(r.processed for r in widget._session._set.rows) == 2
+
+        qtbot.waitUntil(saved, timeout=5000)
+        values = {r.annotation_id: r.segmented_with for r in widget._session._set.rows}
+        assert values[first] == "stardist:x pmin=1"
+        assert sorted(v or "" for v in values.values()) == ["", "", "stardist:x pmin=1"]
+
+    def test_revised_image_records_segmented_with(self, tmp_path, make_dock, qtbot):
+        ts, source, omero, home = _make_set(tmp_path, "omero")
+        widget, controller, _ = make_dock(home, source, omero, conn=omero.conn())
+        _start(widget, qtbot)
+        first = widget._batch.items[0].annotation_id
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 1, timeout=5000)
+        controller.tracker = self.FakeTracker({first: "cellpose4:pretrained"})
+
+        widget.prev_button.click()
+        qtbot.waitUntil(lambda: widget._ready and widget._cursor == 0, timeout=5000)
+        controller.mask[2:6, 2:6] = 3
+        widget.accept_button.click()
+
+        def recorded() -> bool:
+            row = next(r for r in widget._session._set.rows if r.annotation_id == first)
+            return row.segmented_with == "cellpose4:pretrained"
+
+        qtbot.waitUntil(recorded, timeout=5000)
+
+    def test_accept_without_tracker_passes_nothing(self, tmp_path, make_dock, qtbot):
+        ts, source, _, home = _make_set(tmp_path, "local")
+        widget, controller, _ = make_dock(home, source)
+        _start(widget, qtbot)
+        controller.mask[2:6, 2:6] = 1
+        widget.accept_button.click()
+        qtbot.waitUntil(
+            lambda: any(r.processed for r in widget._session._set.rows), timeout=5000
+        )
+        assert all(r.segmented_with is None for r in widget._session._set.rows)
 
     def test_omero_set_uploads_each_accepted_image_once(
         self, tmp_path, make_dock, qtbot
@@ -1387,3 +1456,18 @@ def test_manifest_is_valid_and_points_at_the_widget():
     module, _, attr = (command.python_name or "").partition(":")
     widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
     assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
+
+
+def test_teardown_detaches_the_tracker(make_napari_viewer):
+    from omero_annotate_ai.napari_plugin._controller import MicroSamController
+
+    class Tracker:
+        detached = 0
+
+        def detach(self):
+            Tracker.detached += 1
+
+    controller = MicroSamController(make_napari_viewer(), tracker=Tracker())
+    assert controller.tracker is not None
+    controller.teardown()
+    assert Tracker.detached == 1
