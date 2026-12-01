@@ -1479,3 +1479,17 @@ def test_teardown_detaches_the_tracker(make_napari_viewer):
     assert controller.tracker is not None
     controller.teardown()
     assert Tracker.detached == 1
+
+
+def test_micro_sam_dock_gets_the_spare_height(make_napari_viewer, qtbot):
+    # napari stretches every side dock, so the OMERO dock above micro-SAM took half
+    # the column (an empty area) and micro-SAM's widget had to scroll.
+    from qtpy.QtWidgets import QLabel
+
+    from omero_annotate_ai.napari_plugin._controller import give_spare_height
+
+    viewer = make_napari_viewer(show=True)
+    above = viewer.window.add_dock_widget(QLabel("buttons"), name="top", area="right")
+    below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
+    give_spare_height(viewer, below)  # straight after docking, as the controller does
+    qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)

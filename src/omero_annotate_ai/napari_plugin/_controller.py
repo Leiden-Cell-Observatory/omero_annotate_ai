@@ -1,3 +1,5 @@
+# pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
+# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
 """Drives micro-SAM's 2D annotator inside the user's own napari viewer.
 
 micro-SAM's ``image_series_annotator`` does not fit a plugin: it computes embeddings
@@ -31,6 +33,41 @@ CONTEXT_SUFFIX = " (context)"
 """Context channel layers are named after the channel plus this."""
 SUPPORTED_MICRO_SAM = (1, 8)
 """The micro-SAM minor version whose internals this controller drives."""
+
+
+def give_spare_height(viewer: napari.Viewer, dock: Any) -> None:
+    """Give ``dock`` the spare height of its column.
+
+    napari adds stretch to every side dock, so docks in one column share its height
+    evenly: the short OMERO dock showed an empty area and micro-SAM's dock below it
+    had to scroll. The other docks keep their minimum height. Runs on the next turn
+    of the event loop: right after docking, Qt has not placed the new dock yet.
+    """
+    from qtpy.QtCore import QTimer
+
+    QTimer.singleShot(0, lambda: _resize_column(viewer, dock))
+
+
+def _resize_column(viewer: napari.Viewer, dock: Any) -> None:
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QDockWidget
+
+    try:
+        window = viewer.window._qt_window
+        area = window.dockWidgetArea(dock)
+    except (AttributeError, RuntimeError):  # the viewer or dock closed meanwhile
+        return
+    column = [
+        other
+        for other in window.findChildren(QDockWidget)
+        if other.isVisible()
+        and not other.isFloating()
+        and window.dockWidgetArea(other) == area
+    ]
+    if dock not in column:
+        return
+    sizes = [window.height() if other is dock else 1 for other in column]
+    window.resizeDocks(column, sizes, Qt.Orientation.Vertical)
 
 
 class LayerConflict(RuntimeError):
@@ -154,6 +191,7 @@ class MicroSamController:
             self._dock = self._viewer.window.add_dock_widget(
                 self._annotator, name="micro-SAM", area="right"
             )
+            give_spare_height(self._viewer, self._dock)
             if self.tracker is not None:
                 self.tracker.attach(self._viewer, self._annotation_id_of)
         self._annotator._update_image(segmentation_result=mask)
