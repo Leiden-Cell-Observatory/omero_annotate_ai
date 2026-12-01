@@ -259,3 +259,22 @@ class TestSummaryAndFacade:
         table_id, done = pipeline.run_full_micro_sam_workflow()
         assert table_id == pipeline.training_set.table_id
         assert done.sessions[-1].n_annotated == 2
+
+
+@pytest.mark.unit
+def test_run_passes_the_annotators_segmented_with_to_commit(tmp_path):
+    from omero_annotate_ai.annotators import ScriptedAnnotator
+    from tests.fakes import image_mask
+
+    class Proposing(ScriptedAnnotator):
+        """Like micro-SAM with the Pre-segment dock: the first image got a proposal."""
+
+        def annotate(self, batch):
+            self.segmented_with = {batch.items[0].annotation_id: "stardist:x pmin=1"}
+            return super().annotate(batch)
+
+    ts, _, _ = new(tmp_path, n_images=2)
+    ts.annotate(Proposing(image_mask))
+
+    values = sorted(r.segmented_with or "" for r in ts.rows)
+    assert values == ["", "stardist:x pmin=1"]

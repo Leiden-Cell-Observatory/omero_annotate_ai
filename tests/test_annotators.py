@@ -191,6 +191,61 @@ class TestMicroSamAnnotator:
         initial = sam.image_series_annotator.call_args.kwargs["initial_segmentations"]
         assert initial[0].shape == (8, 10)
 
+    class FakeTracker:
+        """Stands in for presegment.PresegmentTracker."""
+
+        def __init__(self):
+            self.attached = None
+            self.detached = False
+
+        def attach(self, viewer, annotation_id_of):
+            self.attached = (viewer, annotation_id_of)
+
+        def collected(self):
+            return {"a1": "stardist:2D_versatile_fluo pmin=1"}
+
+        def detach(self):
+            self.detached = True
+
+    def _presegment(self, monkeypatch, available):
+        from omero_annotate_ai import annotators
+
+        tracker = self.FakeTracker()
+        monkeypatch.setattr(annotators.presegment, "available", lambda: available)
+        monkeypatch.setattr(annotators.presegment, "PresegmentTracker", lambda: tracker)
+        return tracker
+
+    def test_microsam_annotator_attaches_a_tracker_when_available(
+        self, tmp_path, monkeypatch
+    ):
+        sam = self._fake_micro_sam(monkeypatch)
+        tracker = self._presegment(monkeypatch, available=True)
+        batch = _batch(tmp_path)
+        annotator = MicroSamAnnotator()
+
+        annotator.annotate(batch)
+
+        viewer, annotation_id_of = tracker.attached
+        assert viewer is sam.image_series_annotator.return_value
+        for item in batch.items:
+            assert annotation_id_of(id(item.pixels)) == item.annotation_id
+        copy = np.array(batch.items[2].pixels)  # micro-SAM may hold a copy
+        assert annotation_id_of(id(copy)) is None  # unknown id, never shown
+        assert tracker.detached
+        assert annotator.segmented_with == {"a1": "stardist:2D_versatile_fluo pmin=1"}
+
+    def test_microsam_annotator_without_the_package_does_not_attach(
+        self, tmp_path, monkeypatch
+    ):
+        self._fake_micro_sam(monkeypatch)
+        tracker = self._presegment(monkeypatch, available=False)
+        annotator = MicroSamAnnotator()
+
+        annotator.annotate(_batch(tmp_path))
+
+        assert tracker.attached is None
+        assert annotator.segmented_with == {}
+
     def test_no_initial_segmentations_when_annotating(self, tmp_path, monkeypatch):
         sam = self._fake_micro_sam(monkeypatch)
 

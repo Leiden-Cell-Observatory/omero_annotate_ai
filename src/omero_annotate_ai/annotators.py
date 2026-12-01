@@ -18,6 +18,7 @@ from typing import Any, Protocol, runtime_checkable
 import numpy as np
 import tifffile
 
+from . import presegment
 from .bundle import collect_masks
 from .errors import AnnotatorUnavailable
 from .planning import Unit
@@ -82,7 +83,13 @@ class MicroSamAnnotator:
 
     name = "micro-sam"
 
+    def __init__(self) -> None:
+        self.segmented_with: dict[str, str] = {}
+        """After :meth:`annotate`: ``{annotation_id: model and parameters}`` of the
+        images the Pre-segment dock proposed objects for (see :mod:`.presegment`)."""
+
     def annotate(self, batch: Batch) -> Mapping[str, Path]:
+        self.segmented_with = {}
         try:
             napari = importlib.import_module("napari")
             sam_annotator = importlib.import_module("micro_sam.sam_annotator")
@@ -97,6 +104,7 @@ class MicroSamAnnotator:
         # Without this napari returns at once in IPython, before any mask exists.
         settings.application.ipy_interactive = False
         settings.application.save_window_geometry = False
+        tracker: presegment.PresegmentTracker | None = None
         try:
             images = [item.pixels for item in batch.items]
             initial = None
@@ -130,10 +138,50 @@ class MicroSamAnnotator:
                 [item.context for item in batch.items],
                 batch.context_colormaps,
             )
+            if presegment.available():
+                tracker = presegment.PresegmentTracker()
+                tracker.attach(viewer, _annotation_id_of(viewer, batch))
             napari.run()
         finally:
+            if tracker is not None:
+                self.segmented_with = tracker.collected()
+                tracker.detach()
             settings.application.ipy_interactive = ipy_interactive
         return collect_masks(batch.mask_dir, _ids(batch))
+
+
+def image_index(images: Sequence[np.ndarray], data: np.ndarray) -> int | None:
+    """Position of ``data`` in ``images`` by content (micro-SAM may show a copy)."""
+    for i, image in enumerate(images):
+        if (
+            image.shape == data.shape
+            and image.dtype == data.dtype
+            and np.array_equal(image, data)
+        ):
+            return i
+    return None
+
+
+def _annotation_id_of(viewer: Any, batch: Batch) -> Callable[[int], str | None]:
+    """Maps the ``id()`` of the image data a proposal ran on to its annotation ID:
+    our own arrays by identity, a copy micro-SAM shows by content while it is still
+    the image on screen."""
+    by_id = {id(item.pixels): item.annotation_id for item in batch.items}
+    images = [item.pixels for item in batch.items]
+
+    def annotation_id_of(source: int) -> str | None:
+        if source in by_id:
+            return by_id[source]
+        try:
+            shown = viewer.layers["image"].data
+        except Exception:  # noqa: BLE001 - no image layer (closing viewer)
+            return None
+        if id(shown) != source or not isinstance(shown, np.ndarray):
+            return None
+        index = image_index(images, shown)
+        return None if index is None else batch.items[index].annotation_id
+
+    return annotation_id_of
 
 
 def install_context_channel_hook(
@@ -175,14 +223,7 @@ def install_context_channel_hook(
     def index_of(data: np.ndarray) -> int | None:
         if (index := index_by_id.get(id(data))) is not None:
             return index
-        for i, image in enumerate(images):
-            if (
-                image.shape == data.shape
-                and image.dtype == data.dtype
-                and np.array_equal(image, data)
-            ):
-                return i
-        return None
+        return image_index(images, data)
 
     def on_image_changed(_event: object) -> None:
         try:
