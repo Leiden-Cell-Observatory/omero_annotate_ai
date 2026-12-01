@@ -172,10 +172,20 @@ filterwarnings = [
 # Pixi configuration
 [tool.pixi.workspace]
 channels = ["conda-forge"]
-platforms = ["linux-64", "win-64", "osx-64", "osx-arm64"]
-
-#[tool.pixi.system-requirements]
-#cuda = "12.8"
+# Named platforms (virtual packages on `platforms`) need a recent pixi.
+requires-pixi = ">=0.84"
+# Each environment is locked twice on Linux and Windows: once with CUDA, once without.
+# pixi installs the first entry the machine satisfies, so the CUDA entries come first:
+# a machine with an NVIDIA driver for CUDA >= 12.8 gets the CUDA build of PyTorch,
+# any other machine (and macOS) falls back to the CPU build.
+platforms = [
+    { name = "linux-64-cuda", platform = "linux-64", cuda = "12.8" },
+    { name = "win-64-cuda", platform = "win-64", cuda = "12.8" },
+    "linux-64",
+    "win-64",
+    "osx-64",
+    "osx-arm64",
+]
 
 # Default environment - minimal user installation
 [tool.pixi.dependencies]
@@ -201,6 +211,7 @@ pre-commit = ">=4.7.0,<5"
 ruff = ">=0.17.4,<0.18"
 pyright = ">=1.1.414,<2"
 pytest-qt = ">=4.4,<5"
+nbstripout = ">=0.8.1,<0.9"
 # Imported by napari-multi-segmenter (the optional Pre-segment dock); its tests put a
 # checkout of that repository on PYTHONPATH and are skipped without one.
 appose = ">=0.12,<0.13"
@@ -246,8 +257,9 @@ test = {cmd = "pytest tests/ -v"}
 test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker)\""}
 test-cov = { cmd = "pytest tests/ --cov=omero_annotate_ai --cov-report=xml" }
 
-# Git hooks: strip notebook outputs on commit (run once per clone)
-install-hooks = { cmd = "pre-commit install" }
+# Git hooks (run once per clone): ruff + nbstripout on commit, and the nbstripout git
+# filter so outputs, kernel name and language_info never reach git diff or a commit.
+install-hooks = { cmd = "pre-commit install && nbstripout --install --attributes .gitattributes && git config filter.nbstripout.extrakeys 'metadata.kernelspec metadata.language_info'" }
 
 # Code quality
 lint = { cmd = "ruff check . && ruff format --check ." }
