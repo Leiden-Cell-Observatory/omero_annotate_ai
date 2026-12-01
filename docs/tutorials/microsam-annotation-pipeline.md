@@ -169,7 +169,7 @@ the next image (or Accept in the napari plugin). The proposal is cleared when th
 image opens.
 
 ```bash
-pip install "omero-annotate-ai[presegment]"
+pip install git+https://github.com/maartenpaul/napari-multi-segmenter.git
 # the models run in their own environments, made by the multi-segmenter's setup:
 git clone https://github.com/maartenpaul/napari-multi-segmenter && cd napari-multi-segmenter && ./setup.sh
 export SEGMENTER_ENVS=$PWD/envs

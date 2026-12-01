@@ -959,7 +959,7 @@ class OMEROAnnotateDock(QWidget):
         start = (
             None if item.initial_mask is None else item.initial_mask.astype(np.uint32)
         )
-        self._shown_ids[id(item.pixels)] = item.annotation_id
+        self._register_shown(item.pixels, item.annotation_id, item.context)
         self._present(
             item.pixels, path, batch.model_type, start, False, current, item.context
         )
@@ -996,7 +996,7 @@ class OMEROAnnotateDock(QWidget):
             if self._finishing or not current():
                 return
             pixels, mask = unit
-            self._shown_ids[id(pixels)] = annotation_id
+            self._register_shown(pixels, annotation_id, context)
             self._present(
                 pixels, path, model_type, mask.astype(np.uint32), True, current, context
             )
@@ -1131,6 +1131,18 @@ class OMEROAnnotateDock(QWidget):
             self._on_error,
         )
         self._advance()
+
+    def _register_shown(
+        self,
+        pixels: np.ndarray,
+        annotation_id: str,
+        context: Mapping[str, np.ndarray] | None,
+    ) -> None:
+        """Remember which unit the arrays shown belong to (the image and its context
+        channels), so a Pre-segment run on any of them is credited to that unit."""
+        self._shown_ids[id(pixels)] = annotation_id
+        for channel in (context or {}).values():
+            self._shown_ids[id(channel)] = annotation_id
 
     def _proposed(self, annotation_id: str) -> str | None:
         """The model that proposed objects for this image (Pre-segment dock), if any."""

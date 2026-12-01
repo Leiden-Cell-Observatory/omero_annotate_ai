@@ -47,15 +47,28 @@ class PresegmentTracker:
 
         ``annotation_id_of(source)`` maps the ``id()`` of the image data a run started
         on to the annotation ID of that image (``None``: not one of ours).
+
+        A missing, old or broken napari-multi-segmenter is logged and leaves the
+        viewer without the dock: annotation goes on without it.
         """
-        segmenter = importlib.import_module("napari_multi_segmenter")
         self._viewer = viewer
         self._annotation_id_of = annotation_id_of
-        self.widget = segmenter.PresegmentWidget(viewer)
-        self.widget.on_proposal(self._record)
-        self._dock = viewer.window.add_dock_widget(
-            self.widget, name=DOCK_NAME, area="right"
-        )
+        self._values = {}
+        try:
+            segmenter = importlib.import_module("napari_multi_segmenter")
+            self.widget = segmenter.PresegmentWidget(viewer)
+            self.widget.on_proposal(self._record)
+            self._dock = viewer.window.add_dock_widget(
+                self.widget, name=DOCK_NAME, area="right"
+            )
+        except Exception:  # noqa: BLE001 - an optional extra must not stop annotation
+            logger.warning(
+                "Pre-segment dock not available (napari-multi-segmenter missing, "
+                "outdated or broken); annotating without it",
+                exc_info=True,
+            )
+            self.detach()
+            return
         if IMAGE_LAYER in viewer.layers:
             self._image_layer = viewer.layers[IMAGE_LAYER]
             self.widget.image.value = self._image_layer
@@ -94,6 +107,14 @@ class PresegmentTracker:
             except Exception:  # noqa: BLE001 - the layer may be gone already
                 logger.debug("Pre-segment: image layer already gone", exc_info=True)
             self._image_layer = None
+        if self.widget is not None:
+            try:  # the model workers hold GPU memory: stop them with the dock
+                self.widget.shutdown()
+            except Exception:  # noqa: BLE001 - never block the end of a session
+                logger.warning(
+                    "Pre-segment: could not stop the model workers", exc_info=True
+                )
+            self.widget = None
         if self._dock is not None and self._viewer is not None:
             try:
                 self._viewer.window.remove_dock_widget(self._dock)

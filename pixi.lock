@@ -42068,7 +42068,6 @@ packages:
   - micro-sam>=1.8 ; extra == 'microsam'
   - micro-sam>=1.8,<1.9 ; extra == 'napari'
   - qtpy>=2.4 ; extra == 'napari'
-  - napari-multi-segmenter @ git+https://github.com/maartenpaul/napari-multi-segmenter.git ; extra == 'presegment'
   - pytest>=6.0 ; extra == 'dev'
   - pytest-cov>=2.0 ; extra == 'dev'
   - ruff>=0.17 ; extra == 'dev'

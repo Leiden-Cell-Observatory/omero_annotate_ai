@@ -234,6 +234,20 @@ class TestMicroSamAnnotator:
         assert tracker.detached
         assert annotator.segmented_with == {"a1": "stardist:2D_versatile_fluo pmin=1"}
 
+    def test_proposal_on_a_context_channel_belongs_to_its_unit(
+        self, tmp_path, monkeypatch
+    ):
+        # Incucyte: annotate phase contrast, run StarDist on the H2B context layer.
+        self._fake_micro_sam(monkeypatch)
+        tracker = self._presegment(monkeypatch, available=True)
+        h2b = np.ones((8, 10), np.uint16)
+        items = (BatchItem("a0", np.zeros((8, 10), np.uint16), context={"H2B": h2b}),)
+
+        MicroSamAnnotator().annotate(Batch(1, items, tmp_path / "masks"))
+
+        _, annotation_id_of = tracker.attached
+        assert annotation_id_of(id(h2b)) == "a0"
+
     def test_microsam_annotator_without_the_package_does_not_attach(
         self, tmp_path, monkeypatch
     ):

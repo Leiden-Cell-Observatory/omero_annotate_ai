@@ -14,10 +14,7 @@ import pytest
 
 from omero_annotate_ai import presegment
 
-
-def test_available_is_false_without_the_package(monkeypatch):
-    monkeypatch.setattr(presegment.importlib.util, "find_spec", lambda name: None)
-    assert presegment.available() is False
+# Tests that need no napari-multi-segmenter: test_presegment_optional.py
 
 
 segmenter = pytest.importorskip("napari_multi_segmenter")
@@ -28,6 +25,7 @@ class StubRunner:
     """Stands in for the Appose workers: one object, labelled 1, in every block."""
 
     gate: threading.Event | None = None
+    closed = 0
 
     def run(self, name, pixels, params):
         if StubRunner.gate is not None:
@@ -37,7 +35,7 @@ class StubRunner:
         return labels
 
     def close(self):
-        pass
+        StubRunner.closed += 1
 
 
 @pytest.fixture
@@ -91,14 +89,18 @@ def test_proposal_follows_the_image_it_was_made_on(viewer, qtbot):
     assert tracker.segmented_with("a1") == _expected(tracker)
 
 
-def test_late_proposal_goes_to_the_image_it_started_on(viewer, qtbot):
+def test_late_proposal_is_discarded(viewer, qtbot):
+    # The user moves on before a slow run returns: its objects belong to the image
+    # left behind and must not land on the one shown now, nor count for either.
     tracker = _attach(viewer)
     StubRunner.gate = threading.Event()
     tracker.widget._clicked()
-    viewer.layers["image"].data = IMAGES["a2"]  # the user moves on before it returns
+    viewer.layers["image"].data = IMAGES["a2"]
     StubRunner.gate.set()
-    qtbot.waitUntil(lambda: tracker.collected() != {}, timeout=10_000)
-    assert set(tracker.collected()) == {"a1"}
+    qtbot.waitUntil(lambda: tracker.widget.button.enabled, timeout=10_000)
+    assert viewer.layers["auto_segmentation"].data.max() == 0
+    assert tracker.collected() == {}
+    assert "discarded" in tracker.widget.status.value
 
 
 def test_auto_segmentation_is_emptied_on_image_change(viewer):
@@ -115,3 +117,19 @@ def test_detach_twice_is_safe(viewer):
     tracker.detach()
     assert "Pre-segment" not in viewer.window._dock_widgets
     presegment.PresegmentTracker().detach()  # never attached
+
+
+def test_detach_closes_the_model_workers(viewer):
+    tracker = _attach(viewer)
+    before = StubRunner.closed
+    tracker.detach()
+    assert StubRunner.closed == before + 1
+
+
+def test_attach_starts_without_earlier_values(viewer, qtbot):
+    tracker = _attach(viewer)
+    tracker.widget._clicked()
+    qtbot.waitUntil(lambda: tracker.collected() != {}, timeout=10_000)
+    tracker.detach()
+    tracker.attach(viewer, {}.get)  # the same tracker, a new session
+    assert tracker.collected() == {}

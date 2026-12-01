@@ -167,6 +167,12 @@ def _annotation_id_of(viewer: Any, batch: Batch) -> Callable[[int], str | None]:
     our own arrays by identity, a copy micro-SAM shows by content while it is still
     the image on screen."""
     by_id = {id(item.pixels): item.annotation_id for item in batch.items}
+    # A proposal may run on a context channel (e.g. H2B next to phase contrast).
+    by_id |= {
+        id(channel): item.annotation_id
+        for item in batch.items
+        for channel in item.context.values()
+    }
     images = [item.pixels for item in batch.items]
 
     def annotation_id_of(source: int) -> str | None:

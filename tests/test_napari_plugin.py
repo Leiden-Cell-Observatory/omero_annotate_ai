@@ -251,6 +251,14 @@ class TestDock:
 
         qtbot.waitUntil(recorded, timeout=5000)
 
+    def test_shown_context_channels_map_to_their_unit(self, tmp_path, make_dock):
+        _, source, _, home = _make_set(tmp_path, "local")
+        widget, _, _ = make_dock(home, source)
+        pixels, h2b = np.zeros((4, 4)), np.ones((4, 4))
+        widget._register_shown(pixels, "u1", {"H2B": h2b})
+        assert widget._shown_ids[id(pixels)] == "u1"
+        assert widget._shown_ids[id(h2b)] == "u1"
+
     def test_accept_without_tracker_passes_nothing(self, tmp_path, make_dock, qtbot):
         ts, source, _, home = _make_set(tmp_path, "local")
         widget, controller, _ = make_dock(home, source)

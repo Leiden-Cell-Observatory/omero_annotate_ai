@@ -64,11 +64,8 @@ napari = [
     "micro-sam>=1.8,<1.9",
     "qtpy>=2.4",
 ]
-# Optional Pre-segment dock (Cellpose / StarDist proposals) next to micro-SAM. The
-# model environments come from a checkout of that repository (SEGMENTER_ENVS).
-presegment = [
-    "napari-multi-segmenter @ git+https://github.com/maartenpaul/napari-multi-segmenter.git",
-]
+# The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
+# dependencies given by URL. Install it from git next to this package; see the docs.
 dev = [
     "pytest>=6.0",
     "pytest-cov>=2.0",

@@ -105,8 +105,8 @@ uploaded again: your mask is kept in the set folder and the plugin names the fil
 
 ## Pre-segment with Cellpose or StarDist
 
-With napari-multi-segmenter installed (`pip install "omero-annotate-ai[presegment]"`,
-and `SEGMENTER_ENVS` pointing at the `envs` folder of a checkout where its `./setup.sh`
+With napari-multi-segmenter installed
+(`pip install git+https://github.com/maartenpaul/napari-multi-segmenter.git`, and `SEGMENTER_ENVS` pointing at the `envs` folder of a checkout where its `./setup.sh`
 ran), a **Pre-segment** dock opens next to micro-SAM on the first image. Pick a model,
 press *Pre-segment*, commit the proposal in micro-SAM, correct it and Accept. The model
 and its parameters are saved with the image (`segmented_with`); see
