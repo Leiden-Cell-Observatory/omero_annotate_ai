@@ -159,6 +159,32 @@ it); correct it with micro-SAM or napari's label tools and go to the next image 
 A changed mask replaces the old label file and ROI on OMERO; an unchanged one is left
 alone. The session is recorded as a review, with the number of masks it changed.
 
+### Start from Cellpose or StarDist (Pre-segment)
+
+With [napari-multi-segmenter](https://github.com/maartenpaul/napari-multi-segmenter)
+installed, a **Pre-segment** dock opens next to micro-SAM. It runs Cellpose 4,
+Cellpose 3 or StarDist on the image being annotated and puts the result in micro-SAM's
+`auto_segmentation` layer: commit it there, correct the objects with micro-SAM, then go to
+the next image (or Accept in the napari plugin). The proposal is cleared when the next
+image opens.
+
+```bash
+pip install "omero-annotate-ai[presegment]"
+# the models run in their own environments, made by the multi-segmenter's setup:
+git clone https://github.com/maartenpaul/napari-multi-segmenter && cd napari-multi-segmenter && ./setup.sh
+export SEGMENTER_ENVS=$PWD/envs
+```
+
+For each image saved after a proposal, the tracking table records the model and its
+parameters in the column `segmented_with`, e.g.
+`stardist:2D_versatile_fluo prob_thresh=0.5 nms_thresh=0 pmin=1 pmax=99.8`. A model you
+trained yourself (*own model* in the dock) is recorded by name and a short checksum of
+its file, so a set says which version proposed its masks. The exported set description
+lists these models as tools and calls the method semi-automatic.
+
+This also works as a loop: annotate a first batch, train a model on it, then let that
+model propose the objects of the next batch and correct them.
+
 ### In napari
 
 The micro-SAM image series annotator shows one image at a time.

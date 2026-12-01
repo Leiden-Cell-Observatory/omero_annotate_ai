@@ -5,6 +5,13 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Pre-segment with Cellpose or StarDist.** With the optional
+  [napari-multi-segmenter](https://github.com/maartenpaul/napari-multi-segmenter)
+  (`pip install "omero-annotate-ai[presegment]"`), its Pre-segment dock opens next to
+  micro-SAM in `ts.annotate()` / `ts.review()` and in the napari plugin. The model and
+  parameters that proposed an image's objects are saved per image (new column
+  `segmented_with`; older tables are written without it) and the exported set lists
+  them as tools, with the method semi-automatic.
 - **Agent skill** in `skills/omero-annotate-ai`: helps coding agents (Claude Code, Codex,
   Cursor, ...) set up, run and debug omero-annotate-ai. See the README.
 - **Finding data in the widgets.** The workflow and training-data widgets pick
