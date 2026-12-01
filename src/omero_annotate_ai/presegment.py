@@ -1,7 +1,7 @@
-"""The optional Pre-segment dock next to micro-SAM (napari-multi-segmenter).
+"""The optional "Segment with model" dock next to micro-SAM (napari-multi-segmenter).
 
 When ``napari_multi_segmenter`` is installed, the annotation viewer gets its
-Pre-segment dock: Cellpose or StarDist proposes objects in micro-SAM's
+"Segment with model" dock: Cellpose or StarDist proposes objects in micro-SAM's
 ``auto_segmentation`` layer, the user commits and corrects them. A
 :class:`PresegmentTracker` remembers per image which model and parameters made the
 last proposal, so the saved mask can record it (``Row.segmented_with``).
@@ -19,7 +19,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-DOCK_NAME = "Pre-segment"
+DOCK_NAME = "Segment with model"
+DOCK_AREA = "left"  # below the layer list: micro-SAM uses the right side
 IMAGE_LAYER = "image"
 PROPOSAL_LAYER = "auto_segmentation"
 
@@ -30,7 +31,7 @@ def available() -> bool:
 
 
 class PresegmentTracker:
-    """Docks the Pre-segment widget and maps its proposals to annotation IDs."""
+    """Docks the "Segment with model" widget and maps its proposals to annotation IDs."""
 
     def __init__(self) -> None:
         self.widget: Any = None
@@ -59,11 +60,11 @@ class PresegmentTracker:
             self.widget = segmenter.PresegmentWidget(viewer)
             self.widget.on_proposal(self._record)
             self._dock = viewer.window.add_dock_widget(
-                self.widget, name=DOCK_NAME, area="right"
+                self.widget, name=DOCK_NAME, area=DOCK_AREA
             )
         except Exception:  # noqa: BLE001 - an optional extra must not stop annotation
             logger.warning(
-                "Pre-segment dock not available (napari-multi-segmenter missing, "
+                "Segment with model dock not available (napari-multi-segmenter missing, "
                 "outdated or broken); annotating without it",
                 exc_info=True,
             )
@@ -105,19 +106,22 @@ class PresegmentTracker:
             try:
                 self._image_layer.events.data.disconnect(self._clear_proposal)
             except Exception:  # noqa: BLE001 - the layer may be gone already
-                logger.debug("Pre-segment: image layer already gone", exc_info=True)
+                logger.debug(
+                    "Segment with model: image layer already gone", exc_info=True
+                )
             self._image_layer = None
         if self.widget is not None:
             try:  # the model workers hold GPU memory: stop them with the dock
                 self.widget.shutdown()
             except Exception:  # noqa: BLE001 - never block the end of a session
                 logger.warning(
-                    "Pre-segment: could not stop the model workers", exc_info=True
+                    "Segment with model: could not stop the model workers",
+                    exc_info=True,
                 )
             self.widget = None
         if self._dock is not None and self._viewer is not None:
             try:
                 self._viewer.window.remove_dock_widget(self._dock)
             except Exception:  # noqa: BLE001 - the viewer may be closing
-                logger.debug("Pre-segment: dock already gone", exc_info=True)
+                logger.debug("Segment with model: dock already gone", exc_info=True)
         self._dock = None

@@ -49,7 +49,7 @@ class FakeController:
         self.mask = np.zeros((16, 16), np.uint32)
         self.torn_down = False
         self.conflict: str | None = None
-        self.tracker = None  # the Pre-segment tracker, when a test gives one
+        self.tracker = None  # the Segment with model tracker, when a test gives one
 
     def check_layers(self) -> None:
         # A fresh exception each time: a stored one keeps its traceback (and with it

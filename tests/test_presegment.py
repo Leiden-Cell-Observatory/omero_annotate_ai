@@ -1,4 +1,4 @@
-"""The optional Pre-segment dock (napari-multi-segmenter) next to micro-SAM.
+"""The optional Segment with model dock (napari-multi-segmenter) next to micro-SAM.
 
 These tests use the real widget with a stub model runner, so no model environment is
 needed. They need a checkout of napari-multi-segmenter on PYTHONPATH and are skipped
@@ -67,7 +67,31 @@ def _expected(tracker):
 def test_attach_docks_the_widget_on_the_image_layer(viewer):
     tracker = _attach(viewer)
     assert tracker.widget.image.value is viewer.layers["image"]
-    assert "Pre-segment" in viewer.window._dock_widgets
+    assert presegment.DOCK_NAME == "Segment with model"
+    assert "Segment with model" in viewer.window._dock_widgets
+
+
+def test_widget_offers_only_installed_models(make_napari_viewer, monkeypatch):
+    monkeypatch.setattr(widget_module, "Presegmenter", StubRunner)
+    monkeypatch.setattr(widget_module, "installed", lambda: ["stardist"])
+    widget = widget_module.PresegmentWidget(make_napari_viewer())
+    assert list(widget.model.choices) == ["stardist"]
+    assert widget.button.text == "Run model"
+
+
+def test_widget_without_models_says_where_to_install_them(
+    make_napari_viewer, monkeypatch
+):
+    monkeypatch.setattr(widget_module, "Presegmenter", StubRunner)
+    monkeypatch.setattr(widget_module, "installed", lambda: [])
+    widget = widget_module.PresegmentWidget(make_napari_viewer())
+    assert not widget.button.enabled
+    assert "SEGMENTER_ENVS" in widget.status.value
+
+
+def test_settings_are_folded_by_default(viewer):
+    tracker = _attach(viewer)
+    assert not tracker.widget.settings.isExpanded()
 
 
 def test_proposal_is_recorded_for_the_shown_image(viewer, qtbot):
@@ -115,7 +139,7 @@ def test_detach_twice_is_safe(viewer):
     tracker = _attach(viewer)
     tracker.detach()
     tracker.detach()
-    assert "Pre-segment" not in viewer.window._dock_widgets
+    assert presegment.DOCK_NAME not in viewer.window._dock_widgets
     presegment.PresegmentTracker().detach()  # never attached
 
 
@@ -133,3 +157,13 @@ def test_attach_starts_without_earlier_values(viewer, qtbot):
     tracker.detach()
     tracker.attach(viewer, {}.get)  # the same tracker, a new session
     assert tracker.collected() == {}
+
+
+def test_a_long_status_wraps_instead_of_widening_the_dock(viewer):
+    tracker = _attach(viewer)
+    from qtpy.QtWidgets import QSizePolicy
+
+    label = tracker.widget.status.native
+    assert label.wordWrap()
+    # Ignored: the layout may make the label narrower than its text (a long path).
+    assert label.sizePolicy().horizontalPolicy() == QSizePolicy.Policy.Ignored

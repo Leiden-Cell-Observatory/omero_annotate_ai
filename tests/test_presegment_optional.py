@@ -1,4 +1,4 @@
-"""The Pre-segment integration without napari-multi-segmenter, or with a broken one."""
+"""The "Segment with model" integration without napari-multi-segmenter, or with a broken one."""
 
 import pytest
 
@@ -24,7 +24,7 @@ def test_a_broken_package_does_not_block_annotation(monkeypatch, caplog, error):
     tracker.attach(MagicMock(), {}.get)  # must not raise
     assert tracker.widget is None
     assert tracker.collected() == {}
-    assert "Pre-segment" in caplog.text
+    assert "Segment with model" in caplog.text
     tracker.detach()
 
 

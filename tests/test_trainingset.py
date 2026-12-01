@@ -267,7 +267,7 @@ def test_run_passes_the_annotators_segmented_with_to_commit(tmp_path):
     from tests.fakes import image_mask
 
     class Proposing(ScriptedAnnotator):
-        """Like micro-SAM with the Pre-segment dock: the first image got a proposal."""
+        """Like micro-SAM with the Segment with model dock: the first image got a proposal."""
 
         def annotate(self, batch):
             self.segmented_with = {batch.items[0].annotation_id: "stardist:x pmin=1"}

@@ -225,7 +225,7 @@ class OMEROAnnotateDock(QWidget):
         self._home = home_dir(home)
         # Extra TrainingSet.open() arguments (tests pass an image source and fake OMERO).
         self._core_options = dict(core_options or {})
-        # id() of the pixels shown -> their unit, for the Pre-segment dock.
+        # id() of the pixels shown -> their unit, for the Segment with model dock.
         self._shown_ids: dict[int, str] = {}
         self._controller = controller or MicroSamController(
             napari_viewer,
@@ -1139,13 +1139,13 @@ class OMEROAnnotateDock(QWidget):
         context: Mapping[str, np.ndarray] | None,
     ) -> None:
         """Remember which unit the arrays shown belong to (the image and its context
-        channels), so a Pre-segment run on any of them is credited to that unit."""
+        channels), so a Segment with model run on any of them is credited to that unit."""
         self._shown_ids[id(pixels)] = annotation_id
         for channel in (context or {}).values():
             self._shown_ids[id(channel)] = annotation_id
 
     def _proposed(self, annotation_id: str) -> str | None:
-        """The model that proposed objects for this image (Pre-segment dock), if any."""
+        """The model that proposed objects for this image (Segment with model dock), if any."""
         tracker = getattr(self._controller, "tracker", None)
         return None if tracker is None else tracker.segmented_with(annotation_id)
 

@@ -1355,7 +1355,7 @@ class TrainingSet:
             while (batch := session.next_batch()) is not None:
                 result = annotator.annotate(batch)
                 # Optional: which model proposed each mask (MicroSamAnnotator with
-                # the Pre-segment dock, see presegment.py).
+                # the Segment with model dock, see presegment.py).
                 proposed = getattr(annotator, "segmented_with", None)
                 session.commit(batch, result, segmented_with=proposed)
                 session.release(batch)

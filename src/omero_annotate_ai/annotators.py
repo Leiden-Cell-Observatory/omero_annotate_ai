@@ -86,7 +86,7 @@ class MicroSamAnnotator:
     def __init__(self) -> None:
         self.segmented_with: dict[str, str] = {}
         """After :meth:`annotate`: ``{annotation_id: model and parameters}`` of the
-        images the Pre-segment dock proposed objects for (see :mod:`.presegment`)."""
+        images the Segment with model dock proposed objects for (see :mod:`.presegment`)."""
 
     def annotate(self, batch: Batch) -> Mapping[str, Path]:
         self.segmented_with = {}

@@ -46,7 +46,7 @@ class MicroSamController:
         tracker: PresegmentTracker | None = None,
         annotation_id_of: Callable[[int], str | None] | None = None,
     ) -> None:
-        """``tracker`` docks the Pre-segment widget next to micro-SAM on the first
+        """``tracker`` docks the Segment with model widget next to micro-SAM on the first
         image; ``annotation_id_of`` maps the ``id()`` of shown pixels to their unit."""
         self._viewer = viewer
         self.tracker = tracker
