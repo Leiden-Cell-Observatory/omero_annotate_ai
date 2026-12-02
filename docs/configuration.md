@@ -251,6 +251,28 @@ Leave `patches` out to annotate whole planes. When it is present, crops are anno
 | `per_image` | `1` | Non-overlapping patches per plane. An image smaller than the patch gives one full-image unit. |
 | `random` | `true` | Place patches at random positions. |
 
+### `selection`: why these images
+
+The exported set records how its images were taken from the source data: the OMERO
+containers or OME-Zarr URLs, the well filters with their mode, and the numbers (or, with
+`segment_all`, the fractions) per split. These come from `omero`, `zarr` and `training`;
+local OME-Zarr paths are left out. In `selection` you add what the tool cannot know:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `rationale` | – | Why these images and conditions. |
+| `strategy` | from `training` | Set `manual` (chosen by a person) or `existing` (taken over from a published set) when the tool did not draw the images. |
+
+```yaml
+selection:
+  rationale: >
+    Control and the two treatments that change nuclear shape most, so the model
+    sees every phenotype it has to segment.
+```
+
+The selection is written to the MIFA annotation coverage, to Croissant
+(`rai:dataCollection` and `bas:selection`) and to the RO-Crate.
+
 ### `split`: how the set is split
 
 | Key | Default | Meaning |

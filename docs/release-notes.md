@@ -5,6 +5,10 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Selection in the exported set.** The set's description now says how its images
+  were taken from the source data: OMERO containers or OME-Zarr URLs, well filters,
+  and numbers or fractions per split, with an optional `selection.rationale` in the
+  config. It reaches the MIFA annotation coverage, Croissant and the RO-Crate.
 - **Croissant and bioimage.io descriptions.** `ts.write_croissant()` writes
   `croissant.json` (MLCommons Croissant: masks, image regions, splits, classes,
   sessions) and `ts.write_bioimageio_dataset()` writes `rdf.yaml` (a bioimage.io

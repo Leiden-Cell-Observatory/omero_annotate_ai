@@ -25,6 +25,7 @@ from omero_annotate_ai.schema_export import (
     annotation_records,
     annotation_set,
     presegment_tools,
+    selection,
     write_schema_documents,
     write_split_report,
 )
@@ -451,3 +452,58 @@ class TestCroissantAndBioimageio:
         with pytest.raises(BioimageioNotReady) as info:
             ts.write_bioimageio_dataset()
         assert info.value.missing == ["study.publications (with a doi)"]
+
+
+@pytest.mark.unit
+class TestSelection:
+    def _plate(self):
+        config = create_default_config()
+        config.omero.container_type = "plate"
+        config.omero.container_ids = [7, 8]
+        config.omero.well_filters = {"treatment": ["DMSO", "taxol"]}
+        return config
+
+    def test_containers_filters_and_counts_come_from_the_config(self):
+        config = self._plate()
+        config.training.train_n, config.training.validate_n = 4, 2
+        sel = selection(config)
+        assert sel.sources == ["omero:plate:7", "omero:plate:8"]
+        assert [(f.key, f.values, f.level) for f in sel.filters] == [
+            ("treatment", ["DMSO", "taxol"], "well")
+        ]
+        assert sel.filter_mode == "include"
+        assert sel.strategy == "random"
+        assert (sel.counts.training, sel.counts.validation, sel.counts.test) == (
+            4,
+            2,
+            0,
+        )
+
+    def test_all_images_are_divided_by_fraction(self):
+        config = self._plate()
+        config.training.segment_all = True
+        sel = selection(config)
+        assert sel.strategy == "all" and sel.counts is None
+        assert sel.fractions.training == config.training.train_fraction
+
+    def test_rationale_and_a_manual_strategy_are_kept(self):
+        config = self._plate()
+        config.selection = bas.Selection(
+            strategy="manual", rationale="wells with cells"
+        )
+        sel = selection(config)
+        assert (sel.strategy, sel.rationale) == ("manual", "wells with cells")
+        assert sel.counts is None and sel.sources == ["omero:plate:7", "omero:plate:8"]
+
+    def test_local_zarr_paths_are_left_out(self):
+        config = create_default_config().model_copy(update={"source": "zarr"})
+        config.zarr.uris = ["/data/plate.zarr", "https://example.org/plate.zarr"]
+        config.zarr.wells = ["B2"]
+        sel = selection(config)
+        assert sel.sources == ["https://example.org/plate.zarr"]
+        assert sel.filters[0].key == "well" and sel.filters[0].values == ["B2"]
+
+    def test_selection_reaches_the_written_set_and_the_crate(self, tmp_path):
+        ts, _, _, by_id = _crate(tmp_path, limit=1)
+        assert read_set(ts.bundle_dir).selection.strategy in ("random", "all")
+        assert by_id["#selection"]["description"].startswith("Selection: images")

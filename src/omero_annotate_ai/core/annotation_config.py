@@ -469,6 +469,12 @@ class AnnotationConfig(BaseModel):
         description="Annotation classes (e.g. nucleus) with display colors",
     )
     sampling: bas.Sampling = Field(default_factory=_default_sampling)
+    selection: bas.Selection | None = Field(
+        default=None,
+        description="Why these images were chosen (rationale), or a strategy other "
+        "than the tool's (manual, existing). Containers, well filters and the numbers "
+        "per split are filled in from omero/zarr and training when the set is exported.",
+    )
     split: bas.Split = Field(
         default_factory=lambda: bas.Split.model_validate(
             {"strategy": "random_split", "unit": "image"}
