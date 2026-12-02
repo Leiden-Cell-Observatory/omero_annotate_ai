@@ -49,6 +49,7 @@ __all__ = [
     "SPLIT_REPORT_FILE",
     "annotation_records",
     "annotation_set",
+    "selection",
     "save_bia_package",
     "write_bioimageio_dataset",
     "write_croissant",
@@ -150,6 +151,64 @@ def presegment_tools(rows: Sequence[Row]) -> list[bas.Tool]:
     return tools
 
 
+def _filters(well_filters: dict[str, list[str]] | None) -> list[dict[str, Any]]:
+    return [
+        {"key": key, "values": [str(v) for v in values], "level": "well"}
+        for key, values in (well_filters or {}).items()
+    ]
+
+
+def selection(config: AnnotationConfig) -> bas.Selection:
+    """How the images were taken from the source data, as the schema's ``Selection``.
+
+    Containers, well filters and the numbers or fractions per split come from the
+    config sections the tool selects with (``omero`` or ``zarr``, and ``training``);
+    the rationale, and a strategy other than the tool's (``manual``, ``existing``),
+    from the config's own ``selection``. Local OME-Zarr paths are left out, so no
+    local path enters the exports."""
+    given = config.selection.model_dump(exclude_none=True) if config.selection else {}
+    if config.source == "zarr":
+        zarr = config.zarr
+        sources = [u for u in zarr.uris if u.startswith(("http://", "https://"))]
+        filters = _filters(zarr.well_filters)
+        if zarr.wells:
+            filters.insert(
+                0, {"key": "well", "values": list(zarr.wells), "level": "well"}
+            )
+        mode = zarr.well_filter_mode
+    else:
+        omero = config.omero
+        sources = [
+            f"omero:{omero.container_type}:{i}" for i in omero.get_all_container_ids()
+        ]
+        filters = _filters(omero.well_filters)
+        mode = omero.well_filter_mode
+    derived: dict[str, Any] = {
+        "sources": sources or None,
+        "filters": filters or None,
+        "filter_mode": mode if filters else None,
+    }
+    training = config.training
+    strategy = given.get("strategy")
+    if strategy in (None, "random", "all"):
+        if training.segment_all:
+            derived["strategy"] = "all"
+            derived["fractions"] = {
+                "training": training.train_fraction,
+                "validation": training.validation_fraction,
+                "test": training.test_fraction,
+            }
+        else:
+            derived["strategy"] = "random"
+            derived["counts"] = {
+                "training": training.train_n,
+                "validation": training.validate_n,
+                "test": training.test_n,
+            }
+    derived = {k: v for k, v in derived.items() if v is not None}
+    return bas.Selection.model_validate({**given, **derived})
+
+
 def annotation_set(
     config: AnnotationConfig, rows: Sequence[Row] = ()
 ) -> bas.AnnotationSet:
@@ -197,6 +256,7 @@ def annotation_set(
                 include={"method", "percentile_low", "percentile_high", "clip"}
             )
         ),
+        selection=selection(config),
         sessions=[_session(s) for s in config.sessions] or None,
         content_codes=bas.ContentCodes(region=provenance.code_method())
         if any(r.input_iscc or r.mask_iscc for r in rows)
