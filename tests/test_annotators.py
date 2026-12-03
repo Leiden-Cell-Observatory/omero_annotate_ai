@@ -131,6 +131,25 @@ class TestContextChannelHook:
         assert dapi_layer.data is dapi[1]
 
 
+@pytest.mark.napari
+def test_context_layer_sits_right_above_the_image(make_napari_viewer):
+    # At the bottom, the additive context layer had nothing to add to and the opaque
+    # image above hid it. Above the image it is blended in; micro-SAM's label layers
+    # stay on top.
+    viewer = make_napari_viewer()
+    label = np.zeros((16, 16), np.uint16)
+    viewer.add_image(label, name="image")
+    viewer.add_labels(np.zeros((16, 16), np.uint32), name="committed_objects")
+    install_context_channel_hook(
+        viewer, [label], [{"phase": np.ones((16, 16), np.uint16)}], {"phase": "gray"}
+    )
+    assert [layer.name for layer in viewer.layers] == [
+        "image",
+        "phase",
+        "committed_objects",
+    ]
+
+
 @pytest.mark.unit
 class TestMicroSamAnnotator:
     def test_missing_micro_sam_raises_annotator_unavailable(
