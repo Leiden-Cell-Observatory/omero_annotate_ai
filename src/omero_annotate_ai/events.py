@@ -166,3 +166,16 @@ def log_events(event: Event) -> None:
             logger.debug("%s", event)
         case _:
             logger.info("%s", event)
+
+
+def also_logged(sink: EventSink) -> EventSink:
+    """``sink`` (a widget's), with each event also logged at INFO for the set's log
+    file (:mod:`..logfile`); not shown in a notebook, so the widget's display is not
+    doubled."""
+
+    def both(event: Event) -> None:
+        if not isinstance(event, Progress):
+            logger.info("%s", event)
+        sink(event)
+
+    return both

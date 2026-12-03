@@ -278,3 +278,46 @@ def test_run_passes_the_annotators_segmented_with_to_commit(tmp_path):
 
     values = sorted(r.segmented_with or "" for r in ts.rows)
     assert values == ["", "stardist:x pmin=1"]
+
+
+@pytest.mark.unit
+class TestLogFile:
+    """annotation.log in the set's folder: what happened in each session, with times."""
+
+    def test_a_session_is_written_to_the_sets_log(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        annotate(ts)
+
+        log = (ts.bundle_dir / "annotation.log").read_text()
+        assert "SessionStarted" in log and "UnitCommitted" in log
+        assert "SessionFinished" in log
+        first = log.splitlines()[0]
+        assert first[:4].isdigit() and first[10] == " "  # 2026-12-03 13:36:19 ...
+
+    def test_later_sessions_are_added(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        annotate(ts, limit=1)
+        annotate(ts)
+
+        log = (ts.bundle_dir / "annotation.log").read_text()
+        assert log.count("SessionStarted") == 2
+
+    def test_nothing_is_logged_to_the_file_outside_a_session(self, tmp_path):
+        import logging
+
+        ts, _, _ = new(tmp_path, n_images=1)
+        package = logging.getLogger("omero_annotate_ai")
+        handlers, level = list(package.handlers), package.level
+        annotate(ts)
+        logging.getLogger("omero_annotate_ai.trainingset").warning("after the session")
+
+        assert "after the session" not in (ts.bundle_dir / "annotation.log").read_text()
+        assert (package.handlers, package.level) == (handlers, level)
+
+    def test_events_are_logged_also_when_a_widget_takes_them(self, tmp_path):
+        seen = []
+        ts, _, _ = new(tmp_path, n_images=1, events=seen)
+        annotate(ts)
+
+        assert seen  # the widget still gets them
+        assert "SessionStarted" in (ts.bundle_dir / "annotation.log").read_text()

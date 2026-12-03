@@ -45,7 +45,14 @@ from .errors import (
     TableReadError,
     TableWriteError,
 )
-from .events import ClaimsHeld, ClaimsReleased, EventSink, TableWritten, log_events
+from .events import (
+    ClaimsHeld,
+    ClaimsReleased,
+    EventSink,
+    TableWritten,
+    also_logged,
+    log_events,
+)
 from .omero import omero_functions, tracking_table
 from .omero._untyped import ezomero
 from .omero.omero_functions import create_tracking_table as create_omero_tracking_table
@@ -236,7 +243,7 @@ class TrainingSet:
         self.home = home_dir(home)
         self.conn: Any = conn
         self.omero_writes = omero_writes if omero_writes is not None else OmeroWrites()
-        self.events: EventSink = events if events is not None else log_events
+        self.events: EventSink = log_events if events is None else also_logged(events)
         self.cancel = cancel
         self._bundle = bundle
         self._batches_run = 0
