@@ -206,6 +206,25 @@ class OmeroWrites:
         )
 
 
+def _hostname(host: str) -> str:
+    """``omero.example.org`` from ``omero.example.org:4064`` or a websocket URL."""
+    host = host.split("://", 1)[-1]
+    return host.split("/", 1)[0].rsplit(":", 1)[0].lower()
+
+
+def _with_web_url(
+    connected: bas.OmeroServer | None, template: bas.OmeroServer | None
+) -> bas.OmeroServer | None:
+    """The server of the connection, with the template's ``web_url`` when the
+    template names the same server (a web address cannot be read from a connection)."""
+    if connected is None or template is None or not template.web_url:
+        return connected or template
+    same = _hostname(template.host) == _hostname(connected.host)
+    if same and connected.web_url is None:
+        return connected.model_copy(update={"web_url": template.web_url})
+    return connected
+
+
 class TrainingSet:
     """A training set: its definition (the config), its rows, folder and OMERO table.
 
@@ -1086,8 +1105,11 @@ class TrainingSet:
             cancel=cancel,
         )
         ts.rows = ts._plan_rows(images)
-        # From the connection, not from the config an earlier set was made with
-        ts._config.omero_server = ts._connected_server() or config.omero_server
+        # From the connection, not from the config an earlier set was made with; only
+        # the webclient address comes from the template, for the same server
+        ts._config.omero_server = _with_web_url(
+            ts._connected_server(), config.omero_server
+        )
         if not ts.is_local:
             ts._config.identity.server = ts._server()
             ts._config.identity.table_id = ts.omero_writes.create_table(
