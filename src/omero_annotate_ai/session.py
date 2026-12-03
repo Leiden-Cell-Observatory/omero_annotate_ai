@@ -69,6 +69,7 @@ from .events import (
     UnitExcluded,
     UploadFailed,
 )
+from .logfile import SessionLog
 from .provenance import file_code
 
 if TYPE_CHECKING:
@@ -333,6 +334,7 @@ class AnnotationSession:
         self._counted: set[str] = set()  # units counted in ``annotated``
         self._excluded: set[str] = set()  # excluded by this session, not committed
         self._finished = False
+        self._log = SessionLog(training_set.bundle_dir)
         self.session = training_set.begin_session(
             model, batch_size, kind="review" if review else "annotate"
         )
@@ -700,4 +702,5 @@ class AnnotationSession:
         )
         self._set.end_session(self.session, self.annotated, note, status)
         self._set.events(SessionFinished(self.session, self.annotated, note))
+        self._log.close()
         return self.annotated

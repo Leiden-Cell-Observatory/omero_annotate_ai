@@ -9,6 +9,9 @@ Newest first. The full list of pull requests per version is on
   long annotation session (laptop asleep, network change) and was restored before
   saving, the notebook now shows one plain warning that it was restored, instead of
   only OMERO's `Proxy keep alive failed` line.
+- **Session log.** Each annotation session adds what it did to `annotation.log` in
+  the set's folder, with times: batches, saved units, failed uploads, a restored
+  connection. Also from the notebook widget and the napari plugin.
 - **Selection in the exported set.** The set's description now says how its images
   were taken from the source data: OMERO containers or OME-Zarr URLs, well filters,
   and numbers or fractions per split, with an optional `selection.rationale` in the
