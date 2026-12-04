@@ -109,7 +109,7 @@ manual|semi_automatic|automatic, `coverage` all|representative|partial,
 Written by the tool: `config_version`, `created`, `identity` (`server`, `table_id`,
 `local_uuid`), `omero_server` (`host`, `database_uuid`, optional `web_url`; filled from
 the connection), `sessions` (`id`, `kind` annotate|review, `started`, `ended`, `status`
-open|finished|interrupted, `user`, `host` (hashed), `software_version`, `model`,
+open|finished|interrupted, `user`, `host` (hashed), `software_version`, `tool` (external tools only), `model`,
 `batch_size`, `n_annotated`, `note`).
 
 Removed keys (each raises `RemovedConfigKey` with this hint):
@@ -159,8 +159,8 @@ workflow: {batch_size: 4}
 | `TrainingSet.open(table_id or folder, conn=None, *, home=None, prune_duplicates=False)` | rows from table (OMERO) or CSV (local), repair, close own open sessions |
 | `ts.annotate(annotator=None, *, batch_size=None, model=None, note=None)` | pending units, batch by batch; default `MicroSamAnnotator()`; returns units saved |
 | `ts.review(annotator=None, *, ids=None, batch_size=None, model=None, note=None)` | annotated units with their saved mask (downloaded if missing); returns units changed |
-| `ts.extend(train_n=, validate_n=, test_n=)` | raise counts (lower raises `ConfigError`), add images; returns images added |
-| `ts.prepare_external()` / `ts.collect_masks(folder="external_output")` | external tools, below |
+| `ts.extend(train_n=, validate_n=, test_n=)` | raise counts in split units (lower raises `ConfigError`), add images; new wells whole, wells in the set keep their split, `stratify_by` respected; unmet requests warn; returns images added |
+| `ts.prepare_external()` / `ts.collect_masks(folder="external_output", *, tool=None, model=None)` | external tools, below |
 | `ts.set_session_note(session_id, note)`, `ts.describe(**fields)` | locally and on OMERO |
 | `ts.units()` | copies of the rows (`omero_annotate_ai.Row`) |
 | `ts.start_session(...)` -> `AnnotationSession` | step by step: `next_batch()`, `commit(batch, {id: mask_path})`, `exclude(batch, ids)`, `revise(id, mask)`, `release(batch)`, `finish(note)` |
@@ -245,8 +245,11 @@ and is left out of all exports; committing a mask for it in the same session und
 `model_input/` stacked YXC/ZYXC for separate channels); units stay pending. Save label
 TIFFs (0 = background) as `external_output/{annotation_id}_mask.tif` (or `.tiff`), then
 `ts.collect_masks()` (folder relative to the set folder, glob allowed): one session,
-same write order and claims as napari; rerunning handles only new masks. Cellpose is
-not installed by this package.
+same write order and claims as napari; rerunning handles only new masks. Pass
+`tool="Cellpose 4.0"` and `model="cpsam"` to record what made the masks: the session's
+`tool` and `model` in the config, exported as the session's software and model.
+Without `tool` the session is recorded as `external tool` with no model (never the
+config's micro-SAM model). Cellpose is not installed by this package.
 
 ## Training export
 

@@ -228,17 +228,7 @@ def plan_split(
                 f"but only {len(units)} {unit_name} available. Reduce train_n, "
                 f"validate_n, or test_n in the annotation settings."
             )
-        pools = [list(keys) for keys in strata.values()]
-        rng.shuffle(pools)
-        turn = 0
-        for category, n in counts:
-            taken = 0
-            while taken < n:
-                pool = pools[turn % len(pools)]
-                turn += 1
-                if pool:
-                    assignment[pool.pop()] = category
-                    taken += 1
+        assignment, _ = _deal(strata, counts, rng)
         wanted = {category for category, n in counts if n > 0}
 
     shortfalls: dict[str, tuple[Category, ...]] = {}
@@ -258,6 +248,44 @@ def plan_split(
         n_strata=len(strata),
         shortfalls=shortfalls,
     )
+
+
+def _deal(
+    strata: Mapping[str, Sequence[str]],
+    counts: Sequence[tuple[Category, int]],
+    rng: random.Random,
+    present: Mapping[str, Iterable[Category]] | None = None,
+) -> tuple[dict[str, Category], dict[Category, tuple[int, int]]]:
+    """Deal split units to the splits, round-robin over the strata.
+
+    ``strata`` maps each stratum to its unit keys (shuffled; dealt from the end),
+    ``counts`` the splits in the order they are filled. A split first goes to strata
+    that do not have it yet (``present`` lists the splits a stratum already has,
+    e.g. in a set being extended), so each stratum reaches as many splits as
+    possible. Returns the assignment and, per split, ``(got, asked)`` when the units
+    ran out.
+    """
+    names = list(strata)
+    rng.shuffle(names)
+    pools = [list(strata[name]) for name in names]
+    has = [set((present or {}).get(name, ())) for name in names]
+    assignment: dict[str, Category] = {}
+    shortfalls: dict[Category, tuple[int, int]] = {}
+    turn = 0
+    for category, n in counts:
+        taken = 0
+        while taken < n:
+            filled = [i for i, pool in enumerate(pools) if pool]
+            if not filled:
+                shortfalls[category] = (taken, n)
+                break
+            lacking = [i for i in filled if category not in has[i]]
+            i = min(lacking or filled, key=lambda i: (i - turn) % len(pools))
+            turn = i + 1
+            assignment[pools[i].pop()] = category
+            has[i].add(category)
+            taken += 1
+    return assignment, shortfalls
 
 
 # --- Units of one image -------------------------------------------------------
@@ -377,38 +405,111 @@ def units_for_image(
 
 @dataclass(frozen=True, slots=True)
 class ExtensionPlan:
-    """New image URIs per split, and splits that got fewer than asked as ``(got, asked)``."""
+    """New image URIs per split, and what could not be done.
+
+    ``shortfalls`` holds the splits that got fewer split units than asked, as
+    ``(got, asked)``; ``strata_missing`` the conditions (with ``stratify_by``) still
+    lacking a requested split after the extension.
+    """
 
     picks: Mapping[Category, tuple[str, ...]]
     shortfalls: Mapping[Category, tuple[int, int]]
+    unit_name: str = "images"
+    strata_missing: Mapping[str, tuple[Category, ...]] = dataclasses.field(
+        default_factory=dict[str, tuple[Category, ...]]
+    )
+
+    def warnings(self) -> list[str]:
+        """One sentence per request that could not be met."""
+        messages = [
+            f"Only {got} unused {self.unit_name} left for {category} (asked for "
+            f"{asked} more); {self.unit_name} already in the set keep their split"
+            for category, (got, asked) in self.shortfalls.items()
+        ]
+        if self.strata_missing:
+            lacking = "; ".join(
+                f"{s} lacks {', '.join(m)}" for s, m in self.strata_missing.items()
+            )
+            messages.append(
+                f"{len(self.strata_missing)} conditions are not in every split "
+                f"(too few unused {self.unit_name}): {lacking}"
+            )
+        return messages
 
 
 def plan_extension(
-    existing: Iterable[tuple[str, Category]],
-    wanted: Mapping[Category, int],
-    available: Callable[[], Sequence[str]],
+    existing: Iterable[tuple[ImageInfo, Category]],
+    spec: SplitSpec,
+    available: Callable[[], Sequence[ImageInfo]],
     rng: random.Random,
 ) -> ExtensionPlan:
-    """Images to add when a set is asked for more images per split than it holds.
+    """Images to add when a set is asked for more split units per split than it holds.
 
-    ``existing`` holds ``(image_uri, category)`` per unit. Images are never removed,
-    so a lower count changes nothing. ``available`` lists the images the set may
-    draw from; it is only called when images must be added.
+    ``existing`` holds ``(image, category)`` per unit of the set; ``spec`` gives the
+    counts (in split units, as at creation), the split unit and ``stratify_by``.
+    Images are never removed and a split unit already in the set never changes split,
+    so a lower count changes nothing. New split units are assigned whole (every
+    image of a new well), dealt like :func:`plan_split` deals them, with splits a
+    condition lacks going to that condition first. ``available`` lists the images
+    the set may draw from; it is only called when images must be added.
     """
+    unit_name = f"{spec.split_unit}s"
     have: dict[Category, set[str]] = {c: set() for c in CATEGORIES}
-    for uri, category in existing:
-        have[category].add(uri)
-    missing = {c: max(0, wanted.get(c, 0) - len(have[c])) for c in CATEGORIES}
+    present: dict[str, set[Category]] = {}
+    used: set[str] = set()
+    for image, category in existing:
+        key = _unit_key(image, spec)
+        have[category].add(key)
+        present.setdefault(_stratum(image, spec), set()).add(category)
+        used.add(image.uri)
+    wanted: dict[Category, int] = {
+        "training": spec.train_n,
+        "validation": spec.validate_n,
+        "test": spec.test_n,
+    }
+    missing = {c: max(0, wanted[c] - len(have[c])) for c in CATEGORIES}
     if not any(missing.values()):
-        return ExtensionPlan(picks={}, shortfalls={})
-    used = set[str]().union(*have.values())
-    unused = [uri for uri in available() if uri not in used]
-    rng.shuffle(unused)
+        return ExtensionPlan(picks={}, shortfalls={}, unit_name=unit_name)
+
+    in_set = set[str]().union(*have.values())
+    units: dict[str, list[str]] = {}
+    stratum_of: dict[str, str] = {}
+    strata: dict[str, list[str]] = {}
+    for image in available():
+        if image.uri in used:
+            continue
+        key = _unit_key(image, spec)
+        if key in in_set:
+            continue  # the rest of a well already in the set: it is not re-split
+        if key not in units:
+            stratum_of[key] = _stratum(image, spec)
+            strata.setdefault(stratum_of[key], []).append(key)
+        units.setdefault(key, []).append(image.uri)
+    for keys in strata.values():
+        rng.shuffle(keys)
+    counts: tuple[tuple[Category, int], ...] = (
+        ("test", missing["test"]),
+        ("validation", missing["validation"]),
+        ("training", missing["training"]),
+    )
+    assignment, shortfalls = _deal(strata, counts, rng, present)
+
     picks: dict[Category, tuple[str, ...]] = {}
-    shortfalls: dict[Category, tuple[int, int]] = {}
     for category in CATEGORIES:
-        if n := missing[category]:
-            picks[category], unused = tuple(unused[:n]), unused[n:]
-            if len(picks[category]) < n:
-                shortfalls[category] = (len(picks[category]), n)
-    return ExtensionPlan(picks=picks, shortfalls=shortfalls)
+        keys = [k for k, c in assignment.items() if c == category]
+        if missing[category]:
+            picks[category] = tuple(uri for key in keys for uri in units[key])
+    for key, category in assignment.items():
+        present.setdefault(stratum_of[key], set()).add(category)
+    strata_missing: dict[str, tuple[Category, ...]] = {}
+    if spec.stratify_by:
+        asked = {c for c in CATEGORIES if wanted[c] > 0}
+        for stratum, categories in present.items():
+            if lacking := asked - categories:
+                strata_missing[stratum] = tuple(c for c in CATEGORIES if c in lacking)
+    return ExtensionPlan(
+        picks=picks,
+        shortfalls={c: shortfalls[c] for c in CATEGORIES if c in shortfalls},
+        unit_name=unit_name,
+        strata_missing=strata_missing,
+    )
