@@ -5,6 +5,24 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Changed images stop the export.** Exporting from OMERO (`export_training_set`,
+  `prepare_training_data_from_table`, `prepare_bia_data_from_table`) now also compares
+  each image region with the `input_digest` recorded when it was annotated, as it
+  already did for masks, and raises `IntegrityError` naming the annotation and image.
+  Rows without a recorded digest (older sets) are not checked.
+- **External tools are named in the session.** `ts.collect_masks(tool="Cellpose 4.0",
+  model="cpsam")` records the tool and model in the session (new optional session key
+  `tool`) and the exported set names them as the session's software and model. Without
+  `tool` the session says `external tool` and no model; it no longer claims the
+  config's micro-SAM model and omero-annotate-ai as the software.
+- **`extend()` keeps the split unit and the strata.** Counts are split units, as at
+  creation (they were counted in images). With `split.unit: well` new wells are added
+  whole and wells already in the set keep their split, so no well ends up in two
+  splits; with `stratify_by` a split goes first to the conditions that lack it.
+  Requests that cannot be met (e.g. a test well when every free well is in training)
+  are warned about instead of breaking the rule. The images an extension picks for a
+  given seed differ from earlier versions.
+
 - **Selection in the exported set.** The set's description now says how its images
   were taken from the source data: OMERO containers or OME-Zarr URLs, well filters,
   and numbers or fractions per split, with an optional `selection.rationale` in the

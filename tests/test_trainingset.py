@@ -219,6 +219,26 @@ class TestExternalTool:
         assert (ts.bundle_dir / "annotation_output" / f"{first}_mask.tif").exists()
         assert omero.uploads_per_tag()
 
+    def _collect_one(self, ts, **kwargs):
+        ts.prepare_external()
+        first = ts.rows[0].annotation_id
+        draft = ts.bundle_dir / "external_output" / f"{first}_mask.tif"
+        tifffile.imwrite(draft, np.ones((16, 16), np.uint16))
+        assert ts.collect_masks(**kwargs) == 1
+        return ts.config.sessions[-1]
+
+    def test_session_records_the_tool_and_model_given(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        record = self._collect_one(ts, tool="Cellpose 4.0", model="cpsam")
+        assert (record.tool, record.model) == ("Cellpose 4.0", "cpsam")
+
+    def test_session_without_a_tool_is_external_not_micro_sam(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        assert ts.config.ai_model.pretrained_from  # the micro-SAM default is set
+        record = self._collect_one(ts)
+        assert record.tool == "external tool"
+        assert record.model is None
+
 
 class TestSummaryAndFacade:
     def test_summary_counts_per_split(self, tmp_path):

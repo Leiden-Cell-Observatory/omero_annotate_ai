@@ -65,7 +65,9 @@ def _aware(moment: datetime) -> datetime:
 
 
 def _session(record: SessionRecord) -> bas.Session:
+    """A session record; an external tool's session names that tool as software."""
     version = f" {record.software_version}" if record.software_version else ""
+    software = record.tool or f"{SOFTWARE}{version}"
     return bas.Session.model_validate(
         {
             "id": record.id,
@@ -74,7 +76,7 @@ def _session(record: SessionRecord) -> bas.Session:
             "ended": _aware(record.ended) if record.ended else None,
             "status": record.status,
             "annotator": record.user,
-            "software": f"{SOFTWARE}{version}",
+            "software": software,
             "model": record.model,
             "n_annotated": record.n_annotated,
             "note": record.note,

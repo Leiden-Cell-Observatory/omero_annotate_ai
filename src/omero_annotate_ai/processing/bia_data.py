@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 from tifffile import imread, imwrite
 
-from ..bundle import file_digest
+from ..bundle import file_digest, pixel_digest
 from ..errors import IntegrityError
 from ..omero._untyped import ezomero
 from ..provenance import describe_change
@@ -50,12 +50,48 @@ def _read_table(conn: Any, table_id: int) -> Any:
     return read_tracking_table(conn, table_id)
 
 
-def _write_image(source: ImageSource, annotation: Row, dest: Path) -> None:
-    """Write the plane/patch/volume of one annotation to ``dest``, at native dtype."""
+def _write_image(source: ImageSource, annotation: Row, dest: Path) -> np.ndarray:
+    """Write the plane/patch/volume of one annotation to ``dest``, at native dtype.
+
+    Returns the pixels written (the channel that was annotated).
+    """
     pixels = read_unit(source, annotation, max(annotation.channel, 0))
     dest.parent.mkdir(parents=True, exist_ok=True)
     # photometric="minisblack": a (z, y, x) stack is grayscale pages, never RGB planes.
     imwrite(str(dest), pixels, photometric="minisblack")
+    return pixels
+
+
+def changed_input(annotation: Row, pixels: np.ndarray) -> str | None:
+    """``"<annotation_id> (<image>[: change])"`` when ``pixels`` no longer match the
+    ``input_digest`` recorded when the unit was annotated; ``None`` when they match
+    or no digest was recorded (sets from before digests)."""
+    recorded = annotation.input_digest
+    if not recorded or pixel_digest(pixels) == recorded:
+        return None
+    image = annotation.image_name or annotation.image_uri
+    change = describe_change(annotation.input_iscc, np.asarray(pixels), mask=False)
+    return f"{annotation.annotation_id} ({image}{': ' + change if change else ''})"
+
+
+def integrity_message(changed_images: list[str], changed_masks: list[str]) -> str:
+    """One message for the images and label files that changed since annotation."""
+
+    def listed(items: list[str]) -> str:
+        return ", ".join(items[:5]) + (" ..." if len(items) > 5 else "")
+
+    parts = []
+    if changed_images:
+        parts.append(
+            f"{len(changed_images)} image(s) on OMERO no longer match the pixels "
+            f"recorded when they were annotated: {listed(changed_images)}"
+        )
+    if changed_masks:
+        parts.append(
+            f"{len(changed_masks)} label file(s) on OMERO no longer match the masks "
+            f"recorded when they were annotated: {listed(changed_masks)}"
+        )
+    return ". ".join(parts)
 
 
 def _download_mask(conn: Any, label_id: int, dest: Path, tmp_dir: Path) -> bool:
@@ -136,7 +172,9 @@ def prepare_bia_data_from_table(
     Raises:
         ValueError: If the table cannot be loaded or is empty.
         IntegrityError: A downloaded mask no longer matches the ``mask_digest``
-            recorded when it was annotated (it was changed on OMERO since).
+            recorded when it was annotated, or an image region no longer matches
+            its ``input_digest`` (it was changed on OMERO since). Rows without a
+            recorded digest are not checked.
     """
     output_dir = Path(output_dir)
 
@@ -165,6 +203,7 @@ def prepare_bia_data_from_table(
     skipped_no_mask = 0
     exported: list[Row] = []
     changed: list[str] = []
+    changed_images: list[str] = []
     source = OmeroImageSource(conn)
 
     try:
@@ -181,7 +220,9 @@ def prepare_bia_data_from_table(
             annotation_id = annotation.annotation_id
 
             try:
-                _write_image(source, annotation, image_dir / f"{annotation_id}.tif")
+                pixels = _write_image(
+                    source, annotation, image_dir / f"{annotation_id}.tif"
+                )
                 n_images += 1
             except Exception as exc:  # noqa: BLE001 - best effort per record
                 warnings.warn(
@@ -191,6 +232,8 @@ def prepare_bia_data_from_table(
                     stacklevel=2,
                 )
                 continue
+            if (image_change := changed_input(annotation, pixels)) is not None:
+                changed_images.append(image_change)
 
             try:
                 mask_file = mask_dir / f"{annotation_id}_mask.tif"
@@ -217,12 +260,8 @@ def prepare_bia_data_from_table(
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    if changed:
-        raise IntegrityError(
-            f"{len(changed)} label file(s) on OMERO no longer match the masks recorded "
-            f"when they were annotated: {', '.join(changed[:5])}"
-            + (" ..." if len(changed) > 5 else "")
-        )
+    if changed or changed_images:
+        raise IntegrityError(integrity_message(changed_images, changed))
 
     if skipped_unprocessed or skipped_no_mask:
         warnings.warn(

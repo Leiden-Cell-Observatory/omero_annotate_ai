@@ -23,6 +23,7 @@ from ..provenance import describe_change
 from ..rows import EXCLUDED, rows_from_frame
 from ..sources import OmeroImageSource, read_unit
 from ..utils.logging import create_training_logger
+from .bia_data import changed_input, integrity_message
 from .normalization import NormalizationRecorder, write_native_sidecar
 from .training_layout import (
     AnnotationRecord,
@@ -418,7 +419,9 @@ def _records_from_table(
 
     Raises:
         IntegrityError: A label file's pixels no longer match the ``mask_digest``
-            recorded when it was annotated.
+            recorded when it was annotated (raised here), or an image region no
+            longer matches its ``input_digest`` (raised when the image is read,
+            while the layout is written). Rows without a digest are not checked.
 
     Returns:
         (records, n_missing)
@@ -454,18 +457,45 @@ def _records_from_table(
             train_channel if train_channel is not None else _channel_from_row(row)
         )
 
+        # The channel the annotator saw: input_digest covers its pixels. The check
+        # runs on the read that uses that channel, else on one extra read.
+        annotated = (
+            unit.channel
+            if unit.channel >= 0
+            else (label_channel if label_channel is not None else 0)
+        )
+        separate = uses_separate_channels and label_channel is not None
+        check_annotation = separate and label_channel == annotated
+        check_image = bool(unit.input_digest) and not check_annotation
+
         # Bind unit/channel per iteration: a bare closure would capture the final values.
-        def load_image(unit=unit, ch=image_channel, annotation_id=str(annotation_id)):
+        def load_image(
+            unit=unit,
+            ch=image_channel,
+            annotation_id=str(annotation_id),
+            check=check_image,
+            annotated=annotated,
+        ):
             image = read_unit(source, unit, ch)
+            if check:
+                _check_input(
+                    unit,
+                    image if ch == annotated else read_unit(source, unit, annotated),
+                )
             return transform(annotation_id, image) if transform else image
 
         image_source = ArraySource(load_image)
 
         annotation_source = None
         if uses_separate_channels and label_channel is not None:
-            annotation_source = ArraySource(
-                lambda unit=unit, ch=label_channel: read_unit(source, unit, ch)
-            )
+
+            def load_annotation(unit=unit, ch=label_channel, check=check_annotation):
+                image = read_unit(source, unit, ch)
+                if check:
+                    _check_input(unit, image)
+                return image
+
+            annotation_source = ArraySource(load_annotation)
 
         records.append(
             AnnotationRecord(
@@ -478,12 +508,23 @@ def _records_from_table(
         )
 
     if changed:
-        raise IntegrityError(
-            f"{len(changed)} label file(s) on OMERO no longer match the masks recorded "
-            f"when they were annotated: {', '.join(changed[:5])}"
-            + (" ..." if len(changed) > 5 else "")
-        )
+        raise IntegrityError(integrity_message([], changed))
     return records, n_missing
+
+
+def _check_input(unit, pixels: np.ndarray) -> None:
+    """Stop the export when an image region no longer matches its ``input_digest``.
+
+    Images are read lazily while the layout is written, so this raises at the first
+    changed image; the layout written so far is incomplete.
+    """
+    change = changed_input(unit, pixels)
+    if change is not None:
+        raise IntegrityError(
+            f"The input image of annotation {change} on OMERO no longer matches the "
+            "pixels recorded when it was annotated; the export was stopped and the "
+            "training folders are incomplete"
+        )
 
 
 def reorganize_local_data_for_training(
