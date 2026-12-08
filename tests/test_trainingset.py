@@ -7,7 +7,7 @@ import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
-from omero_annotate_ai.errors import ConfigError
+from omero_annotate_ai.errors import ConfigError, SelectionError
 from omero_annotate_ai.trainingset import TrainingSet, summarize
 from tests.fakes import annotate, create_set, omero_set, reopen
 
@@ -341,3 +341,87 @@ class TestLogFile:
 
         assert seen  # the widget still gets them
         assert "SessionStarted" in (ts.bundle_dir / "annotation.log").read_text()
+
+
+def mixed_set(tmp_path, channels=(2, 1, 2, 2)):
+    """Images 1..n with the given channel counts; the set shows channel 1 as context."""
+    config, source, omero = omero_set(tmp_path, n_images=len(channels))
+    source.arrays = {
+        i: np.full((1, c, 1, 16, 16), i, dtype=np.uint16)
+        for i, c in enumerate(channels, start=1)
+    }
+    config.display.context_channels = [1]
+    # With this seed the first split picks an image lacking a channel in every test.
+    config.split.seed = 3
+    return config, source, omero
+
+
+def planned_uris(ts):
+    return {row.image_uri for row in ts.rows}
+
+
+class TestChannelCounts:
+    def test_images_lacking_a_channel_are_left_out_and_replaced(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path)
+        config.training.train_n = 3
+
+        with pytest.warns(UserWarning, match=r"omero:image:2 \(1\)"):
+            ts = create_set(config, source, omero, tmp_path / "home")
+
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:3", "omero:image:4"}
+
+    def test_too_few_images_left_says_why(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path)
+
+        with pytest.raises(SelectionError, match=r"Not enough images.*Left out 1"):
+            create_set(config, source, omero, tmp_path / "home")
+
+    def test_no_usable_images_is_an_error(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(1, 1))
+
+        with pytest.raises(SelectionError, match="No usable images"):
+            create_set(config, source, omero, tmp_path / "home")
+
+    def test_training_channels_count(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(3, 2, 3))
+        config.display.context_channels = []
+        config.sampling.input_channels = [0, 2]
+        config.training.train_n = 2
+
+        with pytest.warns(UserWarning, match="fewer than 3 channels"):
+            ts = create_set(config, source, omero, tmp_path / "home")
+
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:3"}
+
+    def test_extend_skips_images_lacking_a_channel(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2, 1, 1, 2))
+        config.training.train_n = 1
+        ts = create_set(
+            config, source, omero, tmp_path / "home", images=[source.get_image(1)]
+        )
+        ts.get_image_uris = lambda: [f"omero:image:{i}" for i in (1, 2, 3, 4)]
+        ts.get_images_by_ids = lambda wanted: [
+            source.get_image(int(str(u).rsplit(":", 1)[-1])) for u in wanted
+        ]
+
+        assert ts.extend(train_n=2) == 1
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:4"}
+
+    def test_an_older_set_shows_the_image_without_its_missing_context(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2,))
+        ts = create_set(config, source, omero, tmp_path / "home")
+        source.arrays[1] = source.arrays[1][:, :1]  # as if planned without the check
+
+        item = ts.prepare_item(ts.rows[0])
+
+        assert item.context == {}
+
+    def test_a_missing_annotated_channel_is_a_clear_error(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2,))
+        config.display.context_channels = []
+        config.sampling.label_channel = 1
+        ts = create_set(config, source, omero, tmp_path / "home")
+        source.arrays[1] = source.arrays[1][:, :1]
+
+        with pytest.raises(SelectionError, match="has 1 channel"):
+            ts.prepare_item(ts.rows[0])
