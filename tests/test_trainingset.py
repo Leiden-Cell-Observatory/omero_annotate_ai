@@ -7,7 +7,7 @@ import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
-from omero_annotate_ai.errors import ConfigError
+from omero_annotate_ai.errors import ConfigError, SelectionError
 from omero_annotate_ai.trainingset import TrainingSet, summarize
 from tests.fakes import annotate, create_set, omero_set, reopen
 
@@ -31,6 +31,26 @@ class TestCreate:
         config.omero_server = bas.OmeroServer(host="old.example.org:4064")
         ts = create_set(config, source, omero, tmp_path / "home")
         assert ts._config.omero_server.host == "fake.omero:4064"
+
+    def test_web_url_of_the_template_is_kept(self, tmp_path):
+        # The connection gives host and database; the webclient address only the
+        # template can give.
+        config, source, omero = omero_set(tmp_path)
+        config.omero_server = bas.OmeroServer(
+            host="fake.omero", web_url="https://fake.omero/webclient/"
+        )
+        ts = create_set(config, source, omero, tmp_path / "home")
+        saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")
+        assert saved.omero_server.host == "fake.omero:4064"
+        assert saved.omero_server.web_url == "https://fake.omero/webclient/"
+
+    def test_web_url_of_another_server_is_dropped(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        config.omero_server = bas.OmeroServer(
+            host="old.example.org:4064", web_url="https://old.example.org/webclient/"
+        )
+        ts = create_set(config, source, omero, tmp_path / "home")
+        assert ts._config.omero_server.web_url is None
 
     def test_omero_set_gets_table_folder_and_published_config(self, tmp_path):
         ts, _, omero = new(tmp_path)
@@ -298,3 +318,130 @@ def test_run_passes_the_annotators_segmented_with_to_commit(tmp_path):
 
     values = sorted(r.segmented_with or "" for r in ts.rows)
     assert values == ["", "stardist:x pmin=1"]
+
+
+@pytest.mark.unit
+class TestLogFile:
+    """annotation.log in the set's folder: what happened in each session, with times."""
+
+    def test_a_session_is_written_to_the_sets_log(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        annotate(ts)
+
+        log = (ts.bundle_dir / "annotation.log").read_text()
+        assert "SessionStarted" in log and "UnitCommitted" in log
+        assert "SessionFinished" in log
+        first = log.splitlines()[0]
+        assert first[:4].isdigit() and first[10] == " "  # 2026-12-03 13:36:19 ...
+
+    def test_later_sessions_are_added(self, tmp_path):
+        ts, _, _ = new(tmp_path, n_images=2)
+        annotate(ts, limit=1)
+        annotate(ts)
+
+        log = (ts.bundle_dir / "annotation.log").read_text()
+        assert log.count("SessionStarted") == 2
+
+    def test_nothing_is_logged_to_the_file_outside_a_session(self, tmp_path):
+        import logging
+
+        ts, _, _ = new(tmp_path, n_images=1)
+        package = logging.getLogger("omero_annotate_ai")
+        handlers, level = list(package.handlers), package.level
+        annotate(ts)
+        logging.getLogger("omero_annotate_ai.trainingset").warning("after the session")
+
+        assert "after the session" not in (ts.bundle_dir / "annotation.log").read_text()
+        assert (package.handlers, package.level) == (handlers, level)
+
+    def test_events_are_logged_also_when_a_widget_takes_them(self, tmp_path):
+        seen = []
+        ts, _, _ = new(tmp_path, n_images=1, events=seen)
+        annotate(ts)
+
+        assert seen  # the widget still gets them
+        assert "SessionStarted" in (ts.bundle_dir / "annotation.log").read_text()
+
+
+def mixed_set(tmp_path, channels=(2, 1, 2, 2)):
+    """Images 1..n with the given channel counts; the set shows channel 1 as context."""
+    config, source, omero = omero_set(tmp_path, n_images=len(channels))
+    source.arrays = {
+        i: np.full((1, c, 1, 16, 16), i, dtype=np.uint16)
+        for i, c in enumerate(channels, start=1)
+    }
+    config.display.context_channels = [1]
+    # With this seed the first split picks an image lacking a channel in every test.
+    config.split.seed = 3
+    return config, source, omero
+
+
+def planned_uris(ts):
+    return {row.image_uri for row in ts.rows}
+
+
+class TestChannelCounts:
+    def test_images_lacking_a_channel_are_left_out_and_replaced(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path)
+        config.training.train_n = 3
+
+        with pytest.warns(UserWarning, match=r"omero:image:2 \(1\)"):
+            ts = create_set(config, source, omero, tmp_path / "home")
+
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:3", "omero:image:4"}
+
+    def test_too_few_images_left_says_why(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path)
+
+        with pytest.raises(SelectionError, match=r"Not enough images.*Left out 1"):
+            create_set(config, source, omero, tmp_path / "home")
+
+    def test_no_usable_images_is_an_error(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(1, 1))
+
+        with pytest.raises(SelectionError, match="No usable images"):
+            create_set(config, source, omero, tmp_path / "home")
+
+    def test_training_channels_count(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(3, 2, 3))
+        config.display.context_channels = []
+        config.sampling.input_channels = [0, 2]
+        config.training.train_n = 2
+
+        with pytest.warns(UserWarning, match="fewer than 3 channels"):
+            ts = create_set(config, source, omero, tmp_path / "home")
+
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:3"}
+
+    def test_extend_skips_images_lacking_a_channel(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2, 1, 1, 2))
+        config.training.train_n = 1
+        ts = create_set(
+            config, source, omero, tmp_path / "home", images=[source.get_image(1)]
+        )
+        ts.get_image_uris = lambda: [f"omero:image:{i}" for i in (1, 2, 3, 4)]
+        ts.get_images_by_ids = lambda wanted: [
+            source.get_image(int(str(u).rsplit(":", 1)[-1])) for u in wanted
+        ]
+
+        assert ts.extend(train_n=2) == 1
+        assert planned_uris(ts) == {"omero:image:1", "omero:image:4"}
+
+    def test_an_older_set_shows_the_image_without_its_missing_context(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2,))
+        ts = create_set(config, source, omero, tmp_path / "home")
+        source.arrays[1] = source.arrays[1][:, :1]  # as if planned without the check
+
+        item = ts.prepare_item(ts.rows[0])
+
+        assert item.context == {}
+
+    def test_a_missing_annotated_channel_is_a_clear_error(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2,))
+        config.display.context_channels = []
+        config.sampling.label_channel = 1
+        ts = create_set(config, source, omero, tmp_path / "home")
+        source.arrays[1] = source.arrays[1][:, :1]
+
+        with pytest.raises(SelectionError, match="has 1 channel"):
+            ts.prepare_item(ts.rows[0])

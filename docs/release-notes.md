@@ -22,7 +22,19 @@ Newest first. The full list of pull requests per version is on
   Requests that cannot be met (e.g. a test well when every free well is in training)
   are warned about instead of breaking the rule. The images an extension picks for a
   given seed differ from earlier versions.
-
+- **Images with fewer channels are left out.** A container can hold images lacking a
+  channel the set reads (annotated, training or context channel). A new set, and
+  `extend()`, now leave those images out, pick others instead and warn which ones;
+  before, annotation stopped at such an image with OMERO's `Invalid C index`. In a set
+  that already holds one, a missing context channel is left out with a warning and a
+  missing annotated channel is reported by image.
+- **A restored connection says so.** When the connection to OMERO dropped during a
+  long annotation session (laptop asleep, network change) and was restored before
+  saving, the notebook now shows one plain warning that it was restored, instead of
+  only OMERO's `Proxy keep alive failed` line.
+- **Session log.** Each annotation session adds what it did to `annotation.log` in
+  the set's folder, with times: batches, saved units, failed uploads, a restored
+  connection. Also from the notebook widget and the napari plugin.
 - **Selection in the exported set.** The set's description now says how its images
   were taken from the source data: OMERO containers or OME-Zarr URLs, well filters,
   and numbers or fractions per split, with an optional `selection.rationale` in the
@@ -40,6 +52,9 @@ Newest first. The full list of pull requests per version is on
   parameters that proposed an image's objects are saved per image (new column
   `segmented_with`; older tables are written without it) and the exported set lists
   them as tools, with the method semi-automatic.
+- **Webclient address of the server.** `omero_server.web_url` in a config template is
+  kept when the set is created on that server (host and database ID still come from the
+  connection), so the exported description links to OMERO.web.
 - **Agent skill** in `skills/omero-annotate-ai`: helps coding agents (Claude Code, Codex,
   Cursor, ...) set up, run and debug omero-annotate-ai. See the README.
 - **Finding data in the widgets.** The workflow and training-data widgets pick

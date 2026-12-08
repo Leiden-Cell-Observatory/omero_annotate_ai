@@ -45,7 +45,14 @@ from .errors import (
     TableReadError,
     TableWriteError,
 )
-from .events import ClaimsHeld, ClaimsReleased, EventSink, TableWritten, log_events
+from .events import (
+    ClaimsHeld,
+    ClaimsReleased,
+    EventSink,
+    TableWritten,
+    also_logged,
+    log_events,
+)
 from .omero import omero_functions, tracking_table
 from .omero._untyped import ezomero
 from .omero.omero_functions import create_tracking_table as create_omero_tracking_table
@@ -208,6 +215,25 @@ class OmeroWrites:
         )
 
 
+def _hostname(host: str) -> str:
+    """``omero.example.org`` from ``omero.example.org:4064`` or a websocket URL."""
+    host = host.split("://", 1)[-1]
+    return host.split("/", 1)[0].rsplit(":", 1)[0].lower()
+
+
+def _with_web_url(
+    connected: bas.OmeroServer | None, template: bas.OmeroServer | None
+) -> bas.OmeroServer | None:
+    """The server of the connection, with the template's ``web_url`` when the
+    template names the same server (a web address cannot be read from a connection)."""
+    if connected is None or template is None or not template.web_url:
+        return connected or template
+    same = _hostname(template.host) == _hostname(connected.host)
+    if same and connected.web_url is None:
+        return connected.model_copy(update={"web_url": template.web_url})
+    return connected
+
+
 class TrainingSet:
     """A training set: its definition (the config), its rows, folder and OMERO table.
 
@@ -238,7 +264,7 @@ class TrainingSet:
         self.home = home_dir(home)
         self.conn: Any = conn
         self.omero_writes = omero_writes if omero_writes is not None else OmeroWrites()
-        self.events: EventSink = events if events is not None else log_events
+        self.events: EventSink = log_events if events is None else also_logged(events)
         self.cancel = cancel
         self._bundle = bundle
         self._batches_run = 0
@@ -568,6 +594,13 @@ class TrainingSet:
         """Load the plane or volume an annotation unit refers to, cropped to its patch."""
         timepoint = metadata["timepoint"]
         channel = metadata.get("channel_override", self._config.label_channel())
+        image_meta = self.image_source.metadata(image_obj)
+        if channel >= image_meta.size_c:
+            raise SelectionError(
+                f"{image_meta.image_uri} has {image_meta.size_c} channel(s), but this "
+                f"set reads channel {channel}. Exclude the image from the set, or "
+                f"leave it out of the container."
+            )
 
         region = None
         patches = self._config.sampling.patches
@@ -612,11 +645,52 @@ class TrainingSet:
         return np.stack(arrays, axis=-1)
 
     def _context_for(self, image_obj, meta: dict) -> dict[str, np.ndarray]:
-        """Context channels shown next to the annotated one: ``{name: pixels}``."""
-        return {
-            name: self._load_image_data(image_obj, {**meta, "channel_override": ch})
-            for ch, name, _cmap in self._config.display.specs()
-        }
+        """Context channels shown next to the annotated one: ``{name: pixels}``.
+
+        A context channel the image does not have is left out (sets planned before
+        images were checked for their channels can hold such images).
+        """
+        size_c = self.image_source.metadata(image_obj).size_c
+        context = {}
+        for ch, name, _cmap in self._config.display.specs():
+            if ch >= size_c:
+                logger.warning(
+                    "Context channel %d (%s) left out: %s has %d channel(s)",
+                    ch,
+                    name,
+                    self.image_source.metadata(image_obj).image_uri,
+                    size_c,
+                )
+                continue
+            context[name] = self._load_image_data(
+                image_obj, {**meta, "channel_override": ch}
+            )
+        return context
+
+    def _channels_needed(self) -> int:
+        """How many channels an image needs: one more than the highest channel the
+        set reads (annotated, training and context channels)."""
+        config = self._config
+        return 1 + max(
+            config.label_channel(),
+            *config.training_channels(),
+            *config.display.context_channels,
+        )
+
+    def _too_few_channels(self, images: Sequence[Any]) -> dict[str, int]:
+        """``{uri: size_c}`` of the images lacking a channel the set reads."""
+        needed = self._channels_needed()
+        metas = [self.image_source.metadata(image) for image in images]
+        return {m.image_uri: m.size_c for m in metas if m.size_c < needed}
+
+    def _channel_shortage_message(self, short: dict[str, int]) -> str:
+        needed = self._channels_needed()
+        listed = ", ".join(f"{uri} ({n})" for uri, n in list(short.items())[:10])
+        more = f" and {len(short) - 10} more" if len(short) > 10 else ""
+        return (
+            f"Left out {len(short)} image(s) with fewer than {needed} channels "
+            f"(this set reads channel {needed - 1}): {listed}{more}"
+        )
 
     def _save_inputs(
         self, image_obj, meta: dict, annotation_id: str, pixels: np.ndarray
@@ -1088,8 +1162,11 @@ class TrainingSet:
             cancel=cancel,
         )
         ts.rows = ts._plan_rows(images)
-        # From the connection, not from the config an earlier set was made with
-        ts._config.omero_server = ts._connected_server() or config.omero_server
+        # From the connection, not from the config an earlier set was made with; only
+        # the webclient address comes from the template, for the same server
+        ts._config.omero_server = _with_web_url(
+            ts._connected_server(), config.omero_server
+        )
         if not ts.is_local:
             ts._config.identity.server = ts._server()
             ts._config.identity.table_id = ts.omero_writes.create_table(
@@ -1196,13 +1273,37 @@ class TrainingSet:
                 f"{self._config.omero.get_all_container_ids()}"
             )
             raise SelectionError(f"No images found in {where}")
-        plan = self._plan_split(uris)
+        # Images lacking a channel the set reads are left out, and the split is
+        # planned again over the rest; only the chosen images are looked at.
+        short: dict[str, int] = {}
+        while True:
+            usable = [uri for uri in uris if uri not in short]
+            if not usable:
+                raise SelectionError(
+                    f"No usable images. {self._channel_shortage_message(short)}"
+                )
+            try:
+                plan = self._plan_split(usable)
+            except SelectionError as exc:
+                if not short:
+                    raise
+                raise SelectionError(
+                    f"{exc} {self._channel_shortage_message(short)}"
+                ) from exc
+            chosen = (
+                [given[uri] for uri in plan]
+                if given
+                else self.get_images_by_ids(list(plan))
+            )
+            found = self._too_few_channels(chosen)
+            if not found:
+                break
+            short.update(found)
+        if short:
+            warnings.warn(
+                self._channel_shortage_message(short), UserWarning, stacklevel=2
+            )
         rows: list[Row] = []
-        chosen = (
-            [given[uri] for uri in plan]
-            if given
-            else self.get_images_by_ids(list(plan))
-        )
         for image in chosen:
             uri = self.image_source.metadata(image).image_uri
             rows.extend(self._units_for_image(image, plan[uri]))
@@ -1266,37 +1367,54 @@ class TrainingSet:
         training = self._config.training
         if training.segment_all:
             return 0
-        existing = self.rows
         spec = self._split_spec()
         needs_wells = spec.split_unit == "well" or bool(spec.stratify_by)
         # Well planning needs the plate and well of the images in the set too; listing
         # the images fills in what _image_info knows about them.
-        uris = self.get_image_uris() if needs_wells else None
+        pool: list[str] | None = self.get_image_uris() if needs_wells else None
+        short: dict[str, int] = {}
 
         def available() -> list[ImageInfo]:
-            listed = uris if uris is not None else self.get_image_uris()
-            return [self._image_info(uri) for uri in listed]
+            nonlocal pool
+            if pool is None:
+                pool = self.get_image_uris()
+            return [self._image_info(uri) for uri in pool if uri not in short]
 
-        plan = plan_extension(
-            [
-                (
-                    self._row_info(a) if needs_wells else ImageInfo(a.image_uri),
-                    a.category,
-                )
-                for a in existing
-            ],
-            spec,
-            available,
-            rng_for(self._seed, "extend", len(existing)),
-        )
+        added = 0
+        # Picks lacking a channel the set reads are left out and replaced by
+        # planning again over the images left.
+        while True:
+            existing = self.rows
+            plan = plan_extension(
+                [
+                    (
+                        self._row_info(a) if needs_wells else ImageInfo(a.image_uri),
+                        a.category,
+                    )
+                    for a in existing
+                ],
+                spec,
+                available,
+                rng_for(self._seed, "extend", len(existing)),
+            )
+            left_out = 0
+            for category, picked in plan.picks.items():
+                images = self.get_images_by_ids(list(picked))
+                found = self._too_few_channels(images)
+                short.update(found)
+                left_out += len(found)
+                for image in images:
+                    if self.image_source.metadata(image).image_uri in found:
+                        continue
+                    self.rows.extend(self._units_for_image(image, category))
+                    added += 1
+            if not left_out:
+                break
+        if short:
+            logger.warning(self._channel_shortage_message(short))
         for message in plan.warnings():
             logger.warning(message)
             warnings.warn(message, UserWarning, stacklevel=3)
-        added = 0
-        for category, picked in plan.picks.items():
-            for image in self.get_images_by_ids(list(picked)):
-                self.rows.extend(self._units_for_image(image, category))
-                added += 1
         return added
 
     def _row_info(self, row: Row) -> ImageInfo:

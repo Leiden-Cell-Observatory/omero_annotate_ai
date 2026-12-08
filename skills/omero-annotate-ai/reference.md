@@ -182,6 +182,7 @@ server slug e.g. `omero.example.org-4064`, websocket hosts keep host and path.
 ```
 config.yaml                    config + identity + sessions; source for resume
 tracking_table.csv             rows, plus local-only column `error`
+annotation.log                 per session: batches, saved units, failed uploads, reconnects (timed)
 annotation_input/{id}.tif      image as annotated (native dtype)
 model_input/{id}.tif           training channel(s), only if input_channels != label_channel
 annotation_output/{id}_mask.tif accepted masks only

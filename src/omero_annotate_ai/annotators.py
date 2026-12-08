@@ -210,7 +210,12 @@ def install_context_channel_hook(
         viewer.add_image(
             data, name=name, colormap=colormaps[name], blending="additive", visible=True
         )
-        viewer.layers.move(len(viewer.layers) - 1, 0)
+        # Right above the image: additive blends it into the image below; micro-SAM's
+        # label layers stay on top. (At the bottom the opaque image hid it.)
+        above_image = (
+            viewer.layers.index("image") + 1 if "image" in viewer.layers else 0
+        )
+        viewer.layers.move(len(viewer.layers) - 1, above_image)
 
     def show(index: int) -> None:
         for name in colormaps:
