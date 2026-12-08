@@ -192,7 +192,7 @@ platforms = [
 python = "3.11.*"
 micro_sam = ">=2.0,<2.1"
 jupyter = ">=1.1.1,<2"
-napari = ">=0.6.2"
+napari = ">=0.10,<0.11"
 zeroc-ice = ">=3.6.4,<3.7"
 ipykernel = ">=6.30.1,<7"
 pip = ">=25.2,<26"
