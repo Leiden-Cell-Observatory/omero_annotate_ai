@@ -351,6 +351,8 @@ def mixed_set(tmp_path, channels=(2, 1, 2, 2)):
         for i, c in enumerate(channels, start=1)
     }
     config.display.context_channels = [1]
+    # With this seed the first split picks an image lacking a channel in every test.
+    config.split.seed = 3
     return config, source, omero
 
 
