@@ -5,6 +5,12 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Images with fewer channels are left out.** A container can hold images lacking a
+  channel the set reads (annotated, training or context channel). A new set, and
+  `extend()`, now leave those images out, pick others instead and warn which ones;
+  before, annotation stopped at such an image with OMERO's `Invalid C index`. In a set
+  that already holds one, a missing context channel is left out with a warning and a
+  missing annotated channel is reported by image.
 - **A restored connection says so.** When the connection to OMERO dropped during a
   long annotation session (laptop asleep, network change) and was restored before
   saving, the notebook now shows one plain warning that it was restored, instead of
