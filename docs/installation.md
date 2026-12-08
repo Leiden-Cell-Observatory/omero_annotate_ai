@@ -90,7 +90,7 @@ If this prints a version number, you are ready. Continue with
 
 micro-SAM runs on a CPU, but computing the image embeddings that make interactive
 segmentation fast takes tens of seconds per image without a GPU. On a CPU, keep the
-default `vit_b_lm` model and use patches (smaller crops) for large images. Training a
+default `hvit_t_cells` model (the smallest SAM2 model) and use patches (smaller crops) for large images. Training a
 model really needs a GPU.
 
 Check whether a GPU is visible:

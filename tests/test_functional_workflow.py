@@ -692,7 +692,7 @@ class TestTrainingData:
         batches micro-SAM would train on must be in [0, 255] and carry labels.
         """
         pytest.importorskip("micro_sam")
-        import micro_sam.training as sam_training
+        import micro_sam.v1.training as sam_training
 
         from omero_annotate_ai.processing.training_utils import run_training
 

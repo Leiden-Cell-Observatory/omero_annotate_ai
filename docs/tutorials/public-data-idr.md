@@ -9,7 +9,7 @@ kept on your computer (`storage: local`).
 The example used below is HeLa nuclei (histone H2B-GFP) from the MitoCheck screen,
 study [idr0013](https://idr.openmicroscopy.org/webclient/?show=screen-1101): 2D
 time-lapses of 1024 × 1344 pixels, with nuclei about 25 pixels across, a good size for
-micro-SAM's `vit_b_lm` model.
+micro-SAM's light-microscopy models.
 
 ## With the demo notebook
 

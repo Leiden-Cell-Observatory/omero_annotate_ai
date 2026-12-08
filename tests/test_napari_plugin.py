@@ -1262,9 +1262,11 @@ class TestMicroSamContract:
     extra together."""
 
     def test_private_api_still_exists(self):
+        from micro_sam import util
         from micro_sam.sam_annotator._annotator import _AnnotatorBase
         from micro_sam.sam_annotator._state import AnnotatorState
-        from micro_sam.sam_annotator.annotator_2d import Annotator2d
+        from micro_sam.sam_annotator.annotator import Annotator
+        from micro_sam.v1.instance_segmentation import get_decoder
 
         params = inspect.signature(AnnotatorState.initialize_predictor).parameters
         for name in (
@@ -1274,24 +1276,23 @@ class TestMicroSamContract:
             "save_path",
             "predictor",
             "decoder",
+            "prefer_decoder",
+            "use_cli",
         ):
             assert name in params, f"AnnotatorState.initialize_predictor lost '{name}'"
-        for name in ("skip_load", "use_cli"):
-            assert name in params, f"AnnotatorState.initialize_predictor lost '{name}'"
-        for name in ("image_shape", "amg", "annotator"):
+        for name in ("image_shape", "image_scale", "decoder", "annotator"):
             assert hasattr(AnnotatorState(), name), f"AnnotatorState lost '{name}'"
-        from micro_sam.instance_segmentation import (
-            AMGBase,
-            InstanceSegmentationWithDecoder,
-        )
-
-        assert callable(AMGBase.clear_state)
-        assert callable(InstanceSegmentationWithDecoder.clear_state)
-        assert "reset_state" in inspect.signature(Annotator2d.__init__).parameters
+        init = inspect.signature(Annotator.__init__).parameters
+        assert "ndim" in init and "reset_state" in init
         assert (
             "segmentation_result"
             in inspect.signature(_AnnotatorBase._update_image).parameters
         )
+        loader = inspect.signature(util._get_sam_model).parameters
+        assert list(loader)[:2] == ["model_type", "ndim"]
+        assert callable(util.get_embedding_function("hvit_t_cells"))
+        assert callable(util.get_embedding_function("vit_b_lm"))
+        assert "decoder_state" in inspect.signature(get_decoder).parameters
 
     def test_other_micro_sam_versions_are_refused(self, monkeypatch):
         import micro_sam
@@ -1301,8 +1302,8 @@ class TestMicroSamContract:
         )
 
         check_micro_sam_version()  # the installed one is supported
-        monkeypatch.setattr(micro_sam, "__version__", "1.9.0")
-        with pytest.raises(RuntimeError, match="needs micro-SAM 1.8"):
+        monkeypatch.setattr(micro_sam, "__version__", "1.8.2")
+        with pytest.raises(RuntimeError, match="needs micro-SAM 2.0"):
             check_micro_sam_version()
 
     def test_layer_names_already_in_the_viewer_are_a_conflict(self):
@@ -1347,7 +1348,7 @@ class TestMicroSamContract:
             raise AssertionError("embedding computed again")
 
         reset, predictor.reset_image = predictor.reset_image, no_recompute
-        util.precompute_image_embeddings(
+        util.get_embedding_function("vit_b_lm")(
             predictor=predictor,
             input_=images[0],
             save_path=str(results[0].path),

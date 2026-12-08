@@ -128,7 +128,8 @@ class Embedder:
         from micro_sam import util  # heavy import, only on the compute thread
 
         predictor, decoder = self._load(model_type)
-        util.precompute_image_embeddings(
+        # SAM2 (hvit_*) and SAM1 (vit_*) models each have their own function.
+        util.get_embedding_function(model_type)(
             predictor=predictor,
             input_=image,
             save_path=str(save_path),
@@ -141,17 +142,18 @@ class Embedder:
         if self._model is not None and self._model[0] == model_type:
             return self._model[1], self._model[2]
         from micro_sam import util
-        from micro_sam.instance_segmentation import get_decoder
 
-        # return_state=True returns (predictor, state), which the annotation does not say.
-        loaded: Any = util.get_sam_model(model_type=model_type, return_state=True)
+        # micro-SAM's own loader for both model families (private; pinned by the
+        # contract test). A SAM1 model brings its decoder state; micro-SAM loads a
+        # SAM2 model's decoder itself when the predictor is handed over.
+        loaded: Any = util._get_sam_model(model_type, 2, None, None, None, True)
         predictor, state = loaded
-        decoder = (
-            get_decoder(
+        decoder = None
+        if "decoder_state" in state:
+            from micro_sam.v1.instance_segmentation import get_decoder
+
+            decoder = get_decoder(
                 predictor.model.image_encoder, state["decoder_state"], predictor.device
             )
-            if "decoder_state" in state
-            else None
-        )
         self._model = (model_type, predictor, decoder)
         return predictor, decoder

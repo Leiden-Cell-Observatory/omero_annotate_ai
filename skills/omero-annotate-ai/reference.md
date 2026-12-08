@@ -69,7 +69,8 @@ values warns and does nothing. Counts are split units (images or wells).
 `ai_model`: `framework` `micro_sam` (`cellpose`, `web_annotation`; metadata only, the
 method you call picks the tool), `framework_version` null, `model_name` "",
 `model_version` `latest`, `model_url`, `model_doi`, `training_mode` `inference`
-(`finetuning`, `from_scratch`), `pretrained_from` `vit_b_lm` (micro-SAM model in napari).
+(`finetuning`, `from_scratch`), `pretrained_from` `hvit_t_cells` (micro-SAM model: SAM2 `hvit_*` everywhere, SAM1
+`vit_*` in the napari plugin only).
 
 `display`: `label_colormap` `gray` (napari colormap of the annotated channel),
 `context_channels` [] (shown in napari only; must not include the label
@@ -353,7 +354,7 @@ tickbox for review. *Finish session* with a note. Each accepted image is saved a
 uploaded at once; the config on OMERO is updated at finish. Closing the window or dock
 records the session as interrupted. Limits: OMERO and local sets only (OME-Zarr sets
 come from the notebooks), annotating is 2D only,
-needs micro-SAM 1.8.x (pinned), refuses viewers with layers named `image` or
+needs micro-SAM 2.0.x (pinned), refuses viewers with layers named `image` or
 `committed_objects`, do not open micro-SAM's own annotators at the same time.
 
 ## Doc / code disagreements (2026-11-20, origin/main)

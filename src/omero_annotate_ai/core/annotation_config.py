@@ -150,7 +150,10 @@ class AIModelConfig(_Section):
         default="inference", description="Training mode"
     )
     pretrained_from: str | None = Field(
-        default="vit_b_lm", description="Base model for finetuning (e.g., 'vit_b_lm')"
+        default="hvit_t_cells",
+        description="micro-SAM model the images are annotated with: a SAM2 model "
+        "('hvit_*', e.g. 'hvit_t_cells') or, in the napari plugin only, a SAM1 model "
+        "('vit_*', e.g. 'vit_b_lm')",
     )
 
 
@@ -793,5 +796,5 @@ storage: "omero"               # "omero": tracking table + uploads; "local": fol
 
 ai_model:
   framework: "micro_sam"
-  pretrained_from: "vit_b_lm"
+  pretrained_from: "hvit_t_cells"
 """

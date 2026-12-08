@@ -86,8 +86,8 @@ conda: `conda create -n oai -c conda-forge python=3.12 micro_sam jupyterlab`, th
 `pip install "omero-annotate-ai[microsam,notebooks]"` (`zeroc-ice` may fail to build;
 use pixi/conda or a Glencoe wheel). Python >= 3.11.
 
-Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=1.8, napari), `napari`
-(plugin; pins micro-sam>=1.8,<1.9), `zarr` (ome-zarr, needed for `source: zarr`),
+Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `napari`
+(plugin; pins micro-sam>=2.0,<2.1), `zarr` (ome-zarr, needed for `source: zarr`),
 `provenance` (ISCC codes), `all`. BioImage Archive export also needs
 `pip install "git+https://github.com/BioImage-Archive/bia-mifa-models.git@v1.1.5"`.
 Config version 4 (until released): `pip install
@@ -162,7 +162,9 @@ Config version 4 (until released): `pip install
 - **micro-SAM needs a display and wants a GPU.** napari opens a desktop window (on remote
   machines use a remote desktop, not SSH/JupyterHub). Embeddings are computed per batch
   in `.scratch/` and recomputed every session; first use downloads the model. On CPU:
-  `vit_b_lm`, patches, small batches. No exclude button in `ts.annotate`; excluding
+  `hvit_t_cells`, patches, small batches. micro-SAM 2: `ts.annotate()` takes SAM2
+  models only (`hvit_*`; a `vit_*` model raises `ConfigError`); the napari plugin runs
+  both. No exclude button in `ts.annotate`; excluding
   (out of focus) is in the napari plugin or `AnnotationSession.exclude`.
 - **Credentials are never stored.** `~/.omero-annotate-ai/connections.json` keeps host,
   port, user and group. A dropped connection is restored in memory; a session-key

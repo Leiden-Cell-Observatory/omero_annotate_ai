@@ -252,7 +252,7 @@ class TestSchemaDocuments:
     def test_tools_come_from_the_ai_model_when_not_described(self):
         config = create_default_config()
         (tool,) = annotation_set(config).methodology.tools
-        assert (tool.name, tool.model.name) == ("micro-sam", "vit_b_lm")
+        assert (tool.name, tool.model.name) == ("micro-sam", "hvit_t_cells")
 
     @staticmethod
     def _rows(*values):

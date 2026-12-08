@@ -757,7 +757,7 @@ class TestRunTrainingLength:
             setup_training(self._result(tmp_path), epochs=0)
 
     def test_n_iterations_reaches_train_sam(self, tmp_path, monkeypatch):
-        sam_training = pytest.importorskip("micro_sam.training")
+        sam_training = pytest.importorskip("micro_sam.v1.training")
         from omero_annotate_ai.processing.training_utils import (
             run_training,
             setup_training,
@@ -777,7 +777,7 @@ class TestRunTrainingLength:
         assert outcome["training_stats"]["n_iterations"] == 3
 
     def test_epochs_only_leaves_iterations_unset(self, tmp_path, monkeypatch):
-        sam_training = pytest.importorskip("micro_sam.training")
+        sam_training = pytest.importorskip("micro_sam.v1.training")
         from omero_annotate_ai.processing.training_utils import (
             run_training,
             setup_training,

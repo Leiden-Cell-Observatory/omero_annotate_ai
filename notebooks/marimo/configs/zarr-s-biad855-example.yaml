@@ -19,5 +19,5 @@ training:
   test_n: 0
 ai_model:
   framework: micro_sam
-  pretrained_from: vit_b_lm
+  pretrained_from: hvit_t_cells
 storage: local  # OME-Zarr sets are kept in their local folder
