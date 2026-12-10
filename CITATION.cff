@@ -7,6 +7,14 @@ abstract: >-
 type: software
 version: 0.6.0
 date-released: "2026-12-10"
+doi: 10.5281/zenodo.25051719
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25051719
+    description: All versions (resolves to the latest)
+  - type: doi
+    value: 10.5281/zenodo.25051720
+    description: Version 0.6.0
 license: GPL-2.0-or-later
 repository-code: https://github.com/Leiden-Cell-Observatory/omero_annotate_ai
 url: https://leiden-cell-observatory.github.io/omero_annotate_ai/
