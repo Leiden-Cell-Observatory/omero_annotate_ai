@@ -2,12 +2,12 @@
 # (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
 """Drives micro-SAM's 2D annotator inside the user's own napari viewer.
 
-micro-SAM's ``image_series_annotator`` does not fit a plugin: it computes embeddings
+micro-SAM's ``batch_annotator`` does not fit a plugin: it computes embeddings
 on the GUI thread, adds another dock per call and closes the viewer after the last
 image. This controller reuses the same building blocks once per session and
-switches images itself, the way ``image_series_annotator`` does internally.
+switches images itself, the way ``batch_annotator`` does internally.
 
-It depends on micro-SAM internals (``AnnotatorState``, ``Annotator2d(reset_state=)``,
+It depends on micro-SAM internals (``AnnotatorState``, ``Annotator(ndim=, reset_state=)``,
 ``Annotator._update_image``, the layer names ``image`` and ``committed_objects``).
 ``tests/test_napari_plugin.py::TestMicroSamContract`` pins them, so a micro-SAM
 release that changes them fails loudly there instead of in a user's session.
@@ -31,7 +31,7 @@ IMAGE_LAYER = "image"
 MASK_LAYER = "committed_objects"
 CONTEXT_SUFFIX = " (context)"
 """Context channel layers are named after the channel plus this."""
-SUPPORTED_MICRO_SAM = (1, 8)
+SUPPORTED_MICRO_SAM = (2, 0)
 """The micro-SAM minor version whose internals this controller drives."""
 
 
@@ -99,6 +99,7 @@ class MicroSamController:
         self._created: list[Any] = []  # layers this controller or micro-SAM added
         self._held: list[Any] = []  # layers hidden while the next image loads
         self._opacity: float | None = None  # the image layer's opacity before a hold
+        self._decoder: tuple[str, Any] | None = None  # (model, its decoder), reused
 
     def check_layers(self) -> None:
         """Raise :class:`LayerConflict` if the viewer holds layers micro-SAM needs.
@@ -162,7 +163,7 @@ class MicroSamController:
         ``colormap`` colours the annotated channel.
         """
         from micro_sam.sam_annotator._state import AnnotatorState
-        from micro_sam.sam_annotator.annotator_2d import Annotator2d
+        from micro_sam.sam_annotator.annotator import Annotator
 
         state = AnnotatorState()
         if self._annotator is None:
@@ -173,25 +174,30 @@ class MicroSamController:
             image: Any = self._viewer.layers[IMAGE_LAYER]  # napari.layers.Image
             image.data = pixels
             image.reset_contrast_limits()
-            if state.amg is not None:
-                state.amg.clear_state()
 
-        # The embedding is on disk already, so this only loads it.
+        # The embedding is on disk already, so this only loads it (and the automatic
+        # segmentation state of this image). As micro-SAM's batch annotator does: a
+        # SAM2 model's decoder is loaded with the first image and then reused.
+        decoder = embedding.decoder
+        if decoder is None and self._decoder is not None:
+            decoder = self._decoder[1] if self._decoder[0] == model_type else None
+        state.image_shape = pixels.shape[:2]
         state.initialize_predictor(
             pixels,
             model_type=model_type,
             ndim=2,
             save_path=str(embedding.path),
             predictor=embedding.predictor,
-            decoder=embedding.decoder,
-            skip_load=False,
+            decoder=decoder,
+            prefer_decoder=decoder is None,
             use_cli=True,
         )
-        state.image_shape = pixels.shape[:2]
+        self._decoder = (model_type, state.decoder)
+        state.image_scale = tuple(self._viewer.layers[IMAGE_LAYER].scale)
 
         if self._annotator is None:
             existing = {id(layer) for layer in self._viewer.layers}
-            self._annotator = Annotator2d(self._viewer, reset_state=False)
+            self._annotator = Annotator(self._viewer, ndim=2, reset_state=False)
             # micro-SAM's layers (prompts, current object, committed objects...).
             self._created += [x for x in self._viewer.layers if id(x) not in existing]
             self._dock = self._viewer.window.add_dock_widget(
@@ -247,6 +253,7 @@ class MicroSamController:
                 self._viewer.layers.remove(layer)
         self._annotator = self._dock = None
         self._created, self._held, self._opacity = [], [], None
+        self._decoder = None
 
 
 def check_micro_sam_version() -> None:

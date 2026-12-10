@@ -164,7 +164,7 @@ def _run_microsam_training(config: dict[str, Any]) -> dict[str, Any]:
         ImportError: If micro-SAM dependencies are not available
     """
     try:
-        import micro_sam.training as sam_training
+        import micro_sam.v1.training as sam_training  # SAM1 finetuning
         import torch
         from torch_em.data import MinInstanceSampler
     except ImportError as e:

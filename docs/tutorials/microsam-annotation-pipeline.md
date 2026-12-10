@@ -111,8 +111,9 @@ choose *Annotate pending* (the default) or *Review annotated* (see
 
 ![Opening a training set: progress per split and the note of an earlier session](../images/widget_open_set.png)
 
-**Annotation.** The SAM model (`vit_b_lm` for light microscopy, `vit_b_em_organelles` for
-electron microscopy) and the batch size (images per napari session, 0 = all; the masks of a
+**Annotation.** The SAM model (`hvit_t_cells` for light microscopy, the default, or
+`hvit_b_cells`, larger; `hvit_s_em_nuclei` / `hvit_s_em_mito` for electron microscopy;
+SAM1 models such as `vit_b_lm` only in the napari plugin) and the batch size (images per napari session, 0 = all; the masks of a
 batch are saved and uploaded when you close its napari window). Click **Create** or **Open**.
 
 !!! tip "Not sure what a setting means?"

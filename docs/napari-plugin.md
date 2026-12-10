@@ -17,9 +17,10 @@ pip install "omero-annotate-ai[napari]" "napari[all]"
 With pixi, the default environment of this repository already contains napari and
 micro-SAM. Open napari and choose **Plugins → OMERO Annotate AI → Annotate training set**.
 
-The `napari` extra pins micro-SAM to `>=1.8,<1.9`, because the plugin drives
+The `napari` extra pins micro-SAM to `>=2.0,<2.1`, because the plugin drives
 micro-SAM's annotator directly; with another micro-SAM version the plugin stops with a
-message naming the one it needs.
+message naming the one it needs. The plugin runs SAM2 models (`hvit_*`, default
+`hvit_t_cells`) and SAM1 models (`vit_b_lm`, `vit_b_em_organelles`).
 
 ## Use
 

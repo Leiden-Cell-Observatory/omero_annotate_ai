@@ -53,7 +53,13 @@ It waits until you close the last napari window of the batch. That is normal.
 
 **micro-SAM is very slow.**
 Each image needs an embedding before you can click. Without a GPU this takes tens of
-seconds per image. Use `vit_b_lm`, switch on patches, and keep batches small.
+seconds per image. Use `hvit_t_cells` (the default), switch on patches, and keep batches
+small.
+
+**"micro-SAM's notebook annotator needs a SAM2 model".**
+With micro-SAM 2 the notebooks (`ts.annotate()`) run SAM2 models only (`hvit_*`, e.g.
+`hvit_t_cells`). Set `ai_model.pretrained_from` to one of those, or annotate in the
+napari plugin, which also runs SAM1 models such as `vit_b_lm`.
 
 **An upload failed.**
 The run carries on with the next unit; the failed one stays unannotated and its error is
