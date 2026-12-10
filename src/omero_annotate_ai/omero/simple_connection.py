@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,14 @@ from dotenv import dotenv_values
 from omero.gateway import BlitzGateway
 
 from ..errors import ConnectionFailed
-from .tokens import DEFAULT_IDLE_DAYS, SavedLogin, save_login, saved_logins
+from .tokens import (
+    DEFAULT_IDLE_DAYS,
+    SavedLogin,
+    forget_login,
+    login_for,
+    save_login,
+    saved_logins,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +99,25 @@ class JoinedGateway(BlitzGateway):
 
     def close(self, hard: bool = False) -> None:
         super().close(hard=hard)
+
+
+@dataclass(frozen=True)
+class KnownServer:
+    """A server and user logged in to before, with its saved login (token), if any."""
+
+    host: str
+    port: int | None
+    username: str
+    group: str | None
+    login: SavedLogin | None
+
+    @property
+    def label(self) -> str:
+        server = self.host if self.port in (None, 4064) else f"{self.host}:{self.port}"
+        text = f"{self.username or 'token'} @ {server}"
+        if self.group:
+            text += f" ({self.group})"
+        return text + (" · saved login" if self.login else "")
 
 
 class SimpleOMEROConnection:
@@ -188,7 +215,7 @@ class SimpleOMEROConnection:
             Dictionary with configuration parameters, empty if none found
         """
         try:
-            connections = self.get_connection_list()
+            connections = self.load_connection_history()
             if not connections:
                 return {}
 
@@ -200,9 +227,7 @@ class SimpleOMEROConnection:
                 "host": recent["host"],
                 "username": recent["username"],
                 "group": recent.get("group"),
-                "source": (
-                    f"connection history (last used: {recent['last_used_display']})"
-                ),
+                "source": "connection history",
             }
 
             port = self._coerce_port(recent.get("port"))
@@ -622,34 +647,42 @@ class SimpleOMEROConnection:
 
                 logger.info("Connection deleted from history")
                 return True
-            logger.warning("Connection not found in history")
+            logger.debug("Connection not found in history")
             return False
 
         except Exception as e:  # noqa: BLE001 - optional local config must never block connecting
             logger.error(f"Error deleting connection: {e}")
             return False
 
-    def get_connection_list(self) -> list[dict[str, Any]]:
-        """Get a formatted list of connections for display.
+    def known_servers(self) -> list[KnownServer]:
+        """The servers logged in to before, each with its saved login if there is one.
 
-        Returns:
-            List of connection dictionaries with display names
+        Connection history first (most recent first), then saved logins that have
+        no history entry (e.g. an ``omero-user-token`` one).
         """
-        connections = self.load_connection_history()
+        servers = []
+        for entry in self.load_connection_history():
+            host, username = entry["host"], entry["username"]
+            servers.append(
+                KnownServer(
+                    host=host,
+                    port=entry.get("port"),
+                    username=username,
+                    group=entry.get("group"),
+                    login=login_for(host, username, entry.get("port")),
+                )
+            )
+        listed = {server.login for server in servers}
+        servers += [
+            KnownServer(login.host, login.port, login.username, None, login)
+            for login in saved_logins()
+            if login not in listed
+        ]
+        return servers
 
-        for conn in connections:
-            # Create display name
-            display_parts = [conn["username"], "@", conn["host"]]
-            if conn.get("group"):
-                display_parts.extend([" (", conn["group"], ")"])
-
-            conn["display_name"] = "".join(display_parts)
-
-            # Format last used date
-            try:
-                last_used = datetime.fromisoformat(conn["last_used"])
-                conn["last_used_display"] = last_used.strftime("%Y-%m-%d %H:%M")
-            except (ValueError, KeyError, TypeError, OSError):
-                conn["last_used_display"] = "Unknown"
-
-        return connections
+    def forget_server(self, server: KnownServer) -> None:
+        """Remove the server from the history and forget its saved login (that also
+        ends the login's session on the server)."""
+        self.delete_connection(server.host, server.username)
+        if server.login is not None:
+            forget_login(server.login)

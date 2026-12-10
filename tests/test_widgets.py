@@ -58,8 +58,8 @@ class TestOMEROConnectionWidget:
 
         # Mock connection manager
         mock_conn_manager = Mock()
-        # Mock get_connection_list to return an empty list
-        mock_conn_manager.get_connection_list.return_value = []
+        # No known servers
+        mock_conn_manager.known_servers.return_value = []
         # Mock load_config_files to return None
         mock_conn_manager.load_config_files.return_value = None
         mock_connection_class.return_value = mock_conn_manager
@@ -106,8 +106,8 @@ class TestOMEROConnectionWidget:
         mock_conn = Mock()
         mock_conn_manager.connect.return_value = mock_conn
         mock_conn_manager.create_connection_from_config.return_value = mock_conn
-        # Mock get_connection_list to return an empty list instead of Mock
-        mock_conn_manager.get_connection_list.return_value = []
+        # No known servers
+        mock_conn_manager.known_servers.return_value = []
         # Mock load_config_files to return None
         mock_conn_manager.load_config_files.return_value = None
         mock_connection_class.return_value = mock_conn_manager
@@ -157,8 +157,8 @@ class TestOMEROConnectionWidget:
         mock_conn_manager.create_connection_from_config.return_value = (
             None  # Simulate connection failure
         )
-        # Mock get_connection_list to return an empty list instead of Mock
-        mock_conn_manager.get_connection_list.return_value = []
+        # No known servers
+        mock_conn_manager.known_servers.return_value = []
         # Mock load_config_files to return None
         mock_conn_manager.load_config_files.return_value = None
         mock_connection_class.return_value = mock_conn_manager
@@ -205,8 +205,8 @@ class TestOMEROConnectionWidget:
 
         # Mock connection manager
         mock_conn_manager = Mock()
-        # Mock get_connection_list to return an empty list
-        mock_conn_manager.get_connection_list.return_value = []
+        # No known servers
+        mock_conn_manager.known_servers.return_value = []
         # Mock load_config_files to return environment-based config
         mock_conn_manager.load_config_files.return_value = {
             "host": "env_host",
@@ -243,7 +243,7 @@ class TestOMEROConnectionWidgetCredentials:
     def conn_manager(self):
         """A connection manager with no saved state."""
         manager = Mock()
-        manager.get_connection_list.return_value = []
+        manager.known_servers.return_value = []
         manager.load_config_files.return_value = {}
         return manager
 
@@ -255,27 +255,44 @@ class TestOMEROConnectionWidgetCredentials:
         ):
             yield OMEROConnectionWidget()
 
-    def test_saved_logins_connect_without_a_password(self, conn_manager):
+    def test_a_saved_login_connects_without_a_password(self, conn_manager):
+        from omero_annotate_ai.omero.simple_connection import KnownServer
         from omero_annotate_ai.omero.tokens import SavedLogin
 
-        login = SavedLogin("omero.example.org", 4064, "alice", "abc-123")
+        login = SavedLogin("omero.example.org", None, "alice", "abc-123")
+        server = KnownServer("omero.example.org", 4064, "alice", "lab", login)
+        conn_manager.known_servers.side_effect = [[server], []]
         module = "omero_annotate_ai.widgets.omero_connection_widget"
-        forgotten = []
         with (
             patch(f"{module}.SimpleOMEROConnection", return_value=conn_manager),
-            patch(f"{module}.saved_logins", side_effect=[[login], []]),
-            patch(f"{module}.forget_login", forgotten.append),
+            patch(f"{module}.login_for", return_value=login) as login_for,
         ):
             widget = OMEROConnectionWidget()
-            assert widget.saved_logins_box.layout.display is None
-            assert widget.saved_login_dropdown.value == login
-            widget.saved_login_button.click()
-            conn_manager.connect_saved.assert_called_once_with(login)
-            assert widget.connection is conn_manager.connect_saved.return_value
+            assert widget.server_dropdown.value == server  # the newest, filled in
+            assert widget.host_widget.value == "omero.example.org"
+            assert widget.password_widget.placeholder == "not needed: saved login"
 
-            widget.forget_login_button.click()
-        assert forgotten == [login]
-        assert widget.saved_logins_box.layout.display == "none"
+            widget.connect_button.click()  # no password typed
+        login_for.assert_called_once_with("omero.example.org", "alice", 4064)
+        conn_manager.connect_saved.assert_called_once_with(login)
+        conn_manager.create_connection_from_config.assert_not_called()
+        assert widget.connection is conn_manager.connect_saved.return_value
+
+        widget.forget_button.click()
+        conn_manager.forget_server.assert_called_once_with(server)
+        assert widget.server_dropdown.value is None
+        assert widget.host_widget.value == ""
+
+    def test_without_a_saved_login_the_password_is_required(self, widget, conn_manager):
+        widget.host_widget.value = "omero.example.org"
+        widget.username_widget.value = "alice"
+        with patch(
+            "omero_annotate_ai.widgets.omero_connection_widget.login_for",
+            return_value=None,
+        ):
+            widget.connect_button.click()
+        conn_manager.connect_saved.assert_not_called()
+        conn_manager.create_connection_from_config.assert_not_called()
 
     def test_remember_is_passed_with_the_password_login(self, widget, conn_manager):
         widget.host_widget.value = "omero.example.org"
@@ -316,7 +333,7 @@ class TestOMEROConnectionWidgetCredentials:
         assert "expire_hours" not in config
 
     def test_a_session_key_needs_no_username_or_password(self, conn_manager):
-        conn_manager.get_connection_list.return_value = []
+        conn_manager.known_servers.return_value = []
         conn_manager.create_connection_from_config.return_value = Mock()
         with patch(
             "omero_annotate_ai.widgets.omero_connection_widget.SimpleOMEROConnection",
@@ -333,31 +350,28 @@ class TestOMEROConnectionWidgetCredentials:
         assert widget.connection is not None
         assert widget.session_key_widget.value == ""
 
-    def test_previous_connection_fills_everything_but_the_password(self, conn_manager):
-        conn_manager.get_connection_list.return_value = [
-            {
-                "host": "omero.example.org",
-                "username": "alice",
-                "group": "lab",
-                "port": 6064,
-                "display_name": "alice@omero.example.org",
-                "last_used_display": "today",
-            }
-        ]
+    def test_a_known_server_fills_everything_but_the_password(self, conn_manager):
+        from omero_annotate_ai.omero.simple_connection import KnownServer
+
+        server = KnownServer("omero.example.org", 6064, "alice", "lab", None)
+        conn_manager.known_servers.return_value = [server]
+        conn_manager.load_config_files.return_value = {"host": "other.org"}
         with patch(
             "omero_annotate_ai.widgets.omero_connection_widget.SimpleOMEROConnection",
             return_value=conn_manager,
         ):
             widget = OMEROConnectionWidget()
+        assert widget.server_dropdown.value is None  # the form is another server
         widget.password_widget.value = "typed-for-another-server"
 
-        widget.connection_dropdown.value = "omero.example.org:alice"
+        widget.server_dropdown.value = server
 
         assert widget.host_widget.value == "omero.example.org"
         assert widget.username_widget.value == "alice"
         assert widget.group_widget.value == "lab"
         assert widget.port_widget.value == 6064
         assert widget.password_widget.value == ""
+        assert widget.password_widget.placeholder == "Enter password"
 
     def test_no_show_password_toggle(self, widget):
         """The plaintext show-password toggle must not come back."""

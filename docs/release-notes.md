@@ -5,6 +5,14 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **One server list in the login.** The Jupyter connection widget and the napari
+  plugin's step 1 list the servers you logged in to before in one *Server* list; one
+  with a saved login (token) connects with *Connect* and an empty password. *Forget*
+  removes the server and ends its token. The separate *Saved login* and *Previous
+  connections* lists and the *Save* / *Delete connection* buttons are gone. A login
+  saved with port 4064 and one without a port are now the same server.
+  `SimpleOMEROConnection.get_connection_list` is replaced by `known_servers`.
+
 - **Selection in the exported set.** The set's description now says how its images
   were taken from the source data: OMERO containers or OME-Zarr URLs, well filters,
   and numbers or fractions per split, with an optional `selection.rationale` in the

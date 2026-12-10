@@ -28,8 +28,8 @@ often blocked outside the institute network.
 
 **My password is not remembered.**
 By design: omero-annotate-ai never stores passwords. Tick *Stay logged in on this
-computer* when you log in: a token is saved instead, and next time you pick it under
-*Saved login* without a password. Within one run a dropped connection is restored
+computer* when you log in: a token is saved instead, and next time you pick the server
+(marked *saved login*) and click *Connect* without a password. Within one run a dropped connection is restored
 without asking again. You can also log in with a *session key* (e.g. from OMERO.web).
 
 **My saved login stopped working.**

@@ -11,8 +11,12 @@ import ipywidgets as widgets
 from IPython.display import clear_output, display
 
 from ..errors import ConnectionFailed
-from ..omero.simple_connection import SimpleOMEROConnection, is_url_host
-from ..omero.tokens import DEFAULT_IDLE_DAYS, forget_login, saved_logins
+from ..omero.simple_connection import (
+    KnownServer,
+    SimpleOMEROConnection,
+    is_url_host,
+)
+from ..omero.tokens import DEFAULT_IDLE_DAYS, login_for
 
 
 class OMEROConnectionWidget:
@@ -24,12 +28,10 @@ class OMEROConnectionWidget:
         """Initialize the OMERO connection widget."""
         self.connection_manager = SimpleOMEROConnection()
         self.connection = None
-        self._connections_by_key: dict[str, dict[str, Any]] = {}
         self._suppress_dropdown_events = False
         self._create_widgets()
         self._setup_observers()
         self._load_existing_config()
-        self._populate_saved_logins()
 
     def _create_widgets(self):
         """Create all widget components."""
@@ -40,33 +42,22 @@ class OMEROConnectionWidget:
             layout=widgets.Layout(margin="0 0 20px 0"),
         )
 
-        # Saved logins (tokens): connect without a password
-        self.saved_login_dropdown = widgets.Dropdown(
-            options=[],
-            description="Saved login:",
+        # Servers logged in to before; one with a saved login needs no password
+        self.server_dropdown = widgets.Dropdown(
+            options=[("New server", None)],
+            value=None,
+            description="Server:",
             style={"description_width": "initial"},
-            layout=widgets.Layout(width="400px"),
+            layout=widgets.Layout(width="auto", min_width="400px"),
         )
-        self.saved_login_button = widgets.Button(
-            description="Log in", button_style="success", icon="key"
-        )
-        self.forget_login_button = widgets.Button(
+        self.forget_button = widgets.Button(
             description="Forget",
             icon="trash",
-            tooltip="End this login on the server and remove its token here",
-        )
-        self.saved_logins_box = widgets.VBox(
-            [
-                widgets.HTML("<b>Saved logins</b> (no password needed)"),
-                widgets.HBox(
-                    [
-                        self.saved_login_dropdown,
-                        self.saved_login_button,
-                        self.forget_login_button,
-                    ]
-                ),
-                widgets.HTML("<br><b>Log in to this or another server</b>"),
-            ]
+            disabled=True,
+            tooltip=(
+                "Remove this server from the list and end its saved login "
+                "(also on the server)"
+            ),
         )
         self.remember_widget = widgets.Checkbox(
             value=True,
@@ -76,15 +67,6 @@ class OMEROConnectionWidget:
             ),
             indent=False,
             layout=widgets.Layout(width="auto"),
-        )
-
-        # Connection history dropdown
-        self.connection_dropdown = widgets.Dropdown(
-            options=[("Manual entry", None)],
-            value=None,
-            description="Previous:",
-            style={"description_width": "initial"},
-            layout=widgets.Layout(width="400px"),
         )
 
         # Connection fields
@@ -142,17 +124,6 @@ class OMEROConnectionWidget:
             description="Connect", button_style="success", icon="check"
         )
 
-        self.save_connection_button = widgets.Button(
-            description="Save Connection", button_style="warning", icon="save"
-        )
-
-        self.delete_connection_button = widgets.Button(
-            description="Delete Connection",
-            button_style="danger",
-            icon="trash",
-            disabled=True,  # Disabled until a connection is selected
-        )
-
         # Status display
         self.status_output = widgets.Output()
 
@@ -175,79 +146,24 @@ class OMEROConnectionWidget:
             ]
         )
 
-        buttons_row = widgets.HBox(
-            [
-                self.connect_button,
-                self.save_connection_button,
-                self.delete_connection_button,
-            ]
-        )
-
-        # Main container
         self.main_widget = widgets.VBox(
             [
                 self.header,
-                self.saved_logins_box,
+                widgets.HBox([self.server_dropdown, self.forget_button]),
                 self.config_info,
-                widgets.HTML("<b>Previous Connections</b>"),
-                self.connection_dropdown,
-                widgets.HTML("<br><b>Connection Settings</b>"),
                 connection_fields,
-                widgets.HTML("<br>"),
-                buttons_row,
+                self.connect_button,
                 self.status_output,
             ]
         )
 
     def _setup_observers(self):
         """Setup widget observers."""
-        # Connection dropdown observer
-        self.connection_dropdown.observe(self._on_connection_selected, names="value")
-
+        self.server_dropdown.observe(self._on_server_selected, names="value")
         # Websocket URL hosts carry their own port and must stay encrypted
         self.host_widget.observe(self._on_host_changed, names="value")
-
-        # Button callbacks
         self.connect_button.on_click(self._connect)
-        self.saved_login_button.on_click(lambda _: self._connect_saved())
-        self.forget_login_button.on_click(lambda _: self._forget_saved())
-        self.save_connection_button.on_click(self._save_connection_only)
-        self.delete_connection_button.on_click(self._delete_connection)
-
-    def _populate_saved_logins(self) -> None:
-        """Show the saved logins (newest first); hide the row when there are none."""
-        logins = saved_logins()
-        self.saved_login_dropdown.options = [(login.label, login) for login in logins]
-        self.saved_login_dropdown.value = logins[0] if logins else None
-        self.saved_logins_box.layout.display = None if logins else "none"
-
-    def _connect_saved(self) -> None:
-        """Join the session of the chosen token: no password needed."""
-        login = self.saved_login_dropdown.value
-        if login is None:
-            return
-        with self.status_output:
-            clear_output()
-            self._close_existing_connection()
-            print(f"🔑 Logging in as {login.label}...")
-            try:
-                self.connection = self.connection_manager.connect_saved(login)
-            except ConnectionFailed as error:
-                self.connection = None
-                print(f"❌ {error}")
-                return
-            print("✅ Connection created and ready to use!")
-            self._print_connection_details()
-
-    def _forget_saved(self) -> None:
-        login = self.saved_login_dropdown.value
-        if login is None:
-            return
-        with self.status_output:
-            clear_output()
-            forget_login(login)
-            self._populate_saved_logins()
-            print(f"🗑️ Forgot the saved login {login.label}")
+        self.forget_button.on_click(lambda _: self._forget_server())
 
     def _on_host_changed(self, change):
         """Disable Port and force encryption for ws:// and wss:// hosts."""
@@ -257,18 +173,12 @@ class OMEROConnectionWidget:
             self.secure_widget.value = True
         self.secure_widget.disabled = url_host
 
-    @staticmethod
-    def _connection_key(host: str, username: str) -> str:
-        """Build the stable identifier used for a saved connection."""
-        return f"{host}:{username}"
-
     def _load_existing_config(self):
         """Load existing configuration and pre-populate the connection fields."""
         config = self.connection_manager.load_config_files() or {}
 
         if not config:
-            self.config_info.value = "<i>💡 No existing configuration found</i>"
-            self._populate_connection_dropdown()
+            self._populate_servers()
             return
 
         # `config.get(key, "")` is not enough here: a key can be present with a
@@ -283,9 +193,10 @@ class OMEROConnectionWidget:
 
         # Passwords are never stored, so there is none to fill in here.
         source = config.get("source", "configuration files")
-        self.config_info.value = f"<i>Pre-populated from {source}</i>"
+        if source != "connection history":  # the Server list already shows that
+            self.config_info.value = f"<i>Pre-filled from {source}</i>"
 
-        self._populate_connection_dropdown()
+        self._populate_servers()
 
     def _parse_port(self, value: Any) -> int | None:
         """Coerce a port from a config file into a value the widget accepts."""
@@ -295,69 +206,71 @@ class OMEROConnectionWidget:
             return None
         return port if 1 <= port <= 65535 else None
 
-    def _populate_connection_dropdown(self):
-        """Populate the connection dropdown with saved connections."""
-        connections = self.connection_manager.get_connection_list()
-
-        # Dropdown values are stable "host:username" keys rather than the
-        # connection dicts themselves, which are rebuilt on every refresh.
-        self._connections_by_key = {
-            self._connection_key(conn["host"], conn["username"]): conn
-            for conn in connections
-        }
-
-        options: list[tuple[str, str | None]] = [("Manual entry", None)]
-        for key, conn in self._connections_by_key.items():
-            display_text = (
-                f"{conn['display_name']} (last used: {conn['last_used_display']})"
-            )
-            options.append((display_text, key))
-
-        # Re-select whichever saved connection matches the current form fields
-        current_key = self._connection_key(
-            self.host_widget.value.strip(), self.username_widget.value.strip()
+    def _populate_servers(self) -> None:
+        """List the known servers and select the one in the form, if listed."""
+        servers = self.connection_manager.known_servers()
+        current = (self.host_widget.value.strip(), self.username_widget.value.strip())
+        selected = next(
+            (x for x in servers if (x.host, x.username) == current),
+            servers[0] if servers and not current[0] else None,
         )
-        selected = current_key if current_key in self._connections_by_key else None
-
-        # Refreshing the dropdown is not a user action, so it must not run the
+        # Refreshing the list is not a user action, so it must not run the
         # selection handler - that would overwrite what the user typed.
         self._suppress_dropdown_events = True
         try:
-            self.connection_dropdown.options = options
-            self.connection_dropdown.value = selected
+            self.server_dropdown.options = [("New server", None)] + [
+                (x.label, x) for x in servers
+            ]
+            self.server_dropdown.value = selected
         finally:
             self._suppress_dropdown_events = False
+        if selected is not None:
+            self._fill_from(selected)
+        else:
+            self._show_server(None)
 
-        self.delete_connection_button.disabled = selected is None
-
-    def _on_connection_selected(self, change):
-        """Handle connection selection from dropdown."""
+    def _on_server_selected(self, change):
         if self._suppress_dropdown_events:
             return
-
-        selected_key = change["new"]
-        connection = (
-            self._connections_by_key.get(selected_key) if selected_key else None
-        )
-
-        if connection is None:
-            # Manual entry selected
-            self.delete_connection_button.disabled = True
+        server = change["new"]
+        if server is None:
+            self._show_server(None)
             return
-
-        # Populate fields from selected connection
-        self.host_widget.value = connection["host"]
-        self.username_widget.value = connection["username"]
-        self.group_widget.value = connection.get("group") or ""
-
-        port = self._parse_port(connection.get("port"))
-        self.port_widget.value = port if port is not None else self.DEFAULT_PORT
-
-        self.delete_connection_button.disabled = False
-
+        self._fill_from(server)
         # Never carry a typed password over to another server
         self.password_widget.value = ""
         self.session_key_widget.value = ""
+
+    def _fill_from(self, server: KnownServer) -> None:
+        self.host_widget.value = server.host
+        self.username_widget.value = server.username
+        self.group_widget.value = server.group or ""
+        port = self._parse_port(server.port)
+        self.port_widget.value = port if port is not None else self.DEFAULT_PORT
+        self._show_server(server)
+
+    def _show_server(self, server: KnownServer | None) -> None:
+        """Say whether the password is needed; Forget only for a listed server."""
+        self.forget_button.disabled = server is None
+        self.password_widget.placeholder = (
+            "not needed: saved login"
+            if server is not None and server.login is not None
+            else "Enter password"
+        )
+
+    def _forget_server(self) -> None:
+        server = self.server_dropdown.value
+        if server is None:
+            return
+        with self.status_output:
+            clear_output()
+            self.connection_manager.forget_server(server)
+            self.host_widget.value = ""
+            self.username_widget.value = ""
+            self.group_widget.value = ""
+            self.port_widget.value = self.DEFAULT_PORT
+            self._populate_servers()
+            print(f"🗑️ Forgot {server.label}")
 
     def _connect(self, button):
         """Create the connection and save its details (never the password)."""
@@ -365,7 +278,12 @@ class OMEROConnectionWidget:
             clear_output()
             try:
                 config = self._get_widget_config()
-                if not self._validate_config(config):
+                login = None
+                if config["host"] and not (config["password"] or config["session_key"]):
+                    login = login_for(
+                        config["host"], config["username"], config["port"]
+                    )
+                if login is None and not self._validate_config(config):
                     return
 
                 # Don't leak the previous gateway and its keep-alive thread
@@ -374,7 +292,11 @@ class OMEROConnectionWidget:
                 print("🔌 Creating connection...")
                 try:
                     self.connection = (
-                        self.connection_manager.create_connection_from_config(config)
+                        self.connection_manager.connect_saved(login)
+                        if login is not None
+                        else self.connection_manager.create_connection_from_config(
+                            config
+                        )
                     )
                 except ConnectionFailed as error:
                     self.connection = None
@@ -386,16 +308,19 @@ class OMEROConnectionWidget:
 
                 print("✅ Connection created and ready to use!")
                 self._print_connection_details()
-                if not config["session_key"]:
-                    print(
-                        "💾 Server and username saved for next time (not the password)"
-                    )
-                    if config["remember"]:
-                        self._populate_saved_logins()
-                        if getattr(self.connection_manager, "saved_login", None):
-                            print("🔑 Login saved: next time no password needed")
-                        else:
-                            print("⚠️ Connected, but the login could not be saved")
+                if login is not None:
+                    print("🔑 Logged in with the saved login (no password needed)")
+                elif not config["session_key"]:
+                    self._populate_servers()
+                    if not config["remember"]:
+                        print("💾 Server saved for next time; the password is not")
+                    elif getattr(self.connection_manager, "saved_login", None):
+                        print(
+                            "🔑 Login saved: next time pick this server and click "
+                            "Connect, no password needed"
+                        )
+                    else:
+                        print("⚠️ Connected, but the login could not be saved")
 
             except Exception as e:  # noqa: BLE001 - UI boundary: show any error in the widget
                 print(f"❌ Error creating connection: {e}")
@@ -461,70 +386,6 @@ class OMEROConnectionWidget:
             print("❌ Password is required")
             return False
         return True
-
-    def _save_connection_only(self, button):
-        """Save connection details without creating a connection."""
-        with self.status_output:
-            clear_output()
-            try:
-                host = self.host_widget.value.strip()
-                username = self.username_widget.value.strip()
-                group = self.group_widget.value.strip() or None
-                port = None if is_url_host(host) else self.port_widget.value
-
-                if not host or not username:
-                    print("❌ Host and username are required to save connection")
-                    return
-
-                if not self.connection_manager.save_connection_details(
-                    host, username, group, port
-                ):
-                    print("❌ Failed to save connection")
-                    return
-
-                # Refresh dropdown
-                self._populate_connection_dropdown()
-                print("✅ Connection saved successfully!")
-
-            except Exception as e:  # noqa: BLE001 - UI boundary: show any error in the widget
-                print(f"❌ Error saving connection: {e}")
-
-    def _delete_connection(self, button):
-        """Delete the selected connection."""
-        with self.status_output:
-            clear_output()
-            try:
-                selected_key = self.connection_dropdown.value
-                connection = (
-                    self._connections_by_key.get(selected_key) if selected_key else None
-                )
-
-                if connection is None:
-                    print("❌ No connection selected for deletion")
-                    return
-
-                host = connection["host"]
-                username = connection["username"]
-
-                print("🗑️ Deleting the selected connection")
-
-                if not self.connection_manager.delete_connection(host, username):
-                    print("❌ Failed to delete connection")
-                    return
-
-                # Clear fields before refreshing, so nothing re-selects the entry
-                self.host_widget.value = ""
-                self.username_widget.value = ""
-                self.password_widget.value = ""
-                self.session_key_widget.value = ""
-                self.group_widget.value = ""
-                self.port_widget.value = self.DEFAULT_PORT
-
-                self._populate_connection_dropdown()
-                print("✅ Connection deleted successfully!")
-
-            except Exception as e:  # noqa: BLE001 - UI boundary: show any error in the widget
-                print(f"❌ Error deleting connection: {e}")
 
     def display(self):
         """Display the widget."""

@@ -26,9 +26,10 @@ message naming the one it needs.
 The dock is a small wizard in three steps; every call to OMERO runs in the background,
 so napari stays responsive.
 
-1. **Server.** Pick a *Saved login* and click *Log in*, or log in with host, user and
-   password (or a session key). The password is never stored; with *Stay logged in*
-   ticked a token is saved instead, so next time no password is needed. Sets that have
+1. **Server.** Pick a server you logged in to before (*saved login*: just click
+   *Connect*), or fill in host, user and password (or a session key). The password is
+   never stored; with *Stay logged in* ticked a token is saved instead, so next time no
+   password is needed. *Forget* removes the server and ends its token. Sets that have
    a folder on this computer need no server: go to step 3.
 2. **Data.** Find the images: *Group* switches to another of your groups, *Owner* shows
    your data (*Me*), everyone's (*All members*) or one colleague's, and *Type* is
