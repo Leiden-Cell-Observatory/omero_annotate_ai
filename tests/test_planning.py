@@ -227,16 +227,24 @@ class TestUnitsForImage:
 
 @pytest.mark.unit
 class TestPlanExtension:
+    @staticmethod
+    def _spec(**counts):
+        return SplitSpec(**counts)
+
+    @staticmethod
+    def _existing(pairs):
+        return [(ImageInfo(uri=uri), category) for uri, category in pairs]
+
     def test_golden(self):
         plan = plan_extension(
-            [("omero:image:1", "training")],
-            {"training": 3, "validation": 1},
-            lambda: URIS,
+            self._existing([("omero:image:1", "training")]),
+            self._spec(train_n=3, validate_n=1),
+            lambda: IMAGES,
             rng_for(7, "extend", 1),
         )
         assert dict(plan.picks) == {
-            "training": ("omero:image:4", "omero:image:2"),
-            "validation": ("omero:image:3",),
+            "training": ("omero:image:5", "omero:image:6"),
+            "validation": ("omero:image:8",),
         }
         assert not plan.shortfalls
 
@@ -245,20 +253,105 @@ class TestPlanExtension:
             raise AssertionError("images listed although nothing is missing")
 
         plan = plan_extension(
-            [("omero:image:1", "training")],
-            {"training": 1},
+            self._existing([("omero:image:1", "training")]),
+            self._spec(train_n=1),
             no_listing,
             random.Random(0),
         )
         assert not plan.picks
 
     def test_shortfall_when_images_run_out(self):
-        plan = plan_extension([], {"training": 5}, lambda: URIS[:2], random.Random(0))
+        plan = plan_extension(
+            [], self._spec(train_n=5), lambda: IMAGES[:2], random.Random(0)
+        )
         assert plan.shortfalls == {"training": (2, 5)}
 
     def test_never_reuses_images_in_the_set(self):
-        existing = [(uri, "training") for uri in URIS[:6]]
+        existing = self._existing([(uri, "training") for uri in URIS[:6]])
         plan = plan_extension(
-            existing, {"training": 6, "test": 2}, lambda: URIS, random.Random(0)
+            existing, self._spec(train_n=6, test_n=2), lambda: IMAGES, random.Random(0)
         )
         assert set(plan.picks["test"]) == set(URIS[6:])
+
+
+@pytest.mark.unit
+class TestPlanExtensionByWell:
+    """With ``split_unit='well'`` counts are wells, and wells are added whole."""
+
+    @staticmethod
+    def _well_of(images):
+        return {image.uri: image.well for image in images}
+
+    def test_new_wells_are_added_whole_and_keep_one_split(self):
+        images = _plate_images({"A": 6})  # wells A0..A5, two fields each
+        existing = [(i, "training") for i in images[:4]]  # A0, A1
+        spec = SplitSpec(split_unit="well", train_n=3, validate_n=1, test_n=1)
+
+        plan = plan_extension(existing, spec, lambda: images, random.Random(0))
+
+        well_of = self._well_of(images)
+        splits: dict[str, set[str]] = {}
+        for uri, category in existing:
+            splits.setdefault(uri.well, set()).add(category)
+        for category, uris in plan.picks.items():
+            for uri in uris:
+                splits.setdefault(well_of[uri], set()).add(category)
+        assert all(len(categories) == 1 for categories in splits.values())
+        new_wells = {well_of[u] for uris in plan.picks.values() for u in uris}
+        assert len(new_wells) == 3  # 1 training + 1 validation + 1 test well
+        added = [u for uris in plan.picks.values() for u in uris]
+        assert len(added) == 6  # both fields of every new well
+        assert not plan.shortfalls
+
+    def test_counts_are_wells_not_images(self):
+        images = _plate_images({"A": 3})
+        existing = [(i, "training") for i in images[:4]]  # 2 wells, 4 images
+        spec = SplitSpec(split_unit="well", train_n=2)
+
+        plan = plan_extension(existing, spec, lambda: images, random.Random(0))
+
+        assert not plan.picks  # 2 training wells already
+
+    def test_wells_already_in_the_set_are_never_moved(self):
+        """Asking for test wells when every free well is used is a shortfall, not
+        a well taken from training."""
+        images = _plate_images({"A": 2})
+        existing = [(i, "training") for i in images]
+        spec = SplitSpec(split_unit="well", train_n=2, test_n=1)
+
+        plan = plan_extension(existing, spec, lambda: images, random.Random(0))
+
+        assert not plan.picks.get("test")
+        assert plan.shortfalls == {"test": (0, 1)}
+        assert any("wells" in warning for warning in plan.warnings())
+
+    def test_stratified_extension_fills_conditions_missing_a_split(self):
+        images = _plate_images({"A": 3, "B": 3})
+        # A already has a test well, B has none: the new test well goes to B.
+        existing = [(i, "training") for i in images if i.well in ("A0", "B0")] + [
+            (i, "test") for i in images if i.well == "A1"
+        ]
+        spec = SplitSpec(
+            split_unit="well",
+            stratify_by=("cell_line",),
+            train_n=2,
+            test_n=2,
+        )
+
+        for seed in range(5):
+            plan = plan_extension(existing, spec, lambda: images, random.Random(seed))
+            test_wells = {self._well_of(images)[u] for u in plan.picks["test"]}
+            assert len(test_wells) == 1
+            assert next(iter(test_wells)).startswith("B")
+            assert not plan.strata_missing
+
+    def test_conditions_that_cannot_get_a_split_are_reported(self):
+        images = _plate_images({"A": 1, "B": 2})
+        existing = [(i, "training") for i in images if i.well in ("A0", "B0")]
+        spec = SplitSpec(
+            split_unit="well", stratify_by=("cell_line",), train_n=2, test_n=1
+        )
+
+        plan = plan_extension(existing, spec, lambda: images, random.Random(0))
+
+        assert plan.strata_missing == {"cell_line=A": ("test",)}

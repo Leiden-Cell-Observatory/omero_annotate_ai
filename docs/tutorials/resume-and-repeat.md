@@ -24,7 +24,11 @@ choose *Open training set* and pick the set.
 On an opened set you can change only what does not alter the existing rows:
 
 - more images: `ts.extend(train_n=10, validate_n=4)` adds images to the same table
-  (counts can only be raised);
+  (counts can only be raised). Counts are split units, as at creation: with
+  `split.unit: well` new wells are added whole, wells already in the set keep their
+  split, and with `stratify_by` a split goes first to the conditions that lack it. A
+  request that cannot be met (e.g. a test well when every free well is used) is a
+  warning, never a well moved between splits;
 - the model and batch size of a session: `ts.annotate(model="vit_l_lm", batch_size=4)`.
 
 ### Session notes

@@ -67,12 +67,15 @@ print(summarize(ts.bundle_dir).progress)  # per split: (annotated, total)
 ## 3. Collect and upload
 
 ```python
-n_done = ts.collect_masks()
+n_done = ts.collect_masks(tool="Cellpose 4.0", model="cpsam")
 ```
 
 Each mask is matched to its unit by name, moved to `annotation_output/` (the folder of
 accepted masks) and uploaded as a mask attachment plus ROIs, and the tracking table is
-updated; the collection is recorded as one session. Running it again only handles new
+updated; the collection is recorded as one session. Name the tool (with its version) and
+the model you used: they are stored with the session and exported as its software and
+model in the set's metadata. Without them the session is recorded as `external tool`
+with no model; the micro-SAM model in the config is never recorded for these masks. Running it again only handles new
 masks, and units someone else saved in the meantime are skipped. Masks waiting in
 `external_output/` are never uploaded until you collect them. For local sets (`storage: local`) the masks stay local and
 `tracking_table.csv` is updated instead. In a later sitting, reopen the set with

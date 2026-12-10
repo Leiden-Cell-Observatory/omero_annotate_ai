@@ -120,10 +120,21 @@ class AnnotationPipeline:
         return self._result()
 
     def collect_annotations_from_disk(
-        self, folder_pattern: str = "external_output"
+        self,
+        folder_pattern: str = "external_output",
+        *,
+        tool: str | None = None,
+        model: str | None = None,
     ) -> tuple[int, AnnotationConfig]:
-        """Save the masks an external tool wrote; returns ``(n_saved, config)``."""
-        return self.training_set.collect_masks(folder_pattern), self.config
+        """Save the masks an external tool wrote; returns ``(n_saved, config)``.
+
+        ``tool`` and ``model`` are recorded in the session (see
+        :meth:`TrainingSet.collect_masks`).
+        """
+        n_saved = self.training_set.collect_masks(
+            folder_pattern, tool=tool, model=model
+        )
+        return n_saved, self.config
 
 
 def create_pipeline(
