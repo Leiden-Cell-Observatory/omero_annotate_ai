@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it as below.
+title: omero-annotate-ai
+abstract: >-
+  Reproducible AI-assisted annotation of OMERO and OME-Zarr images, from image
+  selection to training-ready datasets described with the Bioimage Annotation Schema.
+type: software
+version: 0.6.0
+date-released: "2026-12-10"
+license: GPL-2.0-or-later
+repository-code: https://github.com/Leiden-Cell-Observatory/omero_annotate_ai
+url: https://leiden-cell-observatory.github.io/omero_annotate_ai/
+authors:
+  - given-names: Maarten
+    family-names: Paul
+    affiliation: Leiden University
+keywords:
+  - OMERO
+  - microscopy
+  - annotation
+  - segmentation
+  - training data
+  - FAIR
+  - micro-SAM
+  - napari
