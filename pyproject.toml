@@ -56,12 +56,12 @@ notebooks = [
     "marimo>=0.19.2,<0.20",
 ]
 microsam = [
-    "micro-sam>=1.8",  # brings napari; pixi takes micro_sam from conda-forge instead
+    "micro-sam>=2.0",  # brings napari; pixi takes micro_sam from conda-forge instead
 ]
 # Experimental napari plugin; pinned to the micro-SAM minor version whose annotator
 # internals it drives (see napari_plugin/_controller.py).
 napari = [
-    "micro-sam>=1.8,<1.9",
+    "micro-sam>=2.0,<2.1",
     "qtpy>=2.4",
 ]
 # The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
@@ -190,11 +190,10 @@ platforms = [
 # Default environment - minimal user installation
 [tool.pixi.dependencies]
 python = "3.11.*"
-micro_sam = ">=1.8,<2"
+micro_sam = ">=2.0,<2.1"
 jupyter = ">=1.1.1,<2"
-napari = ">=0.6.2,<0.7"
+napari = ">=0.10,<0.11"
 zeroc-ice = ">=3.6.4,<3.7"
-kornia = "<0.7"
 ipykernel = ">=6.30.1,<7"
 pip = ">=25.2,<26"
 numpy = ">=1.21.0"

@@ -132,11 +132,14 @@ class TestContextChannelHook:
 
 
 @pytest.mark.napari
-def test_context_layer_sits_right_above_the_image(make_napari_viewer):
+def test_context_layer_sits_right_above_the_image():
     # At the bottom, the additive context layer had nothing to add to and the opaque
     # image above hid it. Above the image it is blended in; micro-SAM's label layers
     # stay on top.
-    viewer = make_napari_viewer()
+    # The viewer model has the layer list and needs no OpenGL, which Qt 6 lacks headless.
+    from napari.components import ViewerModel
+
+    viewer = ViewerModel()
     label = np.zeros((16, 16), np.uint16)
     viewer.add_image(label, name="image")
     viewer.add_labels(np.zeros((16, 16), np.uint32), name="committed_objects")
@@ -175,7 +178,7 @@ class TestMicroSamAnnotator:
         import importlib
 
         sam = Mock()
-        sam.image_series_annotator.return_value = MagicMock()  # the viewer
+        sam.batch_annotator.return_value = MagicMock()  # the viewer
         modules = {"napari": MagicMock(), "micro_sam.sam_annotator": sam}
         monkeypatch.setattr(importlib, "import_module", lambda name: modules[name])
         return sam
@@ -192,7 +195,7 @@ class TestMicroSamAnnotator:
 
         MicroSamAnnotator().annotate(Batch(1, items, tmp_path / "masks"))
 
-        initial = sam.image_series_annotator.call_args.kwargs["initial_segmentations"]
+        initial = sam.batch_annotator.call_args.kwargs["initial_segmentations"]
         assert initial[0] is saved
         assert initial[1].shape == (8, 10) and not initial[1].any()
 
@@ -207,7 +210,7 @@ class TestMicroSamAnnotator:
 
         MicroSamAnnotator().annotate(Batch(1, items, tmp_path / "masks"))
 
-        initial = sam.image_series_annotator.call_args.kwargs["initial_segmentations"]
+        initial = sam.batch_annotator.call_args.kwargs["initial_segmentations"]
         assert initial[0].shape == (8, 10)
 
     class FakeTracker:
@@ -245,7 +248,7 @@ class TestMicroSamAnnotator:
         annotator.annotate(batch)
 
         viewer, annotation_id_of = tracker.attached
-        assert viewer is sam.image_series_annotator.return_value
+        assert viewer is sam.batch_annotator.return_value
         for item in batch.items:
             assert annotation_id_of(id(item.pixels)) == item.annotation_id
         copy = np.array(batch.items[2].pixels)  # micro-SAM may hold a copy
@@ -279,12 +282,26 @@ class TestMicroSamAnnotator:
         assert tracker.attached is None
         assert annotator.segmented_with == {}
 
+    def test_a_sam1_model_is_refused_with_a_way_out(self, tmp_path, monkeypatch):
+        from omero_annotate_ai.errors import ConfigError
+
+        sam = self._fake_micro_sam(monkeypatch)
+        batch = Batch(
+            0,
+            (BatchItem("a0", np.zeros((8, 10), np.uint16)),),
+            tmp_path,
+            model_type="vit_b_lm",
+        )
+        with pytest.raises(ConfigError, match="napari plugin"):
+            MicroSamAnnotator().annotate(batch)
+        sam.batch_annotator.assert_not_called()
+
     def test_no_initial_segmentations_when_annotating(self, tmp_path, monkeypatch):
         sam = self._fake_micro_sam(monkeypatch)
 
         MicroSamAnnotator().annotate(_batch(tmp_path))
 
-        kwargs = sam.image_series_annotator.call_args.kwargs
+        kwargs = sam.batch_annotator.call_args.kwargs
         assert kwargs["initial_segmentations"] is None
 
 

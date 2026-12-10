@@ -29,7 +29,7 @@ training:
   validate_n: 2            # images for validation
 
 ai_model:
-  pretrained_from: vit_b_lm
+  pretrained_from: hvit_t_cells
 
 workflow:
   batch_size: 4            # images per napari session
@@ -183,7 +183,7 @@ types guess the bit depth from the image maximum, so exporting with
 
 | Key | Default | Meaning |
 |---|---|---|
-| `pretrained_from` | `vit_b_lm` | micro-SAM model opened in napari, e.g. `vit_b_lm`, `vit_l_lm` or `vit_b_em_organelles`. |
+| `pretrained_from` | `hvit_t_cells` | micro-SAM model the images are annotated with: SAM2 (`hvit_t_cells`, `hvit_b_cells`, `hvit_s_em_nuclei`, `hvit_s_em_mito`), or in the napari plugin also SAM1 (`vit_b_lm`, `vit_b_em_organelles`). |
 | `framework` | `micro_sam` | `micro_sam`, `cellpose` or `web_annotation`. Recorded as metadata; the workflow you call decides which tool is used. |
 | `model_name`, `model_version`, `model_url`, `model_doi` | | Describe the model for the record. |
 | `training_mode` | `inference` | `inference`, `finetuning` or `from_scratch`. |
@@ -467,7 +467,7 @@ and the OMERO table, not in the config. To start a new set from a saved config, 
     sampling:
       patches: {width: 256, height: 256, per_image: 4}
     ai_model:
-      pretrained_from: vit_b_lm
+      pretrained_from: hvit_t_cells
     workflow:
       batch_size: 5
     ```

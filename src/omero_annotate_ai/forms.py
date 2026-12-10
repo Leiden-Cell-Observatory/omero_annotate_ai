@@ -27,13 +27,15 @@ from .sources.wells import match_well_filter
 CONTAINER_TYPES = ("dataset", "project", "plate", "screen")
 WELL_CONTAINERS = ("plate", "screen")
 MODELS = (
-    ("vit_b_lm (light microscopy, recommended)", "vit_b_lm"),
-    ("vit_l_lm", "vit_l_lm"),
-    ("vit_b_em_organelles", "vit_b_em_organelles"),
-    ("vit_b", "vit_b"),
-    ("vit_l", "vit_l"),
-    ("vit_h", "vit_h"),
+    ("hvit_t_cells (SAM2, light microscopy, recommended)", "hvit_t_cells"),
+    ("hvit_b_cells (SAM2, light microscopy, larger)", "hvit_b_cells"),
+    ("hvit_s_em_nuclei (SAM2, EM nuclei)", "hvit_s_em_nuclei"),
+    ("hvit_s_em_mito (SAM2, EM mitochondria)", "hvit_s_em_mito"),
+    ("vit_b_lm (SAM1, light microscopy; napari plugin only)", "vit_b_lm"),
+    ("vit_b_em_organelles (SAM1, EM; napari plugin only)", "vit_b_em_organelles"),
 )
+"""micro-SAM 2 models: SAM2 (``hvit_*``) everywhere, SAM1 (``vit_*``) in the napari
+plugin only (micro-SAM 2's notebook annotator takes SAM2 models)."""
 SPLITS = (("training", "train_n"), ("validation", "validate_n"), ("test", "test_n"))
 DEFAULT_COUNTS = {"training": 5, "validation": 2, "test": 0}
 COLORMAPS = ("gray", "blue", "green", "red", "magenta", "cyan", "yellow")
@@ -197,7 +199,7 @@ class NewSetForm:
     counts: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_COUNTS))
     seed: str = ""
     storage: Literal["omero", "local"] = "omero"
-    model: str = "vit_b_lm"
+    model: str = "hvit_t_cells"
     batch_size: int = 0
     normalization: NormalizationConfig = field(default_factory=NormalizationConfig)
     well_filters: dict[str, list[str]] | None = None

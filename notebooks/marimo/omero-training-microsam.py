@@ -224,13 +224,16 @@ def _(mo):
 @app.cell
 def _(annotation_config, mo):
     _patches = annotation_config.sampling.patches
-    _default_model = annotation_config.ai_model.pretrained_from or "vit_b_lm"
+    # Training finetunes a SAM1 model; the set may have been annotated with SAM2.
+    _sam1 = ["vit_b_lm", "vit_b", "vit_l", "vit_h"]
+    _annotated_with = annotation_config.ai_model.pretrained_from
+    _default_model = _annotated_with if _annotated_with in _sam1 else "vit_b_lm"
     _default_patch = f"{_patches.height}, {_patches.width}" if _patches else "512, 512"
     _default_name = annotation_config.name
 
     model_name = mo.ui.text(value=_default_name, label="Model Name")
     model_type = mo.ui.dropdown(
-        options=["vit_b_lm", "vit_b", "vit_l", "vit_h"],
+        options=_sam1,
         value=_default_model,
         label="SAM Model",
     )
@@ -481,7 +484,7 @@ def _(
     mo.stop(not export_button.value)
     mo.stop(training_results is None, mo.md("**Train a model first.**"))
     import tifffile
-    from micro_sam.bioimageio.model_export import export_sam_model
+    from micro_sam.v1.bioimageio.model_export import export_sam_model
 
     _images = sorted(Path(training_result["val_input"]).glob("*.tif"))
     _labels = sorted(Path(training_result["val_label"]).glob("*.tif"))

@@ -20,7 +20,7 @@ import tifffile
 
 from . import presegment
 from .bundle import collect_masks
-from .errors import AnnotatorUnavailable
+from .errors import AnnotatorUnavailable, ConfigError
 from .planning import Unit
 
 logger = logging.getLogger(__name__)
@@ -72,10 +72,11 @@ def _ids(batch: Batch) -> list[str]:
 
 
 class MicroSamAnnotator:
-    """micro-SAM's image series annotator in napari; blocks until the viewer closes.
+    """micro-SAM's batch annotator in napari; blocks until the viewer closes.
 
     Items with an ``initial_mask`` open with that mask (micro-SAM's
-    ``initial_segmentations``), ready to correct.
+    ``initial_segmentations``), ready to correct. It takes SAM2 models (``hvit_*``)
+    only; SAM1 models (``vit_*``) run in the napari plugin.
 
     napari and micro-SAM are imported on first use; a missing install raises
     :class:`~omero_annotate_ai.errors.AnnotatorUnavailable`.
@@ -89,6 +90,12 @@ class MicroSamAnnotator:
         images the Segment with model dock proposed objects for (see :mod:`.presegment`)."""
 
     def annotate(self, batch: Batch) -> Mapping[str, Path]:
+        if batch.model_type.startswith("vit"):
+            raise ConfigError(
+                f"micro-SAM's notebook annotator needs a SAM2 model ('hvit_*', e.g. "
+                f"'hvit_t_cells'), not '{batch.model_type}'. Set ai_model.pretrained_from, "
+                "or annotate in the napari plugin, which also runs SAM1 models."
+            )
         self.segmented_with = {}
         try:
             napari = importlib.import_module("napari")
@@ -117,17 +124,17 @@ class MicroSamAnnotator:
                     else item.initial_mask
                     for item in batch.items
                 ]
-            viewer = sam_annotator.image_series_annotator(
-                images=images,
-                initial_segmentations=initial,
-                output_folder=str(batch.mask_dir),
+            viewer = sam_annotator.batch_annotator(
+                images,
+                str(batch.mask_dir),
+                ndim=3 if batch.is_volumetric else 2,
                 model_type=batch.model_type,
-                viewer=None,
-                return_viewer=True,
                 embedding_path=None
                 if batch.embedding_dir is None
                 else str(batch.embedding_dir),
-                is_volumetric=batch.is_volumetric,
+                initial_segmentations=initial,
+                viewer=None,
+                return_viewer=True,
                 skip_segmented=True,
             )
             if "image" in viewer.layers:  # micro-SAM's layer of the annotated channel

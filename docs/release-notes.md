@@ -5,6 +5,14 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **micro-SAM 2.** omero-annotate-ai now needs micro-SAM 2.0 (SAM2 models, napari
+  0.10, numpy 2). The default annotation model is **`hvit_t_cells`** (SAM2, light
+  microscopy); `hvit_b_cells` and the EM models `hvit_s_em_nuclei` / `hvit_s_em_mito`
+  can be picked. The notebooks (`ts.annotate()`) run SAM2 models only, as micro-SAM 2's
+  notebook annotator does; a set with a SAM1 model (`vit_b_lm`) says so and can be
+  annotated in the **napari plugin**, which runs SAM1 and SAM2 models. Training still
+  finetunes SAM1 models (`micro_sam.v1.training`); the training notebook keeps its own
+  SAM1 model choice.
 - **Changed images stop the export.** Exporting from OMERO (`export_training_set`,
   `prepare_training_data_from_table`, `prepare_bia_data_from_table`) now also compares
   each image region with the `input_digest` recorded when it was annotated, as it

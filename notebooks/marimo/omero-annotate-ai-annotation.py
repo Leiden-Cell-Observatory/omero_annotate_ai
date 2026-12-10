@@ -314,8 +314,9 @@ def _(mo):
         label="Annotation tool",
     )
     model_type = mo.ui.dropdown(
-        options=["vit_b_lm", "vit_l_lm", "vit_b", "vit_l", "vit_h"],
-        value="vit_b_lm",
+        # micro-SAM 2's notebook annotator runs SAM2 models (hvit_*).
+        options=["hvit_t_cells", "hvit_b_cells", "hvit_s_em_nuclei", "hvit_s_em_mito"],
+        value="hvit_t_cells",
         label="micro-SAM model",
     )
     batch_size = mo.ui.number(
