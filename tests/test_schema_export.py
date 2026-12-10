@@ -201,6 +201,28 @@ class TestRoCrate:
         assert url in ids
         assert any(i.startswith("#source-") for i in ids)
 
+    def test_external_tool_session_names_the_tool_not_this_package(self):
+        config = create_default_config()
+        started = config.created
+        config.sessions = [
+            SessionRecord(id=1, started=started, software_version="0.5.0"),
+            SessionRecord(
+                id=2,
+                started=started,
+                software_version="0.5.0",
+                tool="Cellpose 4.0",
+                model="cpsam",
+            ),
+            SessionRecord(id=3, started=started, tool="external tool"),
+        ]
+        sessions = annotation_set(config).sessions
+
+        assert [(s.software, s.model) for s in sessions] == [
+            ("omero-annotate-ai 0.5.0", None),
+            ("Cellpose 4.0", "cpsam"),
+            ("external tool", None),
+        ]
+
     def test_similar_names_get_separate_entities(self, tmp_path):
         config = create_default_config()
         started = config.created

@@ -457,7 +457,7 @@ def _(mo, tool, ts):
 @app.cell
 def _(collect_button, mo, ts):
     mo.stop(not collect_button.value)
-    _collected = ts.collect_masks()
+    _collected = ts.collect_masks(tool="Cellpose GUI")
     _done = sum(r.processed for r in ts.units())
     mo.md(
         f"**{_collected} masks saved** (uploaded for OMERO sets). "

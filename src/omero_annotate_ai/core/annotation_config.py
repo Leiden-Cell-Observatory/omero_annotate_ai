@@ -355,6 +355,11 @@ class SessionRecord(_Section):
     user: str | None = None
     host: str | None = Field(default=None, description="Hashed ID of the computer")
     software_version: str | None = None
+    tool: str | None = Field(
+        default=None,
+        description="Tool that drew the masks, when not omero-annotate-ai itself "
+        "(e.g. 'Cellpose 4.0' for masks collected with collect_masks)",
+    )
     model: str | None = None
     batch_size: int | None = None
     n_annotated: int = Field(

@@ -106,6 +106,8 @@ DESCRIPTION_FIELDS = frozenset(
 
 # Where external tools (e.g. Cellpose) write masks for collect_masks.
 EXTERNAL_OUTPUT = "external_output"
+EXTERNAL_TOOL = "external tool"
+"""Session tool recorded when collect_masks is not told which tool made the masks."""
 
 
 def _well_name(row: int, column: int) -> str:
@@ -1356,37 +1358,48 @@ class TrainingSet:
         return added
 
     def _extend_rows(self) -> int:
-        """Add images until the counts are met (see :func:`..planning.plan_extension`)."""
+        """Add images until the counts are met (see :func:`..planning.plan_extension`).
+
+        Counts are split units, as at creation: with ``split.unit: well`` new wells
+        are added whole and wells already in the set keep their split. Requests that
+        cannot be met are warned about (``UserWarning``).
+        """
         training = self._config.training
         if training.segment_all:
             return 0
-        pool: list[str] | None = None
+        spec = self._split_spec()
+        needs_wells = spec.split_unit == "well" or bool(spec.stratify_by)
+        # Well planning needs the plate and well of the images in the set too; listing
+        # the images fills in what _image_info knows about them.
+        pool: list[str] | None = self.get_image_uris() if needs_wells else None
         short: dict[str, int] = {}
 
-        def available() -> list[str]:
+        def available() -> list[ImageInfo]:
             nonlocal pool
             if pool is None:
                 pool = self.get_image_uris()
-            return [uri for uri in pool if uri not in short]
+            return [self._image_info(uri) for uri in pool if uri not in short]
 
         added = 0
         # Picks lacking a channel the set reads are left out and replaced by
-        # drawing again from the images left.
+        # planning again over the images left.
         while True:
             existing = self.rows
             plan = plan_extension(
-                [(a.image_uri, a.category) for a in existing],
-                {
-                    "training": training.train_n,
-                    "validation": training.validate_n,
-                    "test": training.test_n,
-                },
+                [
+                    (
+                        self._row_info(a) if needs_wells else ImageInfo(a.image_uri),
+                        a.category,
+                    )
+                    for a in existing
+                ],
+                spec,
                 available,
                 rng_for(self._seed, "extend", len(existing)),
             )
             left_out = 0
-            for category, uris in plan.picks.items():
-                images = self.get_images_by_ids(list(uris))
+            for category, picked in plan.picks.items():
+                images = self.get_images_by_ids(list(picked))
                 found = self._too_few_channels(images)
                 short.update(found)
                 left_out += len(found)
@@ -1399,14 +1412,19 @@ class TrainingSet:
                 break
         if short:
             logger.warning(self._channel_shortage_message(short))
-        for category, (got, asked) in plan.shortfalls.items():
-            logger.warning(
-                "Only %d unused images left for %s (asked for %d more)",
-                got,
-                category,
-                asked,
-            )
+        for message in plan.warnings():
+            logger.warning(message)
+            warnings.warn(message, UserWarning, stacklevel=3)
         return added
+
+    def _row_info(self, row: Row) -> ImageInfo:
+        """Split planning's view of an image in the set (its row's well if unlisted)."""
+        info = self._image_info(row.image_uri)
+        if info.well is None and row.well:
+            return ImageInfo(
+                uri=row.image_uri, well=row.well, well_metadata=dict(row.well_metadata)
+            )
+        return info
 
     def start_session(
         self,
@@ -1539,8 +1557,13 @@ class TrainingSet:
         model: str | None,
         batch_size: int | None,
         kind: Literal["annotate", "review"] = "annotate",
+        tool: str | None = None,
     ) -> int:
         """Record a new session in the config; returns its number.
+
+        Without ``tool`` the session ran in omero-annotate-ai and ``model`` defaults
+        to the config's model. With ``tool`` (masks made by another program) the
+        session records that tool and only the ``model`` given.
 
         For OMERO sets the number follows the sessions on OMERO and is published at
         once, then checked: if another computer published the same number at the
@@ -1557,7 +1580,8 @@ class TrainingSet:
             user=self._user(),
             host=claims.host_id(),
             software_version=_software_version(),
-            model=model or self._config.ai_model.pretrained_from,
+            tool=tool,
+            model=model if tool else model or self._config.ai_model.pretrained_from,
             batch_size=batch_size,
         )
         self._config.sessions.append(record)
@@ -1809,13 +1833,24 @@ class TrainingSet:
                         "Could not save the model image of %s", row.annotation_id
                     )
 
-    def collect_masks(self, folder: str = EXTERNAL_OUTPUT) -> int:
+    def collect_masks(
+        self,
+        folder: str = EXTERNAL_OUTPUT,
+        *,
+        tool: str | None = None,
+        model: str | None = None,
+    ) -> int:
         """Save the masks an external tool wrote as ``{annotation_id}_mask.tif``.
 
         ``folder`` is relative to the set's folder and may be a glob pattern. Each
         mask goes through the same write order as a session (one new session). On
         OMERO sets the table is read first and the units claimed: units saved or
         claimed on another computer are skipped. Returns the number of units saved.
+
+        ``tool`` (e.g. ``"Cellpose 4.0"``) and ``model`` (e.g. ``"cpsam"``) are
+        recorded in the session and named in the exported metadata. Without
+        ``tool`` the session records ``"external tool"`` and no model: the
+        config's micro-SAM model did not make these masks.
         """
         if not self.is_local:  # a local set's note and masks need no OMERO
             self.ensure_connected()
@@ -1839,7 +1874,7 @@ class TrainingSet:
         }
         if not todo:
             return 0
-        session_id = self.begin_session(None, None)
+        session_id = self.begin_session(model, None, tool=tool or EXTERNAL_TOOL)
         token = claims.token(session_id, self._user())
         if not self.is_local:  # like a session: claim first, skip units held elsewhere
             todo = {

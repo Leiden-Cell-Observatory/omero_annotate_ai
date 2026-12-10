@@ -624,6 +624,69 @@ class TestPrepareFromTableRecords:
         with pytest.raises(IntegrityError, match="1"):
             self._run(tmp_path, table)
 
+    def test_image_that_no_longer_matches_its_digest_stops_the_export(self, tmp_path):
+        from omero_annotate_ai.bundle import pixel_digest
+        from omero_annotate_ai.errors import IntegrityError
+
+        table = self._table()
+        table["image_name"] = ["a.tif", "b.tif"]
+        table["input_digest"] = pixel_digest(np.ones((4, 4), dtype=np.uint8))
+        table.loc[1, "input_digest"] = pixel_digest(np.zeros((4, 4), dtype=np.uint8))
+
+        with pytest.raises(IntegrityError, match="1.*b.tif"):
+            self._run(tmp_path, table)
+
+    def test_image_digest_checks_the_annotated_channel(self, tmp_path):
+        """With separate channels the model input is another channel: the check
+        reads the channel the annotator saw."""
+        from omero_annotate_ai.bundle import pixel_digest
+        from omero_annotate_ai.errors import IntegrityError
+
+        table = self._table()
+        table["input_digest"] = pixel_digest(np.zeros((4, 4), dtype=np.uint8))
+        reads = []
+
+        def read(source, unit, channel):
+            reads.append(channel)
+            value = 1 if channel == 1 else 2  # neither matches the digest
+            return np.full((4, 4), value, dtype=np.uint8)
+
+        with (
+            patch.object(tf, "read_unit", side_effect=read),
+            patch.object(tf, "_download_label", side_effect=self._label),
+            patch.object(tf, "_load_table", return_value=table),
+            patch.object(tf.ezomero, "get_table", return_value=table),
+            pytest.raises(IntegrityError, match="input"),
+        ):
+            tf.prepare_training_data_from_table(
+                conn=Mock(),
+                table_id=1,
+                output_dir=tmp_path / "training",
+                label_channel=0,
+                training_channels=[1],
+            )
+        assert 0 in reads
+
+    def test_matching_image_digests_export_normally(self, tmp_path):
+        from omero_annotate_ai.bundle import pixel_digest
+
+        table = self._table()
+        table["input_digest"] = pixel_digest(np.ones((4, 4), dtype=np.uint8))
+        table.loc[1, "input_digest"] = None  # older rows have none: not checked
+
+        result = self._run(tmp_path, table)
+
+        assert len(list(result["train_input"].glob("*.tif"))) == 2
+
+    @staticmethod
+    def _label(conn, label_id, tmp_dir, logger=None):
+        from tifffile import imwrite as _imwrite
+
+        path = Path(tmp_dir) / f"{label_id}.tif"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _imwrite(str(path), np.ones((4, 4), dtype=np.uint8))
+        return path
+
     def test_matching_digests_export_normally(self, tmp_path):
         from omero_annotate_ai.bundle import pixel_digest
 
