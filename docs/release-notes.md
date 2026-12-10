@@ -3,7 +3,10 @@
 Newest first. The full list of pull requests per version is on
 [GitHub releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 
-## Unreleased
+## 0.6.0
+
+Breaking: config version 4 (0.5 configs do not load; each moved key names its
+replacement), micro-SAM 2.0, and `get_connection_list` replaced by `known_servers`.
 
 - **One server list in the login.** The Jupyter connection widget and the napari
   plugin's step 1 list the servers you logged in to before in one *Server* list; one
@@ -154,11 +157,8 @@ Newest first. The full list of pull requests per version is on
   `annotation-set.yaml` carries it, and the RO-Crate links each source image to it.
   Exporting OMERO images without it fails; open an older set once with a connection
   to fill it in.
-- **Install:** `bioimage-annotation-schema` is a new dependency. Until it is on PyPI,
-  install it from GitHub (see [Installation](installation.md)).
-
-## 0.5.3
-
+- **Install:** `bioimage-annotation-schema` is a new dependency, installed from PyPI
+  with the package.
 - **Passwords are no longer stored anywhere.** The Jupyter connection widget lost its
   "Save password to keychain" option and its **Load from Keychain** button, and
   `SimpleOMEROConnection.save_password` / `load_password` are gone; `keyring` is no

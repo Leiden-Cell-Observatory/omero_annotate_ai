@@ -1,6 +1,6 @@
 ---
 name: omero-annotate-ai
-description: Use when helping someone run omero-annotate-ai / omero_annotate_ai (0.5.x) - connecting to OMERO for annotation, writing or debugging a training-set config YAML (config_version 4, sampling, split, training, storage local, source zarr, RemovedConfigKey or unknown-key errors), creating or resuming a training set with TrainingSet.create / TrainingSet.open and ts.annotate (micro-SAM in napari), review, extend, describe, session notes, several computers on one set, Cellpose or other tools via prepare_external / collect_masks, OME-Zarr / IDR / BioImage Archive data without OMERO, finding a set's folder, masks, ROIs and tracking table, exporting training data (export_training_set, setup_training / run_training, BiaPy), BioImage Archive / MIFA / RO-Crate / Croissant / bioimage.io export (save_bia_package, write_ro_crate, write_croissant, write_bioimageio_dataset), deleting a set (delete_training_set), the napari plugin, or porting old notebooks (create_pipeline, run_full_micro_sam_workflow, read_only_mode, spatial_coverage are old or deprecated).
+description: Use when helping someone run omero-annotate-ai / omero_annotate_ai (0.6) - connecting to OMERO for annotation, writing or debugging a training-set config YAML (config_version 4, sampling, split, training, storage local, source zarr, RemovedConfigKey or unknown-key errors), creating or resuming a training set with TrainingSet.create / TrainingSet.open and ts.annotate (micro-SAM in napari), review, extend, describe, session notes, several computers on one set, Cellpose or other tools via prepare_external / collect_masks, OME-Zarr / IDR / BioImage Archive data without OMERO, finding a set's folder, masks, ROIs and tracking table, exporting training data (export_training_set, setup_training / run_training, BiaPy), BioImage Archive / MIFA / RO-Crate / Croissant / bioimage.io export (save_bia_package, write_ro_crate, write_croissant, write_bioimageio_dataset), deleting a set (delete_training_set), the napari plugin, or porting old notebooks (create_pipeline, run_full_micro_sam_workflow, read_only_mode, spatial_coverage are old or deprecated).
 ---
 
 # omero-annotate-ai
@@ -14,11 +14,11 @@ masks, ROIs and a tracking table on OMERO plus a local folder. Exports training 
 BioImage Archive / RO-Crate bundles. Repo: Leiden-Cell-Observatory/omero_annotate_ai.
 Changing the package itself: read the repo's `docs/architecture.md`, not this skill.
 
-**Version first.** This skill follows `main` (config version 4, the Bioimage Annotation
-Schema sections `sampling` / `split`). The PyPI release 0.5.2 is older: config
+**Version first.** This skill follows 0.6.0 (config version 4, the Bioimage Annotation
+Schema sections `sampling` / `split`). Releases up to 0.5.2 are older: config
 `schema_version: 3` with `spatial_coverage`. Check with
 `from omero_annotate_ai.core import annotation_config as c; hasattr(c, "CONFIG_VERSION")`
-(True = this skill; False = 0.5.2 from PyPI, see reference.md "Versions").
+(True = this skill; False = 0.5.2 or older, see reference.md "Versions").
 
 OMERO:
 ```yaml
@@ -90,8 +90,6 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 (plugin; pins micro-sam>=2.0,<2.1), `zarr` (ome-zarr, needed for `source: zarr`),
 `provenance` (ISCC codes), `all`. BioImage Archive export also needs
 `pip install "git+https://github.com/BioImage-Archive/bia-mifa-models.git@v1.1.5"`.
-Config version 4 (until released): `pip install
-"git+https://github.com/Leiden-Cell-Observatory/omero_annotate_ai"`.
 
 ## Workflow at a glance
 
