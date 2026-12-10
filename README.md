@@ -7,6 +7,7 @@
 [![Documentation](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/actions/workflows/docs.yml/badge.svg)](https://leiden-cell-observatory.github.io/omero_annotate_ai/)
 [![Pixi Badge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/prefix-dev/pixi/main/assets/badge/v0.json)](https://pixi.sh)
 [![License](https://img.shields.io/github/license/Leiden-Cell-Observatory/omero_annotate_ai)](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/blob/main/LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25051719.svg)](https://doi.org/10.5281/zenodo.25051719)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
@@ -192,6 +193,13 @@ Issues and pull requests are welcome on [GitHub](https://github.com/Leiden-Cell-
 
 Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observatory) within the
 [NL-BioImaging](https://github.com/NL-BioImaging) infrastructure, funded by NWO.
+
+## Cite
+
+Each release is archived on Zenodo. Cite the version you used; version 0.6.0 is
+[10.5281/zenodo.25051720](https://doi.org/10.5281/zenodo.25051720).
+[10.5281/zenodo.25051719](https://doi.org/10.5281/zenodo.25051719) stands for all versions and
+resolves to the latest. See also [`CITATION.cff`](CITATION.cff).
 
 ## License
 
