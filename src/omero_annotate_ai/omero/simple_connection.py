@@ -573,10 +573,10 @@ class SimpleOMEROConnection:
                 connection_entry["created_at"] = connections[existing_index][
                     "created_at"
                 ]
-                connections[existing_index] = connection_entry
-            else:
-                # Add new connection
-                connections.append(connection_entry)
+                del connections[existing_index]
+            # First, so it also leads entries with the same timestamp (the sort is
+            # stable; a coarse clock gives two quick saves one time).
+            connections.insert(0, connection_entry)
 
             # Sort by last_used (most recent first)
             connections.sort(key=lambda x: x["last_used"], reverse=True)

@@ -549,6 +549,26 @@ class TestSavedLogins:
             "server-three",
         ]
 
+    def test_latest_save_leads_at_equal_timestamps(self, manager, monkeypatch):
+        """A coarse clock (Windows) gives two quick saves the same time."""
+        from datetime import UTC, datetime
+
+        from omero_annotate_ai.omero import simple_connection
+
+        class FrozenClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 1, 1, tzinfo=UTC)
+
+        monkeypatch.setattr(simple_connection, "datetime", FrozenClock)
+        for host in ("server-one", "server-two", "server-one", "server-three"):
+            manager.save_connection_details(host, "alice")
+        assert [x["host"] for x in manager.load_connection_history()] == [
+            "server-three",
+            "server-one",
+            "server-two",
+        ]
+
     def test_forget_ends_the_session_and_removes_the_token(self, manager, ended):
         from omero_annotate_ai.omero.tokens import (
             forget_login,
