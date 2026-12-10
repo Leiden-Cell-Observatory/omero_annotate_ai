@@ -24,6 +24,41 @@ Every run is described by one YAML file, so you can resume it, repeat it or shar
 ![micro-SAM segmentation of a Cell Painting field in napari](docs/images/napari_microsam.jpg)
 <sub>micro-SAM (`vit_b_lm`) instance segmentation of nuclei in a Cell Painting field from the BioImage Archive (S-BIAD855), shown in napari.</sub>
 
+## Installation
+
+Python 3.11 or newer, on Linux, macOS or Windows. What you install depends on where you
+want to annotate; both can live in one environment.
+
+**For the Jupyter and marimo notebooks** (widgets, `ts.annotate()`):
+
+```bash
+# Recommended: pixi
+pixi init myproject && cd myproject
+pixi add micro_sam jupyterlab
+pixi add --pypi "omero-annotate-ai[notebooks]"
+
+# Or: conda + pip
+conda install -c conda-forge micro_sam jupyterlab
+pip install "omero-annotate-ai[notebooks]"
+
+# Or: pip only (micro-SAM and napari from PyPI)
+pip install "omero-annotate-ai[microsam,notebooks]" jupyterlab
+```
+
+**For the napari plugin** add the `napari` extra. It installs the micro-SAM version the
+plugin is built for (2.0.x); napari itself needs a Qt backend, which `napari[all]` brings:
+
+```bash
+# pixi or conda: micro_sam from conda-forge brings napari and Qt
+pixi add micro_sam
+pixi add --pypi "omero-annotate-ai[napari]"
+
+# pip only
+pip install "omero-annotate-ai[napari]" "napari[all]"
+```
+
+See the [installation guide](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/) for details and troubleshooting.
+
 ## How it works
 
 ```mermaid
@@ -59,30 +94,12 @@ flowchart LR
 ## napari plugin (experimental)
 
 Annotate in your own napari window: **Plugins → OMERO Annotate AI → Annotate training
-set** (install with `pip install "omero-annotate-ai[napari]"`). A three-step wizard:
+set** (needs the `napari` extra, see [Installation](#installation)). A three-step wizard:
 log in (or use a saved login), find your data by group, owner, name or ID, then open a
 training set or make a new one (channels to train on and to show, planes, counts, well
 filters on MIHCSME metadata) and annotate it. Each accepted image is saved straight
 away, and annotated images can be reviewed starting from their saved masks. See the
 [napari plugin guide](https://leiden-cell-observatory.github.io/omero_annotate_ai/napari-plugin/).
-
-## Installation
-
-```bash
-# Recommended: pixi
-pixi init myproject && cd myproject
-pixi add micro_sam jupyterlab
-pixi add --pypi "omero-annotate-ai[notebooks]"
-
-# Or: conda + pip
-conda install -c conda-forge micro_sam jupyterlab
-pip install "omero-annotate-ai[notebooks]"
-
-# Or: pip only (micro-SAM and napari from PyPI)
-pip install "omero-annotate-ai[microsam,notebooks]" jupyterlab
-```
-
-See the [installation guide](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/) for details and troubleshooting.
 
 ## Quick start
 
