@@ -212,6 +212,57 @@ class TestWellSplit:
         ) == (3, 2, 1)
 
 
+class TestExtendByWell:
+    """``extend`` keeps the split unit: new wells whole, old wells where they are."""
+
+    WELLS = {f"B{i}": [2 * i + 1, 2 * i + 2] for i in range(6)}  # 2 fields per well
+
+    def _extend(self, pipeline, **counts):
+        uris = [omero_uri(i) for ids in self.WELLS.values() for i in ids]
+        pipeline.get_image_uris = lambda: uris
+        pipeline.get_images_by_ids = lambda wanted: [
+            FakeImage(int(str(u).rsplit(":", 1)[-1])) for u in wanted
+        ]
+        for key, value in counts.items():
+            setattr(pipeline._config.training, key, value)
+        return pipeline._extend_rows()
+
+    def test_no_well_in_two_splits_after_extend(self, tmp_path):
+        pipeline, images = _plate_pipeline(
+            tmp_path,
+            self.WELLS,
+            split_unit="well",
+            train_n=2,
+            validate_n=1,
+            test_n=0,
+        )
+        _plan(pipeline, images)
+        before = {a.well: a.category for a in pipeline.rows}
+
+        added = self._extend(pipeline, train_n=3, validate_n=2, test_n=1)
+
+        assert added == 6  # three new wells, both fields each
+        per_well = {}
+        for a in pipeline.rows:
+            per_well.setdefault(a.well, set()).add(a.category)
+        assert all(len(categories) == 1 for categories in per_well.values())
+        assert all(per_well[w] == {c} for w, c in before.items())  # never moved
+        report = _report(pipeline.rows, pipeline._config.split)
+        assert report["wells"]["spanning_splits"] == []
+
+    def test_request_that_needs_a_used_well_warns(self, tmp_path):
+        pipeline, images = _plate_pipeline(
+            tmp_path, self.WELLS, split_unit="well", train_n=6, validate_n=0
+        )
+        _plan(pipeline, images)
+
+        with pytest.warns(UserWarning, match="test"):
+            added = self._extend(pipeline, test_n=1)
+
+        assert added == 0
+        assert {a.category for a in pipeline.rows} == {"training"}
+
+
 class TestSplitReport:
     def _config(self, anns, unit="image", rationale=None):
         config = create_default_config()

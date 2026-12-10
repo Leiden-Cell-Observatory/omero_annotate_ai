@@ -537,3 +537,36 @@ def test_mask_changed_on_omero_since_annotation_is_refused(
     )
     with pytest.raises(IntegrityError, match="102_0_0"):
         prepare_bia_data_from_table(mock_conn, 1, tmp_path / "out")
+
+
+def test_image_changed_on_omero_since_annotation_is_refused(
+    mock_conn, mock_ezomero, tmp_path, plane
+):
+    from omero_annotate_ai.bundle import pixel_digest
+    from omero_annotate_ai.errors import IntegrityError
+
+    annotated = pixel_digest(plane)
+    changed = pixel_digest(plane + 1)  # the pixels the annotator saw differ
+    mock_ezomero.get_table.return_value = build_table(
+        [
+            annotation(image_id=101, input_digest=annotated),
+            annotation(image_id=102, image_name="moved.tif", input_digest=changed),
+        ]
+    )
+    with pytest.raises(IntegrityError, match="102_0_0.*moved.tif"):
+        prepare_bia_data_from_table(mock_conn, 1, tmp_path / "out")
+
+
+def test_image_digest_is_checked_only_when_recorded(
+    mock_conn, mock_ezomero, tmp_path, plane
+):
+    from omero_annotate_ai.bundle import pixel_digest
+
+    mock_ezomero.get_table.return_value = build_table(
+        [
+            annotation(image_id=101, input_digest=pixel_digest(plane)),
+            annotation(image_id=102),  # an older set: no digest recorded
+        ]
+    )
+    stats = prepare_bia_data_from_table(mock_conn, 1, tmp_path / "out")
+    assert stats["n_images"] == 2

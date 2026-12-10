@@ -105,7 +105,8 @@ Config version 4 (until released): `pip install
    (int) or `TrainingSet.open(folder)`.
 4. micro-SAM: `ts.annotate(note=..., batch_size=..., model=...)`. Other tools:
    `ts.prepare_external()` -> tool writes `external_output/{annotation_id}_mask.tif` ->
-   `ts.collect_masks()`.
+   `ts.collect_masks(tool="Cellpose 4.0", model="cpsam")` (tool and model are recorded
+   in the session; without them it says `external tool`, never the micro-SAM model).
 5. Later: `ts.review(ids=[...])`, `ts.extend(train_n=10)`, `ts.set_session_note(id, text)`,
    `ts.describe(version="1", study={...})`. Progress (read-only):
    `summarize(ref, conn).progress` from `omero_annotate_ai.trainingset`.

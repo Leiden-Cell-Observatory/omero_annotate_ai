@@ -67,7 +67,7 @@ def ensure_connected(conn: Any) -> None:
                 # restore it should the session end.
                 conn.oai_session_group = conn.getEventContext().groupId
                 return
-    logger.warning("The connection to OMERO was lost; reconnecting")
+    logger.debug("The connection to OMERO was lost; reconnecting")
     group = getattr(conn, "oai_session_group", None)
     try:
         # A fresh client: the old one still believes it has a session, so connect()
@@ -87,7 +87,12 @@ def ensure_connected(conn: Any) -> None:
         )
     if conn.c is not None:
         conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
-    logger.info("Reconnected to OMERO")
+    # A warning so a notebook shows it without any logging set up.
+    logger.warning(
+        "The connection to OMERO was lost (laptop asleep, network change or a long "
+        "pause; OMERO's 'Proxy keep alive failed' message is this) and has been "
+        "restored. Nothing was lost; carrying on."
+    )
 
 
 class JoinedGateway(BlitzGateway):

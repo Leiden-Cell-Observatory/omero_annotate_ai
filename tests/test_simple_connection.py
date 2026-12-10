@@ -365,6 +365,24 @@ class TestEnsureConnected:
     def test_objects_that_are_not_a_gateway_are_left_alone(self):
         sc.ensure_connected(object())
 
+    def test_a_restored_connection_is_reported_once_and_plainly(self, caplog):
+        # Shown in a notebook without logging set up: one warning, after the fact,
+        # that also explains Ice's own "Proxy keep alive failed" line.
+        conn = FakeGateway(alive=False)
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            sc.ensure_connected(conn)
+        messages = [
+            r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
+        ]
+        assert len(messages) == 1
+        assert "restored" in messages[0]
+        assert "Proxy keep alive failed" in messages[0]
+
+    def test_a_live_connection_says_nothing(self, caplog):
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            sc.ensure_connected(FakeGateway())
+        assert caplog.records == []
+
 
 @pytest.mark.unit
 class TestSessionKey:

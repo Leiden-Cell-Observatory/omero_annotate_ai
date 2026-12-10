@@ -235,7 +235,7 @@ def _(mo, tool):
 @app.cell
 def _(collect_button, mo, ts):
     mo.stop(not collect_button.value)
-    _collected = ts.collect_masks()
+    _collected = ts.collect_masks(tool="Cellpose GUI")
     mo.md(f"**{_collected} masks saved.**")
     return
 
