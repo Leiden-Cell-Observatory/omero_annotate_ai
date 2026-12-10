@@ -91,7 +91,6 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 `provenance` (ISCC codes), `all`. BioImage Archive export also needs
 `pip install "git+https://github.com/BioImage-Archive/bia-mifa-models.git@v1.1.5"`.
 Config version 4 (until released): `pip install
-"git+https://github.com/Leiden-Cell-Observatory/bioimage-annotation-schema"
 "git+https://github.com/Leiden-Cell-Observatory/omero_annotate_ai"`.
 
 ## Workflow at a glance
