@@ -1,11 +1,7 @@
 # omero-annotate-ai reference
 
-Read from the source on 2026-11-20 (origin/main 83aeb1b, version 0.5.2)
-
-`pyproject.toml` on `main` says 0.5.2, but `main` is ahead of the 0.5.2 release on PyPI
-(tag `v0.5.2`, 2026-11-08): it holds the changes the release notes list under "0.5.3" and
-"Unreleased" (config version 4, no keychain, session keys). Everything below describes
-`main`; the Versions table says how to recognise the others.
+Describes version 0.6.0 (config version 4, no keychain, session keys); the Versions
+table says how to recognise the older ones.
 
 ## Versions
 
@@ -14,11 +10,11 @@ Read from the source on 2026-11-20 (origin/main 83aeb1b, version 0.5.2)
 | 0.3.x (PyPI 0.3.3) | `schema_version` 2, `spatial_coverage`, `workflow.read_only_mode`, `output.output_directory`, `annotations:` list in the YAML | `seg_00000.tif` in `<output>/annotations/`, `input/`/`output/` folders, table deleted and re-created each batch | `create_pipeline(...).run_full_micro_sam_workflow()`, `run_cp_workflow()` |
 | 0.4.0 | as 0.3 | `annotation_input/`, `annotation_output/`, `model_input/`; typed `Image`/`Roi` table columns | as 0.3; `config.save_bia_package` |
 | 0.5.0 - 0.5.2 (PyPI) | `schema_version: 3`; `spatial_coverage` (`channels`, `label_channel`, `training_channels`, `context_channels`, `use_patches`, `patch_size`, `patches_per_image`, `timepoint_mode`, `three_d`), `training.seed` / `split_unit` / `stratify_by`, `dataset`, `study`, `annotation_methodology`, `storage`, `identity`, `sessions` | `TrainingSet`; no `CONFIG_VERSION` in `core.annotation_config`; `save_password` and `keyring` still there | as `main`, except `describe`, `omero_server`, split report; BIA: `omero_annotate_ai.core.mifa_export.save_bia_package(..., funding_statement=)` |
-| `main` (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
+| 0.6.0 (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
 
 Tables written before 0.5.0 (no marker `omero-annotate-ai table v3` in the table's
 description) are refused (`UnsupportedTableError`); there is no migration. A 0.5.0-0.5.2
-config does not load on `main`: each moved key raises `RemovedConfigKey` (table below).
+config does not load on 0.6.0: each moved key raises `RemovedConfigKey` (table below).
 `create_pipeline` exists on 0.5.x only as a deprecated facade over `TrainingSet`.
 
 ## Config version 4 (`src/omero_annotate_ai/core/annotation_config.py`)
@@ -365,8 +361,6 @@ needs micro-SAM 2.0.x (pinned), refuses viewers with layers named `image` or
 
 ## Doc / code disagreements (2026-11-20, origin/main)
 
-- Version: `pyproject.toml` says 0.5.2, release notes list 0.5.3 and Unreleased above it,
-  PyPI 0.5.2 is the older tag with config version 3.
 - `docs/configuration.md` and `docs/concepts.md`: OME-Zarr sets "are always local". The
   code does not set it: `source: zarr` without `storage: local` is a validation error.
 - `docs/configuration.md`: `container_ids` says "Set `container_id` too"; the code
