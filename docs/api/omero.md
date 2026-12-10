@@ -4,13 +4,15 @@
 
 ::: omero_annotate_ai.omero.simple_connection.SimpleOMEROConnection
     options:
-      members: [connect, load_config_files, create_connection_from_config, connect_saved]
+      members: [connect, load_config_files, create_connection_from_config, connect_saved, known_servers, forget_server]
+
+::: omero_annotate_ai.omero.simple_connection.KnownServer
 
 ### Saved logins (tokens)
 
 ::: omero_annotate_ai.omero.tokens
     options:
-      members: [SavedLogin, saved_logins, save_login, forget_login]
+      members: [SavedLogin, saved_logins, login_for, save_login, forget_login]
 
 ## Tracking tables and configs
 

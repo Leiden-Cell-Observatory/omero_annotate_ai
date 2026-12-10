@@ -58,8 +58,8 @@ from ..events import (
 )
 from ..forms import SPLITS, WELL_CONTAINERS
 from ..omero.omero_utils import get_container_info, plate_well_metadata
-from ..omero.simple_connection import SimpleOMEROConnection
-from ..omero.tokens import SavedLogin, forget_login, save_login, saved_logins
+from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
+from ..omero.tokens import SavedLogin, login_for
 from ..session import NEEDS_REVIEW, AnnotationSession
 from ..trainingset import (
     TrainingSet,
@@ -316,21 +316,15 @@ class OMEROAnnotateDock(QWidget):
         layout = QVBoxLayout(page)
         connection = QGroupBox("OMERO server")
         form = QFormLayout(connection)
-        # Saved logins (tokens): no password needed.
-        self.saved_login = combo()
-        self.saved_login_button = QPushButton("Log in")
-        self.saved_login_button.clicked.connect(self._connect_saved)
+        # Servers logged in to before; one with a saved login needs no password.
+        self.server = combo()
+        self.server.currentIndexChanged.connect(self._on_server_selected)
         self.forget_button = QPushButton("Forget")
         self.forget_button.setToolTip(
-            "End this login on the server and remove its token here"
+            "Remove this server from the list and end its saved login "
+            "(also on the server)"
         )
-        self.forget_button.clicked.connect(self._forget_saved)
-        self.saved_row = QWidget()
-        saved = QVBoxLayout(self.saved_row)
-        saved.setContentsMargins(0, 0, 0, 0)
-        saved.addWidget(self.saved_login)
-        saved.addWidget(hbox(self.saved_login_button, self.forget_button))
-        form.addRow("Saved login", self.saved_row)
+        self.forget_button.clicked.connect(self._forget_server)
         self.remember = QCheckBox("Stay logged in on this computer (saves a token)")
         self.remember.setChecked(True)
         self.host = QLineEdit()
@@ -341,19 +335,16 @@ class OMEROAnnotateDock(QWidget):
         self.session_key = QLineEdit()
         self.session_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.session_key.setPlaceholderText("or a session key (e.g. from OMERO.web)")
-        history = SimpleOMEROConnection().load_connection_history()
-        if history:
-            self.host.setText(str(history[0].get("host", "")))
-            self.user.setText(str(history[0].get("username", "")))
         self.connect_button = QPushButton("Connect")
         self.connect_button.clicked.connect(self._connect)
+        form.addRow("Server", self.server)
         form.addRow("Host", self.host)
         form.addRow("User", self.user)
         form.addRow("Password", self.password)
         form.addRow("Session key", self.session_key)
         form.addRow(self.remember)
-        form.addRow(self.connect_button)
-        self._fill_saved_logins()
+        form.addRow(hbox(self.connect_button, self.forget_button))
+        self._fill_servers()
         layout.addWidget(connection)
         self.connected_label = QLabel(
             "Sets with a folder on this computer need no server: see step 3."
@@ -519,6 +510,10 @@ class OMEROAnnotateDock(QWidget):
         )
         self.password.clear()  # never kept, also not after a failed login
         self.session_key.clear()
+        login = None if (password or key) else login_for(host, user)
+        if login is not None:
+            self._connect_saved(login)
+            return
         if not (host and (key or (user and password))):
             self._say(
                 "Fill in host, and user and password or a session key.", error=True
@@ -532,13 +527,18 @@ class OMEROAnnotateDock(QWidget):
             omero = SimpleOMEROConnection()
             if key:
                 return omero.join_session(host, key), ""  # closing it only detaches
-            conn = omero.connect(host, user, password, verbose=False)
+            conn = omero.create_connection_from_config(
+                {
+                    "host": host,
+                    "username": user,
+                    "password": password,
+                    "remember": remember,
+                }
+            )
             if not remember:
                 return conn, ""
-            try:
-                save_login(conn, host, None)
-            except Exception as error:  # noqa: BLE001 - the login itself worked
-                return conn, f" (the login could not be saved: {error})"
+            if omero.saved_login is None:
+                return conn, " (the login could not be saved)"
             return conn, " Login saved: next time no password needed."
 
         self._run_connect(connect, host)
@@ -546,9 +546,8 @@ class OMEROAnnotateDock(QWidget):
     def _run_connect(self, connect: Callable[[], tuple[Any, str]], host: str) -> None:
         def done(result: tuple[Any, str]) -> None:
             self._conn, note = result
-            self._fill_saved_logins()
+            self._fill_servers()
             self.connect_button.setEnabled(True)
-            self.saved_login_button.setEnabled(True)
             self.list_button.setEnabled(True)
             self.connected_label.setText(f"Connected to <b>{host}</b>.")
             self.browser.set_connection(self._conn)
@@ -558,40 +557,54 @@ class OMEROAnnotateDock(QWidget):
 
         def failed(exc: BaseException) -> None:
             self.connect_button.setEnabled(True)
-            self.saved_login_button.setEnabled(True)
             self._on_error(exc)
 
         self.connect_button.setEnabled(False)
-        self.saved_login_button.setEnabled(False)
         self._say(f"Connecting to {host}…")
         self._io.run(connect, done, failed)
 
-    def _fill_saved_logins(self) -> None:
-        self.saved_login.clear()
-        for login in saved_logins():
-            self.saved_login.addItem(login.label, login)
-        self.saved_row.setVisible(self.saved_login.count() > 0)
+    def _fill_servers(self) -> None:
+        """List the known servers; select (and fill in) the most recent one."""
+        self.server.blockSignals(True)
+        self.server.clear()
+        self.server.addItem("New server", None)
+        for server in SimpleOMEROConnection().known_servers():
+            self.server.addItem(server.label, server)
+        self.server.setCurrentIndex(min(1, self.server.count() - 1))
+        self.server.blockSignals(False)
+        self._on_server_selected()
 
-    def _connect_saved(self) -> None:
-        login: SavedLogin | None = self.saved_login.currentData()
-        if login is None:
-            return
+    def _on_server_selected(self) -> None:
+        server: KnownServer | None = self.server.currentData()
+        self.forget_button.setEnabled(server is not None)
+        self.password.clear()
+        self.password.setPlaceholderText(
+            "not needed: saved login" if server and server.login else ""
+        )
+        if server is not None:
+            self.host.setText(server.host)
+            self.user.setText(server.username)
 
+    def _connect_saved(self, login: SavedLogin) -> None:
         def connect() -> tuple[Any, str]:
             return SimpleOMEROConnection().connect_saved(login), ""
 
         self._run_connect(connect, login.host)
 
-    def _forget_saved(self) -> None:
-        login: SavedLogin | None = self.saved_login.currentData()
-        if login is None:
+    def _forget_server(self) -> None:
+        server: KnownServer | None = self.server.currentData()
+        if server is None:
             return
 
         def forgotten(_: None) -> None:
-            self._fill_saved_logins()
-            self._say(f"Forgot the saved login {login.label}.")
+            self._fill_servers()
+            self._say(f"Forgot {server.label}.")
 
-        self._io.run(lambda: forget_login(login), forgotten, self._on_error)
+        self._io.run(
+            lambda: SimpleOMEROConnection().forget_server(server),
+            forgotten,
+            self._on_error,
+        )
 
     def _run_io(self, fn: Callable[[], Any], done: Callable[[Any], None]) -> None:
         self._io.run(fn, done, self._on_error)

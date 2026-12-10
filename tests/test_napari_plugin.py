@@ -824,30 +824,29 @@ class TestDock:
         monkeypatch.setattr(tokens, "_end_session", lambda login: None)
 
         widget = make_dock(home, source)[0]
-        assert widget.saved_row.isHidden()
+        assert widget.server.currentData() is None  # only "New server"
         widget.host.setText("omero.example.org")
         widget.user.setText("someone")
         widget.password.setText("secret")
         widget.connect_button.click()
         qtbot.waitUntil(lambda: "Login saved" in widget.status.text(), timeout=5000)
-        assert not widget.saved_row.isHidden()
-        assert widget.saved_login.currentText().startswith(
-            "someone @ omero.example.org"
-        )
+        server = widget.server.currentData()
+        assert server.login is not None and server.host == "omero.example.org"
+        assert widget.password.placeholderText() == "not needed: saved login"
 
-        widget.saved_login_button.click()
+        widget.connect_button.click()  # no password: the saved login is used
         qtbot.waitUntil(lambda: bool(joined), timeout=5000)
         assert joined == [("omero.example.org", "tok-1", None, True)]
 
         widget.forget_button.click()
-        qtbot.waitUntil(lambda: widget.saved_row.isHidden(), timeout=5000)
+        qtbot.waitUntil(lambda: widget.server.currentData() is None, timeout=5000)
         assert tokens.saved_logins() == []
 
     def test_the_password_is_never_stored(
         self, tmp_path, make_dock, qtbot, monkeypatch
     ):
-        """The real connect() runs against a fake gateway; nothing reaches the
-        connection history, and the field is cleared."""
+        """The real connect() runs against a fake gateway; the password does not
+        reach the connection history, and the field is cleared."""
         from unittest.mock import MagicMock
 
         from omero_annotate_ai.omero import simple_connection as sc
@@ -855,7 +854,6 @@ class TestDock:
         _, source, _, home = _make_set(tmp_path, "local")
         widget = make_dock(home, source)[0]
         history = sc.SimpleOMEROConnection()._get_connections_file()
-        before = history.read_bytes() if history.exists() else None
         gateway_class = MagicMock()
         gateway_class.return_value = _fake_gateway()
         monkeypatch.setattr(sc, "BlitzGateway", gateway_class)
@@ -865,7 +863,7 @@ class TestDock:
         widget.connect_button.click()
         assert widget.password.text() == ""
         qtbot.waitUntil(lambda: widget.list_button.isEnabled(), timeout=5000)
-        assert (history.read_bytes() if history.exists() else None) == before
+        assert b"secret" not in history.read_bytes()
 
 
 class TestContextLayers:

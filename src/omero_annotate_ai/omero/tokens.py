@@ -19,7 +19,7 @@ import contextlib
 import json
 import os
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -28,6 +28,12 @@ from omero.gateway import BlitzGateway
 
 DEFAULT_IDLE_DAYS = 7
 _DAY_MS = 24 * 3600 * 1000
+_DEFAULT_PORT = 4064
+
+
+def _port(port: Any) -> int | None:
+    """The port to store: ``None`` for the default 4064, so both spellings match."""
+    return None if port is None or int(port) == _DEFAULT_PORT else int(port)
 
 
 @dataclass(frozen=True)
@@ -61,7 +67,8 @@ def _read_ours() -> list[SavedLogin]:
         records = json.loads(tokens_file().read_text())
     except (OSError, ValueError):
         return []
-    return [SavedLogin(**record) for record in records]
+    logins = [SavedLogin(**record) for record in records]
+    return [replace(login, port=_port(login.port)) for login in logins]
 
 
 def _write_ours(logins: list[SavedLogin]) -> None:
@@ -84,16 +91,29 @@ def _omero_user_token() -> SavedLogin | None:
         token = (Path(directory) / "token").read_text().strip()
         key, server = token.split("@", 1)
         host, port = server.rsplit(":", 1)
-        return SavedLogin(host, int(port), "", key, source="omero-user-token")
+        return SavedLogin(host, _port(port), "", key, source="omero-user-token")
     except (OSError, ValueError):
         return None
 
 
 def saved_logins() -> list[SavedLogin]:
-    """The saved logins, most recent first, then an ``omero-user-token`` one."""
-    ours = sorted(_read_ours(), key=lambda login: login.created, reverse=True)
+    """The saved logins, most recent first (one per server and user), then an
+    ``omero-user-token`` one."""
+    ours: dict[tuple[str, int | None, str], SavedLogin] = {}
+    for login in sorted(_read_ours(), key=lambda x: x.created, reverse=True):
+        ours.setdefault((login.host, login.port, login.username), login)
     theirs = _omero_user_token()
-    return ours + ([theirs] if theirs is not None else [])
+    return list(ours.values()) + ([theirs] if theirs is not None else [])
+
+
+def login_for(host: str, username: str, port: Any = None) -> SavedLogin | None:
+    """The newest saved login for this server and user (or a user-less
+    ``omero-user-token`` one), if any."""
+    for login in saved_logins():
+        same_server = (login.host, login.port) == (host, _port(port))
+        if same_server and login.username in (username, ""):
+            return login
+    return None
 
 
 def save_login(
@@ -106,12 +126,13 @@ def save_login(
 ) -> SavedLogin:
     """Make a token on a logged-in connection and save it for ``host``.
 
-    Replaces an earlier token of the same server and user (and ends its session).
+    Replaces earlier tokens of the same server and user (and ends their sessions).
     """
     context = conn.getEventContext()
     session = conn.getSessionService().createUserSession(
         0, int(idle_days * _DAY_MS), context.groupName
     )
+    port = _port(port)
     login = SavedLogin(
         host=host,
         port=port,

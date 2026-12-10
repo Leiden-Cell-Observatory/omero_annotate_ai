@@ -32,10 +32,11 @@ of username and password you can paste a *session key*, e.g. from a session you 
 in OMERO.web.
 
 With *Stay logged in on this computer* ticked (the default), the login is saved as a
-token: next time choose it under **Saved login** and click **Log in**, no password
-needed. Tokens are kept per server and user, so you can save logins for several OMERO
-servers and still log in to another one with the form. A token ends after 7 days
-without use; **Forget** removes it and ends it on the server. Tokens are in
+token: next time pick the server under **Server** (marked *saved login*) and click
+**Connect** with the password left empty. **Server** lists every server and user you
+logged in to before; pick *New server* to log in somewhere else. A token ends after 7
+days without use: then type the password once more. **Forget** removes the server from
+the list and ends its token on the server. Tokens are in
 `~/.omero-annotate-ai/tokens.json`, readable only by you: anyone who can read that file
 can use your OMERO account until the token ends, so do not tick the box on a shared
 account. A token made with

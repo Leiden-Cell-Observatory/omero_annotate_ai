@@ -54,6 +54,16 @@ def isolated_cwd(tmp_path, monkeypatch):
         from omero_annotate_ai.omero import tokens
 
         monkeypatch.setattr(tokens, "tokens_file", lambda: tmp_path / "tokens.json")
+    # Nor is the connection history.
+    with contextlib.suppress(ImportError):
+        from omero_annotate_ai.omero.simple_connection import SimpleOMEROConnection
+
+        def config_dir(self):
+            path = tmp_path / "home" / ".omero-annotate-ai"
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+        monkeypatch.setattr(SimpleOMEROConnection, "_get_config_dir", config_dir)
 
 
 @pytest.fixture

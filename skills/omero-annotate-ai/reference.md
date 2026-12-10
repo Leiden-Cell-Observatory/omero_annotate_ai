@@ -327,23 +327,26 @@ verbose=True, port=None)` (host may be `wss://server/omero-ws`; raises
 `create_connection_from_config({"host", "username", "password" | "session_key",
 "group", "port", "secure", "remember"})` (saves history; `remember` also saves a login
 token, `.saved_login`), `connect_saved(login=None, host=None)` (joins the newest saved
-token, for `host` if given; `ConnectionFailed` if none or expired), `load_config_files()` (host/user/group/port
+token, for `host` if given; `ConnectionFailed` if none or expired), `known_servers()`
+(history joined with saved logins, as `KnownServer(host, port, username, group,
+login)`), `forget_server(server)`, `load_config_files()` (host/user/group/port
 from `./.env` keys `HOST`, `USER_NAME`, `GROUP`, `PORT`, then history, then
 `~/.ezomero`; never a password). History: `~/.omero-annotate-ai/connections.json`.
 Remote calls first check the connection and rejoin or log in again with credentials
 held in memory. IDR's OMERO API is closed to logins; use its OME-Zarr.
 
-Saved logins (`omero_annotate_ai.omero.tokens`): `saved_logins()`, `save_login(conn,
+Saved logins (`omero_annotate_ai.omero.tokens`): `saved_logins()`, `login_for(host,
+username, port=None)`, `save_login(conn,
 host, port, secure=True, idle_days=7)`, `forget_login(login)` (ends the session on the
-server too). One token per server and user in `~/.omero-annotate-ai/tokens.json`
+server too). One token per server and user (port 4064 and none are the same) in `~/.omero-annotate-ai/tokens.json`
 (mode 600); a token from `omero-user-token` (`~/.omero_user_token/token` or
 `$OMERO_USER_TOKEN_DIR`) is listed too. Passwords are never stored.
 
 ## napari plugin (experimental)
 
 `pip install "omero-annotate-ai[napari]" "napari[all]"`; Plugins -> OMERO Annotate AI ->
-Annotate training set. A wizard: *1 Server* (a *Saved login*, or password or session
-key; *Stay logged in* saves a token), *2 Data* (group, owner, type, search by name or
+Annotate training set. A wizard: *1 Server* (pick a known server: a *saved login*
+needs no password; or password or session key; *Stay logged in* saves a token), *2 Data* (group, owner, type, search by name or
 ID, *Go to ID* in any group, several containers), *3 Training set*: *Open* (sets on the
 picked container and local ones, *Open folder...*, *Add images* per split) or *New*
 (the same form as the Jupyter widget, from `omero_annotate_ai.forms.NewSetForm`:

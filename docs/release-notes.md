@@ -5,6 +5,13 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **One server list in the login.** The Jupyter connection widget and the napari
+  plugin's step 1 list the servers you logged in to before in one *Server* list; one
+  with a saved login (token) connects with *Connect* and an empty password. *Forget*
+  removes the server and ends its token. The separate *Saved login* and *Previous
+  connections* lists and the *Save* / *Delete connection* buttons are gone. A login
+  saved with port 4064 and one without a port are now the same server.
+  `SimpleOMEROConnection.get_connection_list` is replaced by `known_servers`.
 - **micro-SAM 2.** omero-annotate-ai now needs micro-SAM 2.0 (SAM2 models, napari
   0.10, numpy 2). The default annotation model is **`hvit_t_cells`** (SAM2, light
   microscopy); `hvit_b_cells` and the EM models `hvit_s_em_nuclei` / `hvit_s_em_mito`

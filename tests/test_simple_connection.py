@@ -465,7 +465,7 @@ class TestSavedLogins:
         [login] = saved_logins()
         assert (login.host, login.port, login.username, login.key) == (
             "omero.example.org",
-            4064,
+            None,  # the default port
             "alice",
             "key-1",
         )
@@ -511,6 +511,44 @@ class TestSavedLogins:
         ]
         assert [x.key for x in ended] == ["a"]  # the replaced token was ended
 
+    def test_the_default_port_and_none_are_one_server(self, manager, ended):
+        """A login saved with port 4064 replaces one saved without a port."""
+        from omero_annotate_ai.omero.tokens import login_for, save_login, saved_logins
+
+        conn = _TokenConn(keys=("a", "b"))
+        save_login(conn, "server-one", None)
+        save_login(conn, "server-one", 4064)
+
+        assert [x.key for x in saved_logins()] == ["b"]
+        assert [x.key for x in ended] == ["a"]
+        assert login_for("server-one", "alice", 4064).key == "b"
+        assert login_for("server-one", "bob") is None
+        assert login_for("server-one", "alice", 6064) is None
+
+    def test_known_servers_join_history_and_saved_logins(self, manager, ended):
+        from omero_annotate_ai.omero.tokens import save_login, saved_logins
+
+        manager.save_connection_details("server-one", "alice", "lab", 4064)
+        manager.save_connection_details("server-two", "alice")
+        login = save_login(_TokenConn(), "server-one", 4064)
+        token_only = save_login(_TokenConn(keys=("other",)), "server-three", None)
+
+        servers = manager.known_servers()
+        assert [(x.host, x.login) for x in servers] == [
+            ("server-two", None),
+            ("server-one", login),
+            ("server-three", token_only),
+        ]
+        assert servers[1].label == "alice @ server-one (lab) · saved login"
+
+        manager.forget_server(servers[1])
+        assert ended == [login]
+        assert saved_logins() == [token_only]
+        assert [x.host for x in manager.known_servers()] == [
+            "server-two",
+            "server-three",
+        ]
+
     def test_forget_ends_the_session_and_removes_the_token(self, manager, ended):
         from omero_annotate_ai.omero.tokens import (
             forget_login,
@@ -536,7 +574,7 @@ class TestSavedLogins:
         [login] = saved_logins()
         assert (login.host, login.port, login.key, login.source) == (
             "omero.example.org",
-            4064,
+            None,
             "abc-123",
             "omero-user-token",
         )
@@ -558,7 +596,7 @@ class TestSavedLogins:
         assert manager.connect_saved(host="server-one") == "conn"
         assert manager.connect_saved() == "conn"  # newest of all
         assert joined == [
-            ("server-one", "one", 4064, True),
+            ("server-one", "one", None, True),
             ("server-two", "two", None, False),
         ]
 
