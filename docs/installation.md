@@ -15,7 +15,7 @@ Open a terminal and run:
 ```bash
 pixi init my-annotation-project
 cd my-annotation-project
-pixi add python=3.12 micro_sam jupyterlab
+pixi add python=3.12 omero-py micro_sam jupyterlab
 pixi add --pypi "omero-annotate-ai[notebooks]"
 ```
 
@@ -33,12 +33,13 @@ The `notebooks` extra adds the Jupyter widgets and [marimo](https://marimo.io). 
 If you already use conda (or mamba):
 
 ```bash
-conda create -n omero-annotate-ai -c conda-forge python=3.12 micro_sam jupyterlab
+conda create -n omero-annotate-ai -c conda-forge python=3.12 omero-py micro_sam jupyterlab
 conda activate omero-annotate-ai
 pip install "omero-annotate-ai[notebooks]"
 ```
 
-The OMERO libraries (`omero-py`, `zeroc-ice`) are pulled in automatically.
+`omero-py` comes from conda-forge in both routes, because it needs `zeroc-ice`, which
+pip cannot install on current Python versions (no ready-made build on PyPI).
 
 ## Install with pip only
 

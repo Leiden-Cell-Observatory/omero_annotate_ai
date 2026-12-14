@@ -35,11 +35,11 @@ want to annotate; both can live in one environment.
 ```bash
 # Recommended: pixi
 pixi init myproject && cd myproject
-pixi add micro_sam jupyterlab
+pixi add python=3.12 omero-py micro_sam jupyterlab
 pixi add --pypi "omero-annotate-ai[notebooks]"
 
 # Or: conda + pip
-conda install -c conda-forge micro_sam jupyterlab
+conda install -c conda-forge omero-py micro_sam jupyterlab
 pip install "omero-annotate-ai[notebooks]"
 
 # Or: pip only (micro-SAM and napari from PyPI)

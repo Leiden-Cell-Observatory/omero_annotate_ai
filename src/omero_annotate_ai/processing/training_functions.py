@@ -611,6 +611,8 @@ def reorganize_local_data_for_training(
 
     records = []
     n_missing = 0
+    changed_images: list[str] = []
+    changed_masks: list[str] = []
     for ann in processed_annotations:
         annotation_id = ann.annotation_id
 
@@ -633,6 +635,17 @@ def reorganize_local_data_for_training(
             logger.warning(f"Skipping annotation {annotation_id}: missing {missing}")
             continue
 
+        # The files must still hold the pixels recorded at annotation. input_digest
+        # covers the channel the annotator saw. Rows without a digest are not checked.
+        if ann.mask_digest and file_digest(label_file) != ann.mask_digest:
+            changed_masks.append(str(annotation_id))
+        if (
+            ann.input_digest
+            and annotation_file.exists()
+            and file_digest(annotation_file) != ann.input_digest
+        ):
+            changed_images.append(str(annotation_id))
+
         annotation_source = None
         if uses_separate_channels and annotation_file.exists():
             annotation_source = FileSource(annotation_file)
@@ -653,6 +666,17 @@ def reorganize_local_data_for_training(
                 annotation_image=annotation_source,
             )
         )
+
+    if changed_images or changed_masks:
+        parts = []
+        for what, ids in (("image", changed_images), ("mask", changed_masks)):
+            if ids:
+                listed = ", ".join(ids[:5]) + (" ..." if len(ids) > 5 else "")
+                parts.append(
+                    f"{len(ids)} {what} file(s) in {annotation_dir} no longer match "
+                    f"the pixels recorded when they were annotated: {listed}"
+                )
+        raise IntegrityError("; ".join(parts) + ". Nothing was exported.")
 
     created_dirs, stats = write_training_layout(
         records,

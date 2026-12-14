@@ -7,6 +7,8 @@ annotates it through :class:`~omero_annotate_ai.session.AnnotationSession`.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import getpass
 import importlib.metadata
 import logging
@@ -898,13 +900,18 @@ class TrainingSet:
         raise ValueError(f"Unsupported container type: {container_type}")
 
     def get_image_uris(self) -> list[str]:
-        """URIs of the images the config selects (OMERO container or OME-Zarr URIs)."""
+        """URIs of the images the config selects (OMERO container or OME-Zarr URIs).
+
+        In a fixed order (by image ID, or by URI for OME-Zarr).
+        """
         if self._config.source == "zarr":
             refs = discover_zarr_images(self._config.zarr, output_dir=self.bundle_dir)
             self._zarr_refs = {ref.uri: ref for ref in refs}
             logger.info(f"Found {len(refs)} OME-Zarr images")
-            return list(self._zarr_refs)
-        return [omero_uri(i) for i in self.get_image_ids_from_container()]
+            return sorted(self._zarr_refs)
+        # Sorted, so that the random selection and division depend on the seed and
+        # the images only, not on the order in which the server lists them.
+        return [omero_uri(i) for i in sorted(self.get_image_ids_from_container())]
 
     def get_image_ids_from_container(self) -> list[int]:
         """Get image IDs from the configured OMERO container(s).
@@ -1416,6 +1423,129 @@ class TrainingSet:
             logger.warning(message)
             warnings.warn(message, UserWarning, stacklevel=3)
         return added
+
+    def add_units(
+        self,
+        images: Sequence[int | str],
+        *,
+        timepoints: Sequence[int],
+        whole_plane: bool = False,
+        reason: str,
+    ) -> int:
+        """Add other timepoints of images that are already in the set.
+
+        For when a first look at the annotations shows that the set needs more of
+        something it already holds, e.g. a condition with too few objects at the
+        timepoints chosen at creation. Each image keeps its split, so nothing moves
+        between training, validation and test. With ``whole_plane`` the new units
+        are whole planes, also in a set of patches; otherwise they are sampled as
+        the set samples (the patch position drawn for the image is used again).
+        Units the set already has are skipped.
+
+        Existing rows are never changed or removed: the new rows are appended to
+        the same tracking table. What was added, when and why (``reason``) is
+        recorded in the config under ``extensions["omero_annotate_ai"]
+        ["added_units"]``; ``sampling`` keeps saying how the set was first sampled.
+        Returns the number of units added. To add images the set does not hold,
+        use :meth:`extend`.
+
+        Raises:
+            ValueError: ``reason`` or ``timepoints`` is empty.
+            ConfigError: An image is not in the set.
+            SelectionError: An image has no such timepoint, or lacks a channel.
+        """
+        reason = reason.strip()
+        if not reason:
+            raise ValueError("add_units needs a reason: why the units were added")
+        wanted = tuple(dict.fromkeys(int(t) for t in timepoints))
+        if not wanted:
+            raise ValueError("add_units needs at least one timepoint")
+        self.ensure_connected()
+        if not self.is_local:
+            self.refresh()  # rows other computers added must not be added again
+            self._merge_remote_config()
+        category_of: dict[str, Category] = {}
+        first_row: dict[str, Row] = {}
+        for row in self.rows:
+            category_of.setdefault(row.image_uri, row.category)
+            first_row.setdefault(row.image_uri, row)
+        uris = list(
+            dict.fromkeys(
+                i if isinstance(i, str) and ":" in i else omero_uri(int(i))
+                for i in images
+            )
+        )
+        unknown = [uri for uri in uris if uri not in category_of]
+        if unknown:
+            raise ConfigError(
+                f"{', '.join(unknown)} not in the set: add_units adds timepoints of "
+                "images the set holds; extend() adds images"
+            )
+        handles = self.get_images_by_ids(uris)
+        short = self._too_few_channels(handles)
+        if short:
+            raise SelectionError(self._channel_shortage_message(short))
+        coverage = dataclasses.replace(
+            self._coverage(),
+            timepoint_mode="specific",
+            timepoints=wanted,
+            n_timepoints=None,
+        )
+        if whole_plane:
+            coverage = dataclasses.replace(coverage, patches=None)
+        have = {row.annotation_id for row in self.rows}
+        new_rows: list[Row] = []
+        for image in handles:
+            meta = self.image_source.metadata(image)
+            missing = [t for t in wanted if not 0 <= t < meta.size_t]
+            if missing:
+                raise SelectionError(
+                    f"{meta.image_uri} has {meta.size_t} timepoint(s) (0 to "
+                    f"{meta.size_t - 1}); no timepoint {missing}"
+                )
+            # The well, field and well metadata the image's rows already carry: a
+            # set opened again has no well lookup of its own (only create fills it).
+            known = first_row[meta.image_uri]
+            identity = dataclasses.replace(
+                self._identity(meta),
+                well=known.well,
+                field=known.field,
+                well_metadata=dict(known.well_metadata),
+            )
+            units = units_for_image(
+                meta,
+                identity,
+                coverage,
+                category_of[meta.image_uri],
+                self._seed,
+            )
+            for unit in units:
+                if unit.annotation_id not in have:
+                    have.add(unit.annotation_id)
+                    new_rows.append(Row.from_unit(unit))
+        if not new_rows:
+            return 0
+        self.rows.extend(new_rows)
+        self.save_local_table()
+        if not self.is_local:
+            self.write_table(new_rows)
+        extensions = copy.deepcopy(self._config.extensions)
+        own = extensions.setdefault("omero_annotate_ai", {})
+        own.setdefault("added_units", []).append(
+            {
+                "added": datetime.now().isoformat(timespec="seconds"),
+                "images": sorted({row.image_uri for row in new_rows}),
+                "timepoints": sorted({row.timepoint for row in new_rows}),
+                "region": "whole plane" if whole_plane else "as sampling",
+                "n_units": len(new_rows),
+                "reason": reason,
+            }
+        )
+        self._config.extensions = extensions
+        self._description_edits.add("extensions")
+        self.save_config()
+        self.publish_config()
+        return len(new_rows)
 
     def _row_info(self, row: Row) -> ImageInfo:
         """Split planning's view of an image in the set (its row's well if unlisted)."""

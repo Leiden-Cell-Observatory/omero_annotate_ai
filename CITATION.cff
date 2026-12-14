@@ -5,8 +5,8 @@ abstract: >-
   Reproducible AI-assisted annotation of OMERO and OME-Zarr images, from image
   selection to training-ready datasets described with the Bioimage Annotation Schema.
 type: software
-version: 0.6.0
-date-released: "2026-12-10"
+version: 0.6.1
+date-released: "2026-12-14"
 doi: 10.5281/zenodo.25051719
 identifiers:
   - type: doi
