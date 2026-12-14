@@ -196,8 +196,8 @@ Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observ
 
 ## Cite
 
-Each release is archived on Zenodo. Cite the version you used; version 0.6.0 is
-[10.5281/zenodo.25051720](https://doi.org/10.5281/zenodo.25051720).
+Each release is archived on Zenodo. Cite the version you used; version 0.6.1 is
+[10.5281/zenodo.25200062](https://doi.org/10.5281/zenodo.25200062).
 [10.5281/zenodo.25051719](https://doi.org/10.5281/zenodo.25051719) stands for all versions and
 resolves to the latest. See also [`CITATION.cff`](CITATION.cff).
 
