@@ -191,8 +191,10 @@ Issues and pull requests are welcome on [GitHub](https://github.com/Leiden-Cell-
 
 **Maarten Paul**, m.w.paul@lacdr.leidenuniv.nl
 
-Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observatory) within the
-[NL-BioImaging](https://github.com/NL-BioImaging) infrastructure, funded by NWO.
+Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observatory).
+Part of the work has been enabled by the [NL-BioImaging](https://github.com/NL-BioImaging)
+infrastructure sponsored by NWO National Roadmap for Large-Scale Research Infrastructure
+(NWO 184.036.012; https://doi.org/10.61686/WEVNV54215).
 
 ## Cite
 

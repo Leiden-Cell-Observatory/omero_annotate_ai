@@ -101,5 +101,7 @@ table, OMERO or local storage) before your first run.
 ## Support
 
 - Questions and bug reports: [GitHub issues](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/issues)
-- Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observatory) within
-  [NL-BioImaging](https://github.com/NL-BioImaging), funded by NWO.
+- Developed at the [Leiden Cell Observatory](https://github.com/Leiden-Cell-Observatory).
+  Part of the work has been enabled by the [NL-BioImaging](https://github.com/NL-BioImaging)
+  infrastructure sponsored by NWO National Roadmap for Large-Scale Research Infrastructure
+  (NWO 184.036.012; https://doi.org/10.61686/WEVNV54215).
