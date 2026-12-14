@@ -1,5 +1,7 @@
 """TrainingSet: create, open, extend, sessions and notes, external tools (fakes only)."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,7 +11,7 @@ from bioimage_annotation_schema import datamodel as bas
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
 from omero_annotate_ai.errors import ConfigError, SelectionError
 from omero_annotate_ai.trainingset import TrainingSet, summarize
-from tests.fakes import annotate, create_set, omero_set, reopen
+from tests.fakes import FakeImageSource, annotate, create_set, omero_set, reopen
 
 pytestmark = pytest.mark.unit
 
@@ -148,6 +150,169 @@ class TestOpen:
 
         record = again.config.sessions[-1]
         assert (record.status, record.n_annotated) == ("interrupted", 1)
+
+
+def timelapse_set(tmp_path, n_images=2, n_t=4, patches=True):
+    """A set over ``n_images`` 16x16 time-lapse images, annotated at t=0 (in patches)."""
+    config, _, omero = omero_set(tmp_path, n_images=n_images)
+    source = FakeImageSource(
+        {
+            i: np.full((n_t, 1, 1, 16, 16), i, dtype=np.uint16)
+            for i in range(1, n_images + 1)
+        }
+    )
+    if patches:
+        config.sampling.patches = bas.Patches(
+            width=8, height=8, per_image=1, random=True
+        )
+    config.training.train_n = n_images - 1
+    config.training.test_n = 1
+    return create_set(config, source, omero, tmp_path / "home"), source, omero
+
+
+class TestAddUnits:
+    def test_adds_whole_planes_of_images_in_the_set_to_the_same_table(self, tmp_path):
+        ts, source, omero = timelapse_set(tmp_path)
+        annotate(ts)
+        before = {r.annotation_id: r.model_dump() for r in ts.rows}
+        table_before = omero.tables[ts.table_id].copy()
+        test_image = next(r for r in ts.rows if r.category == "test")
+
+        added = ts.add_units(
+            [test_image.image_id],
+            timepoints=[2],
+            whole_plane=True,
+            reason="too few objects at t=0",
+        )
+
+        assert added == 1
+        new = [r for r in ts.rows if r.annotation_id not in before]
+        assert len(new) == 1
+        row = new[0]
+        assert (row.image_uri, row.timepoint, row.category) == (
+            test_image.image_uri,
+            2,
+            "test",
+        )
+        assert (row.is_patch, row.processed) == (False, False)
+        # the rows that were there are unchanged, locally and on OMERO
+        assert {
+            r.annotation_id: r.model_dump()
+            for r in ts.rows
+            if r.annotation_id in before
+        } == before
+        table = omero.tables[ts.table_id]
+        assert table.iloc[: len(table_before)].equals(table_before)
+        assert len(omero.tables[ts.table_id]) == len(table_before) + 1
+
+    def test_added_unit_is_annotated_as_a_whole_plane_and_survives_reopen(
+        self, tmp_path
+    ):
+        ts, source, omero = timelapse_set(tmp_path)
+        annotate(ts)
+        image_id = ts.rows[0].image_id
+        ts.add_units([image_id], timepoints=[3], whole_plane=True, reason="more")
+
+        assert annotate(ts) == 1
+        again = reopen(ts, source, omero)
+        row = next(r for r in again.rows if r.timepoint == 3)
+        assert row.processed
+        assert ("plane", image_id, 3, 0, 0, None) in source.reads
+        assert all(r.processed for r in again.rows)
+
+    def test_with_the_patches_of_the_set(self, tmp_path):
+        ts, _, _ = timelapse_set(tmp_path)
+        image_id = ts.rows[0].image_id
+        assert ts.add_units([image_id], timepoints=[1, 2], reason="more") == 2
+        new = [r for r in ts.rows if r.timepoint in (1, 2)]
+        assert all(r.is_patch and r.patch_width == 8 for r in new)
+
+    def test_units_already_in_the_set_are_not_added_twice(self, tmp_path):
+        ts, _, _ = timelapse_set(tmp_path, patches=False)
+        image_id = ts.rows[0].image_id
+        assert ts.add_units([image_id], timepoints=[0, 1], reason="more") == 1
+        assert ts.add_units([image_id], timepoints=[0, 1], reason="more") == 0
+
+    def test_addition_is_recorded_in_the_config(self, tmp_path):
+        ts, _, omero = timelapse_set(tmp_path)
+        image_id = ts.rows[0].image_id
+        ts.add_units(
+            [image_id], timepoints=[2], whole_plane=True, reason="too few objects"
+        )
+
+        saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")
+        (record,) = saved.extensions["omero_annotate_ai"]["added_units"]
+        assert record["reason"] == "too few objects"
+        assert record["images"] == [f"omero:image:{image_id}"]
+        assert record["timepoints"] == [2]
+        assert record["region"] == "whole plane"
+        assert record["n_units"] == 1
+        assert "too few objects" in omero.config_text[ts.table_id]
+        # what the set samples by default is not rewritten
+        assert saved.sampling.patches.width == 8
+
+    def test_set_with_patches_and_added_whole_planes_is_exported(self, tmp_path):
+        from bioimage_annotation_schema import read_records, read_set
+
+        ts, _, _ = timelapse_set(tmp_path)
+        annotate(ts)
+        ts.add_units(
+            [ts.rows[0].image_id], timepoints=[2], whole_plane=True, reason="more"
+        )
+        annotate(ts)
+        ts.write_ro_crate()
+
+        described = read_set(ts.bundle_dir)
+        assert described.extensions["omero_annotate_ai"]["added_units"][0][
+            "reason"
+        ] == ("more")
+        records = read_records(ts.bundle_dir)
+        added = [r for r in records if r.timepoint == 2]
+        assert len(added) == 1 and added[0].patch_width is None
+        assert all(r.patch_width == 8 for r in records if r.timepoint == 0)
+
+    def test_added_units_keep_the_well_of_their_image(self, tmp_path):
+        # A set opened again has no well lookup of its own: the well, field and
+        # well metadata come from the rows the image already has.
+        ts, source, omero = timelapse_set(tmp_path)
+        table = omero.tables[ts.table_id]
+        table["well"] = [f"B{i + 2}" for i in range(len(table))]
+        table["field"] = [str(i) for i in range(len(table))]
+        table["well_metadata"] = [
+            json.dumps({"treatment": f"drug {i}"}) for i in range(len(table))
+        ]
+        again = reopen(ts, source, omero)
+        old = {r.image_uri: r for r in again.rows}
+        assert all(r.well and r.well_metadata for r in old.values())
+
+        again.add_units([r.image_id for r in again.rows], timepoints=[2], reason="more")
+
+        new = [r for r in again.rows if r.timepoint == 2]
+        assert len(new) == len(old)
+        for row in new:
+            first = old[row.image_uri]
+            assert (row.well, row.field, row.well_metadata) == (
+                first.well,
+                first.field,
+                first.well_metadata,
+            )
+
+    def test_image_outside_the_set_is_refused(self, tmp_path):
+        ts, _, _ = timelapse_set(tmp_path)
+        with pytest.raises(ConfigError, match="not in the set"):
+            ts.add_units([99], timepoints=[1], reason="more")
+        assert all(r.timepoint == 0 for r in ts.rows)
+
+    def test_timepoint_the_image_lacks_is_refused(self, tmp_path):
+        ts, _, _ = timelapse_set(tmp_path)
+        with pytest.raises(SelectionError, match="timepoint"):
+            ts.add_units([ts.rows[0].image_id], timepoints=[7], reason="more")
+        assert all(r.timepoint == 0 for r in ts.rows)
+
+    def test_reason_is_required(self, tmp_path):
+        ts, _, _ = timelapse_set(tmp_path)
+        with pytest.raises(ValueError, match="reason"):
+            ts.add_units([ts.rows[0].image_id], timepoints=[1], reason=" ")
 
 
 class TestExtendAndNotes:

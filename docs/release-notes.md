@@ -3,6 +3,23 @@
 Newest first. The full list of pull requests per version is on
 [GitHub releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 
+## 0.6.1
+
+- **Add timepoints to images in a set.** `TrainingSet.add_units(images, timepoints=...,
+  whole_plane=..., reason=...)` appends other timepoints of images the set already
+  holds to the same tracking table, as patches or as whole planes. Images keep their
+  split and existing rows are never changed; the addition and its reason are recorded
+  in the config under `extensions`.
+- **A seed gives the same selection whatever order the server lists the images in.**
+  The images of a container are sorted (by image ID; OME-Zarr images by URI) before
+  the random selection and division. A seed of an earlier version can give another
+  selection than it gave then; sets that exist keep their rows.
+- **Local sets are checked at export too.** `export_training_set` on a set stored in a
+  folder now compares image and mask files with their recorded checksums and raises
+  `IntegrityError` when one changed, as it already did for sets in OMERO.
+- **Installation.** The pixi and conda instructions now install `omero-py` from
+  conda-forge; pip cannot build its dependency `zeroc-ice` on current Python versions.
+
 ## 0.6.0
 
 Breaking: config version 4 (0.5 configs do not load; each moved key names its

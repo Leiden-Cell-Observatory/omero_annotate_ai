@@ -170,6 +170,48 @@ class TestReorganizeOntoRecords:
         assert result["stats"]["n_missing"] == 0
         assert "Skipping annotation 1" not in caplog.text
 
+    def test_changed_mask_or_image_stops_the_export(self, tmp_path):
+        import numpy as np
+        import tifffile
+
+        from omero_annotate_ai.bundle import file_digest
+        from omero_annotate_ai.errors import IntegrityError
+
+        annotation_dir = tmp_path / "project"
+        config = self._config(annotation_dir, ["training", "validation"])
+        self._populate(annotation_dir, [])
+        rows = rows_from_frame(
+            pd.read_csv(annotation_dir / "tracking_table.csv", keep_default_na=False)
+        )
+        for i, row in enumerate(rows):
+            image = annotation_dir / "annotation_input" / f"{i}.tif"
+            mask = annotation_dir / "annotation_output" / f"{i}_mask.tif"
+            tifffile.imwrite(image, np.full((4, 4), i + 1, dtype=np.uint16))
+            tifffile.imwrite(mask, np.eye(4, dtype=np.uint16))
+            row.input_digest = file_digest(image)
+            row.mask_digest = file_digest(mask)
+        _write_rows(annotation_dir, rows)
+        out = tmp_path / "project_training"
+
+        reorganize_local_data_for_training(
+            config=config, annotation_dir=annotation_dir, output_dir=out
+        )
+
+        mask = annotation_dir / "annotation_output" / "1_mask.tif"
+        tifffile.imwrite(mask, np.zeros((4, 4), dtype=np.uint16))
+        with pytest.raises(IntegrityError, match="1 mask file"):
+            reorganize_local_data_for_training(
+                config=config, annotation_dir=annotation_dir, output_dir=out
+            )
+
+        tifffile.imwrite(mask, np.eye(4, dtype=np.uint16))
+        image = annotation_dir / "annotation_input" / "0.tif"
+        tifffile.imwrite(image, np.zeros((4, 4), dtype=np.uint16))
+        with pytest.raises(IntegrityError, match="1 image file"):
+            reorganize_local_data_for_training(
+                config=config, annotation_dir=annotation_dir, output_dir=out
+            )
+
     def test_writes_unified_layout(self, tmp_path):
         annotation_dir = tmp_path / "project"
         annotation_dir.mkdir()

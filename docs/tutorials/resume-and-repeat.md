@@ -23,6 +23,13 @@ choose *Open training set* and pick the set.
 
 On an opened set you can change only what does not alter the existing rows:
 
+- more timepoints of images in the set:
+  `ts.add_units([image_id], timepoints=[10], whole_plane=True, reason="...")` appends
+  them to the same table, for when a first test shows that a condition has too few
+  objects at the timepoints chosen at creation. Each image keeps its split; with
+  `whole_plane=True` the new units are whole planes, also in a set of patches. The
+  existing rows are not touched, and what was added and why is kept in the config
+  under `extensions` (`omero_annotate_ai.added_units`).
 - more images: `ts.extend(train_n=10, validate_n=4)` adds images to the same table
   (counts can only be raised). Counts are split units, as at creation: with
   `split.unit: well` new wells are added whole, wells already in the set keep their
