@@ -133,6 +133,7 @@ def stylesheet(p: Palette) -> str:
     ``role="panel"`` (bars), ``role="float"`` (floating tool bars), ``role="muted"``
     (secondary text), ``primary="true"`` (the one filled button), ``role="stage"``
     (image area), ``role="title"`` (a page's heading)."""
+    check = (ASSETS / f"check-{'dark' if p is DARK else 'light'}.svg").as_posix()
     return f"""
 * {{ outline: none; }}
 QWidget {{ background: {p.background}; color: {p.ink}; }}
@@ -195,6 +196,7 @@ QRadioButton::indicator {{ border-radius: 7px; }}
 QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
     background: {p.ink}; border: 1px solid {p.ink};
 }}
+QCheckBox::indicator:checked {{ image: url("{check}"); }}
 QCheckBox::indicator:focus, QRadioButton::indicator:focus {{
     border: 2px solid {p.object};
 }}

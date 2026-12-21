@@ -140,8 +140,11 @@ def make(qtbot, window, monkeypatch):
         dialog.browser.pick(7)
         if wait:
             qtbot.waitUntil(lambda: dialog.found is not None, timeout=5000)
+            # Read by the IO worker, then drawn here: wait for both.
+            view = dialog.sample
             qtbot.waitUntil(
-                lambda: dialog.sample.stack(dialog._label) is not None, timeout=5000
+                lambda: view.stack(dialog._label) is not None and not view._busy,
+                timeout=5000,
             )
         return dialog, server
 

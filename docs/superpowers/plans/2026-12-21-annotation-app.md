@@ -358,11 +358,11 @@ sit in a small menu on the Cellpose/StarDist button and are remembered per set.
 **Produces:** `NewSetDialog(window)` with signal `created(object)` (the `TrainingSet`). Defaults 20 / 5 / 5; with
 fewer images than that, two thirds, one sixth, one sixth, at least one each. `batch_size` in the config is 3.
 
-- [ ] Tests: a dataset of 12 images starts at 8 / 2 / 2; a plate offers its well keys to spread over and the
+- [x] Tests: a dataset of 12 images starts at 8 / 2 / 2; a plate offers its well keys to spread over and the
   config has `split.stratify_by`; an image with one z-slice hides the projection; a brightfield stack starts on
   `focus`, and changing it redraws the sample image; an invalid field is named and nothing is made; the
   criteria text ends up in `methodology.criteria`.
-- [ ] Implement, pass, screenshots, commit.
+- [x] Implement, pass, screenshots, commit.
 
 ### Task 10: Overview
 
