@@ -442,6 +442,48 @@ class TestBrush:
         assert len(strokes) == 1
 
 
+class TestLoop:
+    """Drawing around an object with the brush fills it."""
+
+    def draw(self, canvas, mouse, labels, *path, object_id=0, size=6):
+        canvas.show_image(image(), {}, {})
+        canvas.show_labels(labels)
+        canvas.set_tool("brush", object_id)
+        canvas.set_brush_size(size)
+        strokes = record(canvas.stroked)
+        mouse.drag(*(widget_position(canvas, y, x) for y, x in path))
+        return strokes[0][1]
+
+    SQUARE = ((40, 40), (40, 120), (120, 120), (120, 40), (42, 40))
+
+    def test_closed_loop_is_filled_on_screen_too(self, canvas, mouse):
+        after = self.draw(canvas, mouse, np.zeros((200, 300), np.uint32), *self.SQUARE)
+        assert (after[40:121, 40:121] == 1).all()
+        middle = widget_position(canvas, 80, 80).toPoint()
+        assert is_pink(pixels(canvas))[middle.y(), middle.x()]
+
+    def test_open_loop_is_not_filled(self, canvas, mouse):
+        path = self.SQUARE[:-1]
+        after = self.draw(canvas, mouse, np.zeros((200, 300), np.uint32), *path)
+        assert after[80, 80] == 0
+
+    def test_other_objects_inside_the_loop_stay(self, canvas, mouse):
+        labels = np.zeros((200, 300), np.uint32)
+        labels[70:90, 70:90] = 5
+        after = self.draw(canvas, mouse, labels, *self.SQUARE)
+        assert np.array_equal(after == 5, labels == 5)
+        assert after[60, 60] == 6
+
+    def test_a_hole_the_object_had_stays_and_a_new_one_is_filled(self, canvas, mouse):
+        labels = np.zeros((200, 300), np.uint32)
+        labels[40:120, 40:120] = 1
+        labels[60:80, 60:80] = 0  # a lumen somebody erased
+        path = (50, 118), (50, 160), (110, 160), (110, 118)
+        after = self.draw(canvas, mouse, labels, *path, object_id=1)
+        assert (after[60:80, 60:80] == 0).all()
+        assert after[80, 140] == 1
+
+
 class TestSpace:
     def test_space_pans_without_changing_the_tool(self, canvas, mouse):
         canvas.show_image(image(), {}, {})

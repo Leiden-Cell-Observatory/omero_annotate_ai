@@ -350,7 +350,9 @@ class Canvas(QWidget):
             return
         self._check_shape(labels)
         self._labels = labels
-        self._upload_changes(labels)
+        changed = _update(self._shown, labels)
+        if changed is not None:
+            self._upload(changed)
         if self._stroke is not None:  # a change that arrived while drawing
             self._draw_stroke(self._stroke.box)
         self._objects.set(selected=float(_compact_id(selected)))
@@ -662,6 +664,12 @@ class Canvas(QWidget):
         after = before.copy()
         # Checked again: the labels may have changed while the button was down.
         after[box][stroke.painted[box] & self._may_change(stroke, box)] = stroke.value
+        if stroke.value:
+            filled = _fill_loop(before, after, stroke.value)
+            if filled is not None:
+                inside = after[filled] == stroke.value
+                self._shown[filled][inside] = _compact_id(stroke.value)
+                self._upload(filled)
         self._labels = after
         self.stroked.emit(before, after)
 
@@ -672,11 +680,6 @@ class Canvas(QWidget):
             raise ValueError(
                 f"Labels of shape {array.shape} for an image of {self._labels.shape}"
             )
-
-    def _upload_changes(self, labels: np.ndarray) -> None:
-        changed = _update(self._shown, labels)
-        if changed is not None:
-            self._upload(changed)
 
     def _upload(self, box: Box) -> None:
         """Send the changed part of the labels to the graphics card."""
@@ -770,6 +773,28 @@ def _line(
     along = np.clip((y * dy + x * dx) / length, 0, 1) if length else np.float32(0)
     inside = (y - along * dy) ** 2 + (x - along * dx) ** 2 <= radius * radius
     return (rows, columns), inside
+
+
+def _fill_loop(before: np.ndarray, after: np.ndarray, value: int) -> Box | None:
+    """Fill what a stroke closed off: drawing around an object is enough. Holes the
+    object had stay open, and other objects inside the loop are left alone. Returns
+    the box of the object if something was filled."""
+    painted = (after == value).view(np.uint8)
+    x, y, width, height = cv2.boundingRect(painted)
+    box = slice(y, y + height), slice(x, x + width)
+    holes = _holes(painted[box])
+    if not holes.any():
+        return None
+    holes &= ~_holes((before[box] == value).view(np.uint8))
+    after[box][holes & (after[box] == 0)] = value
+    return box
+
+
+def _holes(mask: np.ndarray) -> np.ndarray:
+    """What cannot be reached from outside ``mask`` (0 and 1)."""
+    padded = np.pad(mask, 1)
+    cv2.floodFill(padded, None, (0, 0), 1)
+    return padded[1:-1, 1:-1] == 0
 
 
 def _length_by_angle(mask: np.ndarray) -> np.ndarray:
