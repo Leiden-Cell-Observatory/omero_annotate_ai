@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><title>OMERO Annotate: clickable mockup, made-up data</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600&display=swap">
+<style>
+:root{--bg:#0b0f1a;--panel:#151b2c;--line:#29324a;--ink:#e8ecf4;--mut:#98a3ba;--hover:#232c45;--obj:#f56bb5;--pale:#8a4270;--btn:#e8ecf4;--btnt:#0b1230}
+[data-theme=light]{--bg:#e9edf4;--panel:#fbfcfd;--line:#d3dae7;--ink:#111a33;--mut:#56627a;--hover:#dfe5f1;--obj:#f56bb5;--pale:#e6a3cb;--btn:#001158;--btnt:#fff}
+*{box-sizing:border-box;margin:0}
+body{font:400 14px/1.4 "Schibsted Grotesk",sans-serif;color:var(--ink);background:var(--bg);height:100vh;min-height:600px;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr) 56px;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover{background:var(--hover)}button:focus-visible{outline:2px solid var(--obj);outline-offset:1px}
+kbd{font:inherit;font-size:12px;color:var(--mut);margin-left:6px}
+header,footer{background:var(--panel);display:flex;align-items:center;gap:6px;padding:0 12px}
+header{border-bottom:1px solid var(--line)}header b{font-weight:600}header .m{color:var(--mut)}.grow{flex:1}
+.stage{position:relative;background:#070a12;overflow:hidden}
+svg{width:100%;height:100%;display:block;cursor:crosshair}
+.cell{fill:url(#g)}.hit{fill:transparent}
+.hit:hover{stroke:#fff;stroke-width:2;stroke-dasharray:6 4;fill:#fff;fill-opacity:.08}
+.kept{fill:var(--obj);fill-opacity:.2;stroke:var(--obj);stroke-width:2;stroke-dasharray:none}
+.kept:hover{fill:var(--obj);fill-opacity:.3;stroke:var(--obj);stroke-dasharray:none}
+.sel,.sel:hover{stroke:#fff;stroke-width:3}
+.float{position:absolute;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;display:flex}
+.tools{left:50%;bottom:16px;transform:translateX(-50%)}.tools .on{background:var(--hover);font-weight:600}
+.say{left:16px;top:14px;padding:8px 12px;color:var(--mut)}.pop{display:none}
+footer{border-top:1px solid var(--line)}
+.go{background:var(--btn);color:var(--btnt);font-weight:600;padding:10px 20px}.go:hover{background:var(--btn);opacity:.88}.go kbd{color:inherit;opacity:.6}
+</style></head><body>
+<header><button>All sets</button><b>Organoids, brightfield</b><span class="m" id="count"></span><span class="grow"></span>
+<button>Channels</button><button>Overview</button><button id="theme">Light</button></header>
+<main class="stage"><svg id="s" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="g"><stop offset="0" stop-color="#d5d9e2"/><stop offset=".72" stop-color="#7c8396"/><stop offset="1" stop-color="#070a12" stop-opacity="0"/></radialGradient></defs></svg>
+<div class="float say" id="say"></div>
+<div class="float pop" id="pop"><button id="fix">Edit<kbd>B</kbd></button><button id="del">Delete<kbd>Del</kbd></button></div>
+<div class="float tools"><button class="on">Click<kbd>S</kbd></button><button>Brush<kbd>B</kbd></button><button>Erase<kbd>E</kbd></button><button id="all">Cellpose<kbd>C</kbd></button><button id="undo">Undo<kbd>Ctrl Z</kbd></button></div></main>
+<footer><span id="name"></span><span class="grow"></span><button id="prev">Previous<kbd>P</kbd></button><button id="skip">Skip</button><button class="go" id="ok">Accept<kbd>N</kbd></button></footer>
+<script>
+const $=id=>document.getElementById(id),s=$('s'),NS=s.namespaceURI;let done=9,hist=[],sel=null
+function draw(){[...s.querySelectorAll('ellipse')].forEach(e=>e.remove());hist=[];pick(null)
+ for(let i=0;i<11;i++){const x=110+(i%4)*255+Math.random()*70,y=110+(i/4|0)*185+Math.random()*50,a=44+Math.random()*24,b=40+Math.random()*18
+  for(const[c,k]of[['cell',1.18],['hit',1]]){const e=document.createElementNS(NS,'ellipse');for(const[n,v]of Object.entries({cx:x,cy:y,rx:a*k,ry:b*k,class:c}))e.setAttribute(n,v);s.append(e)
+   if(c=='hit')e.onclick=v=>{v.stopPropagation();e.classList.contains('kept')?pick(e):(save(),e.classList.add('kept'),pick(null))}}}
+ film();tell()}
+const hits=()=>[...s.querySelectorAll('.hit')],save=()=>hist.push(hits().map(e=>e.classList.contains('kept')))
+function tell(){const n=hits().filter(e=>e.classList.contains('kept')).length;$('say').textContent=n+(n==1?' object':' objects')}
+function pick(e){sel?.classList.remove('sel');sel=e;$('pop').style.display=e?'flex':'none';if(e){e.classList.add('sel');const r=e.getBoundingClientRect(),q=s.getBoundingClientRect();$('pop').style.left=r.left-q.left+'px';$('pop').style.top=Math.max(8,r.top-q.top-46)+'px'}tell()}
+function film(){$('name').textContent='B0'+(done%9+1)+', Drug A';$('count').textContent=done+' of 20 done'}
+const del=()=>{if(sel){save();sel.classList.remove('kept');pick(null)}},undo=()=>{const h=hist.pop();if(h){hits().forEach((e,i)=>e.classList.toggle('kept',h[i]));pick(null)}}
+const all=()=>{save();hits().forEach(e=>e.classList.add('kept'));pick(null)},next=()=>{done=(done+1)%20;draw()}
+s.onclick=()=>pick(null);$('del').onclick=del;$('undo').onclick=undo;$('all').onclick=all;$('ok').onclick=next;$('skip').onclick=draw
+$('theme').onclick=()=>{const r=document.documentElement,l=r.dataset.theme=='light';r.dataset.theme=l?'dark':'light';$('theme').textContent=l?'Light':'Dark'}
+onkeydown=e=>{const k=e.key.toLowerCase();if((e.ctrlKey||e.metaKey)&&k=='z')undo();else if(k=='delete'||k=='backspace')del();else if(k=='n')next();else if(k=='c')all()}
+draw()
+</script></body></html>
