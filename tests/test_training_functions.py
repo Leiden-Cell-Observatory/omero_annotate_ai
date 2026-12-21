@@ -1032,9 +1032,8 @@ class TestLoadTrainingData:
         (annotation_dir / "annotation_input" / "0.tif").write_bytes(b"ann")
         (annotation_dir / "annotation_output" / "0_mask.tif").write_bytes(b"lbl")
         config = create_default_config()
-        config.spatial_coverage.channels = [0]
-        config.spatial_coverage.label_channel = None
-        config.spatial_coverage.training_channels = None
+        config.sampling.label_channel = 0
+        config.sampling.input_channels = None
         _write_rows(
             annotation_dir,
             [
@@ -1155,7 +1154,7 @@ class TestMicroSamTrainer:
         assert calls["loader"][0]["patch_shape"] == (64, 64)
         assert callable(calls["loader"][0]["raw_transform"])
         assert r.model_path == tmp_path / "out" / "m_final.pt" and r.model_path.exists()
-        assert r.package_version == "1.8.2" and r.params["model_type"] == "vit_b_lm"
+        assert r.package_version == "2.0.0" and r.params["model_type"] == "vit_b_lm"
 
     def test_refuses_multichannel(self, tmp_path, monkeypatch):
         _stub_microsam(monkeypatch, {})
@@ -1186,7 +1185,7 @@ class TestMicroSamTrainer:
     def test_no_checkpoint_written_is_an_error(self, tmp_path, monkeypatch):
         calls = _stub_microsam(monkeypatch, {})
         monkeypatch.setattr(
-            sys.modules["micro_sam.training"], "train_sam", lambda **kw: None
+            sys.modules["micro_sam.v1.training"], "train_sam", lambda **kw: None
         )
         with pytest.raises(RuntimeError, match="no checkpoint"):
             train(_export(tmp_path), "microsam", tmp_path / "out", n_iterations=1)
