@@ -24,7 +24,7 @@ from omero_annotate_ai.core.annotation_config import (
 )
 from omero_annotate_ai.omero.omero_utils import SetAccess
 from omero_annotate_ai.omero.tracking_table import update_table_cells
-from omero_annotate_ai.rows import rows_to_frame
+from omero_annotate_ai.rows import new_table_frame, rows_to_frame
 from omero_annotate_ai.sources import ImageMeta
 from omero_annotate_ai.sources.base import clamp_region
 from omero_annotate_ai.sources.uri import omero_uri, parse_omero_uri
@@ -227,7 +227,7 @@ class FakeOmero(OmeroWrites):
     # tables -------------------------------------------------------------------
     def create_table(self, conn, rows, title, container_type, container_ids):
         table_id = self._new_id()
-        self.tables[table_id] = rows_to_frame(rows).drop(
+        self.tables[table_id] = new_table_frame(rows).drop(
             columns=list(self.missing_columns)
         )
         return table_id

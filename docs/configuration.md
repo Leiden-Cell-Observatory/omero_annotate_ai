@@ -247,7 +247,9 @@ than its rows is not opened. In exports it is in the annotation set
 (`extensions.omero_annotate_ai.projection`) and in each record: `z_slice` for `focus`,
 `z_start` and `z_end` for `max` and `min`, and `transformations`, e.g. `projection=max z=0-12`.
 
-Versions 0.6 and older do not open a projected set.
+Versions 0.6 and older do not open a projected set. Sets without a projection can be used from
+both: their OMERO table keeps the columns 0.6 knows, so the number of objects per mask
+(`n_objects`) is only in the set's local `tracking_table.csv`.
 
 ## Schema sections
 

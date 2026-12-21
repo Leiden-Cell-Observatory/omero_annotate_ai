@@ -145,7 +145,10 @@ class _Reconciler:
 
     def mirror(self, unit: Row, local: Row | None, mask: Path) -> None:
         """OMERO has the unit; finish a review, or report local files that differ."""
-        if unit.mask_digest and mask.exists() and file_digest(mask) != unit.mask_digest:
+        same_mask = mask.exists() and file_digest(mask) == unit.mask_digest
+        if same_mask and unit.n_objects is None:
+            unit.n_objects = count_objects(mask)  # the table has no column for it
+        if unit.mask_digest and mask.exists() and not same_mask:
             if (label_id := self._newer_label(unit, mask)) is not None:
                 self._supersede(unit, local, mask, label_id)
                 return

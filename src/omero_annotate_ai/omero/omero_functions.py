@@ -16,7 +16,7 @@ import tifffile
 
 from ..core.annotation_config import AnnotationConfig
 from ..processing.image_functions import label_to_rois
-from ..rows import Row, rows_from_frame, rows_to_frame
+from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
 from . import tracking_table
 from .omero_utils import (
     list_annotations_by_namespace,
@@ -140,7 +140,7 @@ def create_tracking_table(
     if not rows:
         raise ValueError("No rows to track; plan the training set first")
     table_id = tracking_table.create_table(
-        conn, rows_to_frame(rows), table_title, container_type, container_ids
+        conn, new_table_frame(rows), table_title, container_type, container_ids
     )
     logger.info(
         "Created tracking table '%s' with %d units (ID: %d)",

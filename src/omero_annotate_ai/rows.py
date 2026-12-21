@@ -364,6 +364,20 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
     return frame
 
 
+def new_table_frame(rows: Sequence[Row]) -> pd.DataFrame:
+    """``rows`` as the first content of a set's OMERO table, which fixes its columns.
+
+    omero-annotate-ai 0.6 cannot save to a table holding a column it does not know.
+    It refuses projected sets (their config has a key it does not know), so only
+    their tables get the newer columns; every other set stays usable from both. The
+    object counts of those sets are kept in ``tracking_table.csv``.
+    """
+    frame = rows_to_frame(rows)
+    if any(r.projection for r in rows):
+        return frame
+    return frame.drop(columns=["projection", "n_objects"])
+
+
 def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
     """The rows of a tracking table (OMERO or CSV).
 
@@ -429,9 +443,9 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
 
 def keep_local_values(row: Row, local: Row | None) -> None:
     """Keep what ``local`` knows and ``row`` (from the table) lacks: ISCC codes,
-    ``segmented_with`` and the slice chosen for ``focus``.
+    ``segmented_with``, the object count and the slice chosen for ``focus``.
 
-    A table may lack a column (0.5.0 had no ISCC
+    A table may lack a column (see :func:`new_table_frame`; 0.5.0 had no ISCC
     codes, an older one lacks ``segmented_with``); the local CSV still has the
     values. A value is kept only while the pixel digest it belongs to is
     unchanged. A chosen slice reaches the table with the unit's mask.
@@ -454,6 +468,8 @@ def keep_local_values(row: Row, local: Row | None) -> None:
         and row.mask_digest == local.mask_digest
     ):
         row.segmented_with = local.segmented_with
+    if row.n_objects is None and row.mask_digest == local.mask_digest:
+        row.n_objects = local.n_objects
 
 
 # --- Reports --------------------------------------------------------------------

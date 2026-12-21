@@ -361,6 +361,45 @@ class TestTableWithoutIsccColumns:
 
 
 @pytest.mark.unit
+class TestTableWithoutObjectCounts:
+    """Tables 0.6 can save to have no n_objects; the counts live in the local CSV."""
+
+    def _annotated(self, tmp_path):
+        config, source, omero = omero_set(tmp_path, n_images=2)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        annotate(ts)
+        assert "n_objects" not in omero.tables[ts.table_id].columns
+        return ts, source, omero
+
+    def test_opening_and_refreshing_keep_the_counts(self, tmp_path):
+        ts, source, omero = self._annotated(tmp_path)
+        reopened = reopen(ts, source, omero)
+        reopened.refresh()
+        assert [r.n_objects for r in reopened.rows] == [1, 1]
+        again = reopened.read_local_table() or {}
+        assert [r.n_objects for r in again.values()] == [1, 1]
+
+    def test_a_missing_count_is_taken_from_the_mask(self, tmp_path):
+        """Counts lost earlier (or never made, by an older version) come back."""
+        ts, source, omero = self._annotated(tmp_path)
+        for row in ts.rows:
+            row.n_objects = None
+        ts.save_local_table()
+        assert [r.n_objects for r in reopen(ts, source, omero).rows] == [1, 1]
+
+    def test_no_count_for_a_mask_that_is_not_the_recorded_one(self, tmp_path):
+        ts, source, omero = self._annotated(tmp_path)
+        name = ts.rows[0].annotation_id
+        mask = np.zeros((16, 16), np.uint16)
+        mask[0, 0], mask[5, 5] = 1, 2
+        tifffile.imwrite(ts.bundle_dir / "annotation_output" / f"{name}_mask.tif", mask)
+        for row in ts.rows:
+            row.n_objects = None
+        ts.save_local_table()
+        assert [r.n_objects for r in reopen(ts, source, omero).rows] == [None, 1]
+
+
+@pytest.mark.unit
 class TestFocusSlice:
     def test_an_adopted_upload_gets_its_slice(self, tmp_path):
         """The local copy is lost before the table was written: the slice is chosen

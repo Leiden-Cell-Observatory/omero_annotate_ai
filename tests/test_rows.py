@@ -8,6 +8,7 @@ import pytest
 from omero_annotate_ai.core.annotation_config import SessionRecord
 from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
+    COLUMNS,
     OMERO_ID_UNSET,
     Row,
     Since,
@@ -16,6 +17,7 @@ from omero_annotate_ai.rows import (
     by_person,
     keep_local_values,
     last_visit,
+    new_table_frame,
     progress_summary,
     rows_from_frame,
     rows_to_frame,
@@ -332,3 +334,34 @@ class TestSince:
 
     def test_never_here(self):
         assert last_visit([_session(1, "ben")], "anna") is None
+
+    def test_old_table_keeps_the_local_count_of_the_same_mask(self):
+        local = _zarr_row(mask_digest="d", n_objects=7)
+        theirs = _zarr_row(mask_digest="d")
+        keep_local_values(theirs, local)
+        assert theirs.n_objects == 7
+        for other in (
+            _zarr_row(mask_digest="e"),
+            _zarr_row(mask_digest="d", n_objects=3),
+        ):
+            before = other.n_objects
+            keep_local_values(other, local)
+            assert other.n_objects == before
+
+    def test_a_chosen_focus_slice_is_kept_until_the_table_has_one(self):
+        local = _zarr_row(projection="focus", z_slice=3)
+        pending = _zarr_row(projection="focus", z_slice=-1)
+        keep_local_values(pending, local)
+        assert pending.z_slice == 3 and pending.unit().z_slice == 3
+        theirs = _zarr_row(projection="focus", z_slice=2)
+        keep_local_values(theirs, local)
+        assert theirs.z_slice == 2
+
+    def test_only_projected_sets_get_columns_older_versions_do_not_know(self):
+        """0.6 cannot save to a table with a column it does not know, and refuses
+        projected sets, so only those may have one."""
+        plain = new_table_frame([_zarr_row(n_objects=2)])
+        assert not {"projection", "n_objects"} & set(plain.columns)
+        assert "mask_digest" in plain.columns
+        projected = new_table_frame([_zarr_row(projection="max")])
+        assert list(projected.columns) == list(COLUMNS)
