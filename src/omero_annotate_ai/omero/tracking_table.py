@@ -49,6 +49,7 @@ STRING_WIDTHS: dict[str, int] = {
     "segmented_with": 512,
     "claimed_by": 160,
     "claimed_at": 40,
+    "projection": 16,
 }
 DEFAULT_STRING_WIDTH = 256
 

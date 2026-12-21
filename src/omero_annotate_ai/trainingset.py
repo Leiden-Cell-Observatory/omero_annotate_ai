@@ -77,7 +77,7 @@ from .provenance import image_code
 from .reconcile import reconcile
 from .rows import Category, Row, keep_local_codes, rows_from_frame, rows_to_frame
 from .session import AnnotationSession, commit_unit
-from .sources import ImageMeta, ImageSource, make_image_source
+from .sources import ImageMeta, ImageSource, make_image_source, project
 from .sources.uri import omero_uri, parse_omero_uri
 from .sources.wells import match_well_filter
 from .sources.zarr_discovery import ZarrImageRef, discover_zarr_images
@@ -504,6 +504,7 @@ class TrainingSet:
             n_slices=z_slices.n if z_slices else None,
             three_d=bool(sampling.volumetric),
             patches=patches if spec is not None else None,
+            projection=config.projection or "",
         )
 
     def _identity(self, image_meta: ImageMeta) -> ImageIdentity:
@@ -577,13 +578,21 @@ class TrainingSet:
         )
 
     def upload_fields(self, annotation: Row) -> dict[str, Any]:
-        """Keyword arguments for :meth:`OmeroWrites.upload_label` / ``upload_roi``."""
+        """Keyword arguments for :meth:`OmeroWrites.upload_label` / ``upload_roi``.
+
+        A projection belongs to no plane: its ROI has no z and shows on every slice.
+        """
+        z: int | None = annotation.z_slice
+        if annotation.projection:
+            z = None
+        elif annotation.is_volumetric:
+            z = annotation.z_start
         return {
             "tag": self.upload_tag(annotation.annotation_id),
             "trainingset_name": self._config.name,
             "trainingset_description": f"Training set: {self._config.name}",
             "timepoint": annotation.timepoint,
-            "z": annotation.z_start if annotation.is_volumetric else annotation.z_slice,
+            "z": z,
             "channel": annotation.channel,
             "patch_offset": (
                 (annotation.patch_x, annotation.patch_y)
@@ -615,7 +624,19 @@ class TrainingSet:
                 metadata.get("patch_height", patches.height),
             )
 
-        if metadata.get("is_volumetric", False):
+        if metadata.get("projection"):
+            image_data = project(
+                self.image_source.read_volume(
+                    image_obj,
+                    t=timepoint,
+                    c=channel,
+                    z_start=metadata["z_start"],
+                    z_end=metadata["z_end"],
+                    region=region,
+                ),
+                metadata["projection"],
+            )
+        elif metadata.get("is_volumetric", False):
             image_data = self.image_source.read_volume(
                 image_obj,
                 t=timepoint,
@@ -653,6 +674,8 @@ class TrainingSet:
         images were checked for their channels can hold such images).
         """
         size_c = self.image_source.metadata(image_obj).size_c
+        if meta.get("projection"):  # fluorescence on top: always the brightest
+            meta = {**meta, "projection": "max"}
         context = {}
         for ch, name, _cmap in self._config.display.specs():
             if ch >= size_c:
@@ -2040,6 +2063,7 @@ class TrainingSet:
             "category": annotation.category,
             "channel": annotation.channel,
             "is_volumetric": annotation.is_volumetric,
+            "projection": annotation.projection,
         }
         if annotation.is_patch:
             meta.update(

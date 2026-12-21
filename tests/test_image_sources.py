@@ -404,3 +404,29 @@ class TestZarrRemote:
         assert [u.category for u in units].count("validation") == 1
         assert {u.well for u in units} <= {"A1", "B2", "C3", "D4"}
         assert all(0 <= u.timepoint < 93 for u in units)  # one random frame each
+
+
+@pytest.mark.unit
+class TestProject:
+    def test_focus_picks_the_sharp_slice(self):
+        from omero_annotate_ai.sources import project
+
+        sharp = np.indices((32, 32)).sum(0) % 2 * 1000
+        volume = np.stack(
+            [np.full((32, 32), 500), sharp, np.full((32, 32), 500)]
+        ).astype(np.uint16)
+        assert np.array_equal(project(volume, "focus"), volume[1])
+
+    def test_max_and_min_keep_the_data_type(self):
+        from omero_annotate_ai.sources import project
+
+        volume = np.stack([np.full((4, 4), v, np.uint16) for v in (1, 5, 3)])
+        assert project(volume, "max").dtype == np.uint16
+        assert (project(volume, "max") == 5).all()
+        assert (project(volume, "min") == 1).all()
+
+    def test_unknown_projection_is_refused(self):
+        from omero_annotate_ai.sources import project
+
+        with pytest.raises(ValueError, match="mean"):
+            project(np.zeros((2, 4, 4)), "mean")

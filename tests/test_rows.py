@@ -163,3 +163,26 @@ class TestReports:
         report = split_report(self._rows(), "image")
         assert report["images"]["spanning_splits"] == ["omero:image:1"]
         assert "1 of 2 images" in split_summary(report)
+
+
+@pytest.mark.unit
+class TestProjectionAndObjectCount:
+    def test_round_trip(self):
+        row = _zarr_row(projection="focus", n_objects=7)
+        (again,) = rows_from_frame(rows_to_frame([row]))
+        assert (again.projection, again.n_objects) == ("focus", 7)
+        (plain,) = rows_from_frame(rows_to_frame([_zarr_row()]))
+        assert (plain.projection, plain.n_objects) == ("", None)
+
+    def test_a_table_without_the_new_columns_still_works(self):
+        frame = rows_to_frame([_zarr_row(processed=True)]).drop(
+            columns=["projection", "n_objects"]
+        )
+        (row,) = rows_from_frame(frame)
+        assert (row.projection, row.n_objects, row.processed) == ("", None, True)
+
+    def test_unit_of_a_projection_has_no_z_slice(self):
+        row = _zarr_row(projection="max", z_start=0, z_end=4, z_length=5)
+        assert row.unit().z_slice == -1
+        assert row.unit().projection == "max"
+        assert Row.from_unit(row.unit()).projection == "max"

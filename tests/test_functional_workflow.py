@@ -398,6 +398,40 @@ class TestSources:
         assert_labels_on_right_images(omero_conn, omero_seed, rows)
         assert download_label(omero_conn, rows["label_id"][0]).ndim == 3
 
+    def test_projection(self, omero_conn, omero_seed, annotator, tmp_path):
+        """A projected set: one plane per stack, ROIs on every slice, export alike."""
+        from omero_annotate_ai.processing.training_functions import (
+            prepare_training_data_from_table,
+        )
+        from tests.omero_seed import synthetic_plane
+
+        config = make_config(omero_seed, "proj", train_n=2, validate_n=1, test_n=0)
+        config.projection = "max"
+        scripted = annotator()
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+
+        rows = table_rows(omero_conn, table_id)
+        assert len(rows) == 3
+        assert (rows["projection"] == "max").all() and (rows["z_slice"] == -1).all()
+        assert (rows["n_objects"] == 1).all()
+        assert all(len(shape) == 2 for shape in scripted.calls[0].shapes)
+        assert_labels_on_right_images(omero_conn, omero_seed, rows)
+        service = omero_conn.getRoiService()
+        for _, row in rows.iterrows():
+            rois = service.findByImage(int(row["image_id"]), None).rois
+            (roi,) = [r for r in rois if r.getId().getValue() == int(row["roi_id"])]
+            assert all(shape.getTheZ() is None for shape in roi.copyShapes())
+
+        result = prepare_training_data_from_table(
+            omero_conn, table_id, tmp_path / "train", label_channel=0
+        )
+        exported = sorted(Path(result["train_input"]).glob("*.tif"))
+        assert len(exported) == 2
+        for path in exported:
+            image = tifffile.imread(path)
+            index = int(image.min()) // 1000
+            assert np.array_equal(image, synthetic_plane(2, 0, 0, index))  # max = top z
+
 
 # ---------------------------------------------------------------------------
 # 3-4. Resume

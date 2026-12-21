@@ -169,7 +169,8 @@ def process_label_plane(
             # Create polygon without text parameter
             segmentation_type = (
                 "volumetric"
-                if isinstance(z_slice, (list, range)) or z_slice > 0
+                if isinstance(z_slice, (list, range))
+                or (z_slice is not None and z_slice > 0)
                 else "manual"
             )
             poly = ezomero.rois.Polygon(

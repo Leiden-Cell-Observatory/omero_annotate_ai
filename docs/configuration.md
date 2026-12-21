@@ -73,7 +73,7 @@ A config (version 4) has two kinds of sections:
 | Kind | Sections |
 |---|---|
 | Schema | `name`, `description`, `version`, `url`, `license`, `changes`, `previous_version`, `authors`, `keywords`, `links`, `ai_models_trained`, `study`, `source_dataset`, `methodology`, `classes`, `sampling`, `split`, `notes`, `extensions` |
-| Tool | `omero`, `zarr`, `source`, `storage`, `training`, `normalization`, `ai_model`, `display`, `workflow` |
+| Tool | `omero`, `zarr`, `source`, `storage`, `projection`, `training`, `normalization`, `ai_model`, `display`, `workflow` |
 | Written by omero-annotate-ai | `config_version`, `created`, `identity`, `omero_server`, `sessions` |
 
 `sampling` and `split` decide which units a set has, so they are fixed once the set
@@ -216,6 +216,22 @@ When `methodology.tools` is empty, the exports describe the tool from this secti
 Fixed when the set is created. Each set has its own folder:
 `<home>/<server>/<table id>_<name>/` (or `<home>/local/<id>_<name>/` for local sets),
 where `<home>` is `home=`, else `$OMERO_ANNOTATE_AI_HOME`, else `~/omero_annotate_ai`.
+
+### `projection`: one plane per z-stack
+
+| Value | Meaning |
+|---|---|
+| none (default) | Planes (or volumes) as `sampling` selects them. |
+| `max` / `min` | Every z-slice projected per pixel to its brightest / darkest value. |
+| `focus` | The sharpest slice of the stack (highest variance of its Laplacian); good for brightfield. |
+
+A projected set has one unit per timepoint (`z_slice` is -1, `z_start`..`z_end` all slices,
+annotation IDs end in `_max`, `_min` or `_focus`) and ignores `sampling.z_slices`. The
+projection applies to the channel drawn on and to the training channels, so a model is trained
+on the same kind of image; context channels shown on top are always a maximum projection. ROIs
+of a projection have no z, so OMERO shows them on every slice. Cannot be combined with
+`sampling.volumetric`. Fixed when the set is created; recorded in the exported annotation set
+under `extensions.omero_annotate_ai.projection`.
 
 ## Schema sections
 

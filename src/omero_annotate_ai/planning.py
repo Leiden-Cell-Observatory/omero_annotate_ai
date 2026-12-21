@@ -65,8 +65,9 @@ class ImageIdentity:
 class Unit:
     """One annotation unit: a plane, a volume, or a patch of either.
 
-    ``z_slice`` is the plane (the first slice of a volume); ``patch`` is
-    ``(x, y, width, height)`` or ``None`` for the whole plane.
+    ``z_slice`` is the plane (the first slice of a volume; -1 for a projected
+    stack, whose slices ``z_start..z_end`` are projected with ``projection``);
+    ``patch`` is ``(x, y, width, height)`` or ``None`` for the whole plane.
     """
 
     annotation_id: str
@@ -79,10 +80,11 @@ class Unit:
     channel: int
     is_volumetric: bool = False
     patch: Region | None = None
+    projection: str = ""
 
     @property
     def z_slice(self) -> int:
-        return self.z_start
+        return -1 if self.projection else self.z_start
 
 
 # --- Splits -------------------------------------------------------------------
@@ -312,6 +314,7 @@ class CoverageSpec:
     n_slices: int | None = None
     three_d: bool = False
     patches: PatchFn | None = None
+    projection: str = ""  # "max", "min" or "focus": one unit per timepoint, all slices
 
 
 def select_indices(
@@ -358,7 +361,9 @@ def units_for_image(
 ) -> list[Unit]:
     """Every unit (plane, volume or patch) one image gives; the same for the same seed."""
     z_slices = z_slices_for(meta, coverage, seed)
-    if coverage.three_d:
+    if coverage.projection:
+        z_ranges = [(0, max(meta.size_z, 1) - 1, max(meta.size_z, 1))]
+    elif coverage.three_d:
         z_ranges = (
             [(min(z_slices), max(z_slices), len(z_slices))] if z_slices else [(0, 0, 1)]
         )
@@ -382,6 +387,7 @@ def units_for_image(
                     z_start,
                     volumetric=coverage.three_d,
                     patch=None if patch is None else i,
+                    projection=coverage.projection,
                 )
                 units.append(
                     Unit(
@@ -395,6 +401,7 @@ def units_for_image(
                         coverage.channel,
                         coverage.three_d,
                         patch,
+                        coverage.projection,
                     )
                 )
     return units

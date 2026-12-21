@@ -764,3 +764,17 @@ class TestDisplayConfig:
                     },
                 }
             )
+
+
+@pytest.mark.unit
+class TestProjection:
+    def test_projection_is_stored_and_read_back(self):
+        config = AnnotationConfig.from_dict({"name": "x", "projection": "focus"})
+        again = AnnotationConfig.from_yaml(config.to_yaml())
+        assert again.projection == "focus"
+
+    def test_projection_and_volumes_do_not_go_together(self):
+        with pytest.raises(ValueError, match="projection"):
+            AnnotationConfig.from_dict(
+                {"name": "x", "projection": "max", "sampling": {"volumetric": True}}
+            )

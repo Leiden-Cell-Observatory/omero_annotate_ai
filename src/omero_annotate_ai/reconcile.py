@@ -48,7 +48,7 @@ from .claims import is_live
 from .events import Progress, ReconcileAction, RepairKind
 from .provenance import describe_change, file_code, image_code
 from .rows import EXCLUDED, keep_local_codes
-from .session import NEEDS_REVIEW, check_cancel, upload_unit
+from .session import NEEDS_REVIEW, check_cancel, count_objects, upload_unit
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -316,6 +316,7 @@ class _Reconciler:
             unit.annotation_type = self.training_set.annotation_type
         unit.mask_digest = file_digest(mask)
         unit.mask_iscc = file_code(mask, mask=True)
+        unit.n_objects = count_objects(mask)
         self.training_set.save_local_table()
         if upload_unit(self.training_set, unit, mask):
             self.changed = True

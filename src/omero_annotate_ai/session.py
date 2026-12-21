@@ -172,6 +172,12 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
     return True
 
 
+def count_objects(mask_file: Path) -> int:
+    """How many objects (distinct non-zero labels) a mask file holds."""
+    labels = np.unique(np.asarray(tifffile.imread(mask_file)))
+    return int(np.count_nonzero(labels))
+
+
 def commit_unit(
     training_set: TrainingSet,
     annotation: Row,
@@ -190,6 +196,7 @@ def commit_unit(
         shutil.move(mask_source, target)  # a rename when both are in the bundle
     annotation.mask_digest = file_digest(target)
     annotation.mask_iscc = file_code(target, mask=True)
+    annotation.n_objects = count_objects(target)
     annotation.session = session
     if segmented_with is not None:
         annotation.segmented_with = segmented_with
@@ -238,6 +245,7 @@ def review_unit(
     before = annotation.model_copy()
     annotation.mask_digest = digest
     annotation.mask_iscc = file_code(target, mask=True)
+    annotation.n_objects = count_objects(target)
     annotation.session = session
     if segmented_with is not None:
         annotation.segmented_with = segmented_with
@@ -276,7 +284,14 @@ def review_unit(
         target.replace(keep)
         if previous.exists():
             previous.replace(target)
-        for name in ("label_id", "roi_id", "mask_digest", "mask_iscc", "session"):
+        for name in (
+            "label_id",
+            "roi_id",
+            "mask_digest",
+            "mask_iscc",
+            "n_objects",
+            "session",
+        ):
             setattr(annotation, name, getattr(before, name))
         annotation.error = f"{type(error).__name__}: {error}"
         training_set.save_local_table()

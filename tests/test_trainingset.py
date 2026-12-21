@@ -610,3 +610,59 @@ class TestChannelCounts:
 
         with pytest.raises(SelectionError, match="has 1 channel"):
             ts.prepare_item(ts.rows[0])
+
+
+def projected_set(tmp_path, projection="max", storage="omero", context=False):
+    """Two 2-channel images with 3 z-slices; channel 0 is 1, 5, 3 per slice, channel 1
+    is 2, 9, 4 (the context channel when ``context``)."""
+    config, _, omero = omero_set(tmp_path, n_images=2)
+    stack = np.zeros((1, 2, 3, 16, 16), np.uint16)
+    for z, (a, b) in enumerate(((1, 2), (5, 9), (3, 4))):
+        stack[0, 0, z], stack[0, 1, z] = a, b
+    source = FakeImageSource({1: stack.copy(), 2: stack.copy()})
+    config.projection = projection
+    config.storage = storage
+    if context:
+        config.display.context_channels = [1]
+    return create_set(config, source, omero, tmp_path / "home"), source, omero
+
+
+class TestProjection:
+    def test_projected_set_has_one_unit_per_timepoint_and_reads_all_slices(
+        self, tmp_path
+    ):
+        for projection, value in (("max", 5), ("min", 1)):
+            ts, source, _ = projected_set(tmp_path / projection, projection)
+            assert len(ts.rows) == 2
+            row = ts.rows[0]
+            assert (row.z_slice, row.z_start, row.z_end) == (-1, 0, 2)
+            assert (row.is_volumetric, row.projection) == (False, projection)
+            assert row.annotation_id.endswith(f"_0_{projection}")
+            item = ts.prepare_item(row)
+            assert item.pixels.shape == (16, 16)
+            assert (item.pixels == value).all()
+
+    def test_training_export_uses_the_projection(self, tmp_path):
+        from omero_annotate_ai.sources import read_unit
+
+        ts, source, _ = projected_set(tmp_path, "focus")
+        row = ts.rows[0]
+        item = ts.prepare_item(row)
+        assert np.array_equal(read_unit(source, row, 0), item.pixels)
+
+    def test_context_channels_use_a_maximum_projection(self, tmp_path):
+        ts, _, _ = projected_set(tmp_path, "min", context=True)
+        item = ts.prepare_item(ts.rows[0])
+        assert (item.pixels == 1).all()
+        (context,) = item.context.values()
+        assert (context == 9).all()
+
+    def test_roi_of_a_projection_has_no_z(self, tmp_path):
+        ts, _, omero = projected_set(tmp_path, "max")
+        assert ts.upload_fields(ts.rows[0])["z"] is None
+
+    def test_annotating_a_projected_set_uploads_and_counts(self, tmp_path):
+        ts, _, omero = projected_set(tmp_path, "max")
+        assert annotate(ts) == 2
+        assert all(r.processed and r.n_objects == 1 for r in ts.rows)
+        assert len(omero.labels) == 2

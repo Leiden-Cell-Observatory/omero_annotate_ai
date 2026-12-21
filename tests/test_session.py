@@ -685,3 +685,36 @@ class TestReview:
         for row in ts.rows:
             mask = mask_path(ts.bundle_dir, row.annotation_id)
             assert row.mask_digest == file_digest(mask)
+
+
+@pytest.mark.unit
+class TestObjectCount:
+    def test_n_objects_is_set_on_commit(self, tmp_path):
+        ts, _ = ready_pipeline(tmp_path, n_images=1)
+        session = ts.start_session()
+        batch = session.next_batch()
+        path = batch.mask_dir / "seg_00000.tif"
+        batch.mask_dir.mkdir(parents=True, exist_ok=True)
+        mask = np.zeros((16, 16), np.uint32)
+        mask[:4, :4], mask[8:, 8:], mask[0, 15] = 3, 7, 9
+        tifffile.imwrite(path, mask)
+        session.commit(batch, {batch.items[0].annotation_id: path})
+        assert ts.rows[0].n_objects == 3
+
+    def test_n_objects_follows_a_review(self, tmp_path):
+        ts, _, _ = annotated_set(tmp_path, n_images=1)
+
+        def three_then_two(pixels, initial):
+            out = np.zeros(np.asarray(initial).shape, np.uint32)
+            out[:4, :4], out[8:, 8:] = 1, 2
+            return out
+
+        ts.review(ScriptedAnnotator(image_mask, review_fn=three_then_two))
+        assert ts.rows[0].n_objects == 2
+
+    def test_excluded_unit_has_no_count(self, tmp_path):
+        ts, _ = ready_pipeline(tmp_path, n_images=1)
+        session = ts.start_session()
+        batch = session.next_batch()
+        session.exclude(batch, [batch.items[0].annotation_id])
+        assert ts.rows[0].n_objects is None

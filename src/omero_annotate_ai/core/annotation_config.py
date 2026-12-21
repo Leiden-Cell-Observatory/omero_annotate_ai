@@ -515,6 +515,13 @@ class AnnotationConfig(BaseModel):
         "uploads ('omero'), or only the set's local folder ('local'). Fixed when the "
         "set is created; OME-Zarr sets are always local.",
     )
+    projection: Literal["max", "min", "focus"] | None = Field(
+        default=None,
+        description="Project each z-stack to one plane: 'max' or 'min' per pixel, or "
+        "'focus' (the sharpest slice, by the variance of its Laplacian). Applies to the "
+        "annotated and training channels; context channels show a maximum projection. "
+        "One unit per timepoint; sampling.z_slices is not used.",
+    )
 
     # Written by omero-annotate-ai
     identity: Identity = Field(default_factory=Identity)
@@ -561,6 +568,11 @@ class AnnotationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_sampling(self) -> "AnnotationConfig":
+        if self.projection and self.sampling.volumetric:
+            raise ValueError(
+                "projection makes one plane of each z-stack, so it cannot be combined "
+                "with sampling.volumetric; choose one"
+            )
         if self.split.unit not in (None, "image", "well"):
             raise ValueError("split.unit must be 'image' or 'well'")
         if self.label_channel() in self.display.context_channels:
@@ -798,6 +810,7 @@ workflow:
   claim_hours: 6               # OMERO sets: claims on shown units expire after this
 
 storage: "omero"               # "omero": tracking table + uploads; "local": folder only
+# projection: "focus"          # max, min or focus: each z-stack projected to one plane
 
 ai_model:
   framework: "micro_sam"

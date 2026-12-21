@@ -131,7 +131,7 @@ Cellpose 4 and 3, StarDist, uv, Inno Setup.
 - One unit per timepoint for a projected set: `z_slice = -1`, `z_start = 0`, `z_end = size_z - 1`,
   `is_volumetric = False`.
 
-- [ ] Failing tests:
+- [x] Failing tests:
 
   ```python
   def test_focus_picks_the_sharp_slice():
@@ -154,8 +154,8 @@ Cellpose 4 and 3, StarDist, uv, Inno Setup.
   def test_n_objects_follows_a_review(): ...  # 3 objects, one deleted in review: 2
   def test_projection_is_in_the_exported_document(): ...  # extensions["omero_annotate_ai"]["projection"]
   ```
-- [ ] Run them (fail), implement, run them and the whole suite, also `pixi run -e dev test-omero` (pass).
-- [ ] Commit.
+- [x] Run them (fail), implement, run them and the whole suite, also `pixi run -e dev test-omero` (pass).
+- [x] Commit.
 
 ### Task 3: The objects of one image
 

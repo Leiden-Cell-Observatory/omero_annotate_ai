@@ -1,6 +1,14 @@
 """Image sources: where the annotation pipeline reads pixels from."""
 
-from .base import ImageMeta, ImageSource, Region, clamp_region, read_unit
+from .base import (
+    PROJECTIONS,
+    ImageMeta,
+    ImageSource,
+    Region,
+    clamp_region,
+    project,
+    read_unit,
+)
 from .omero import OmeroImageSource
 from .zarr import ZarrImage, ZarrImageSource
 
@@ -13,6 +21,7 @@ def make_image_source(config, conn=None) -> ImageSource:
 
 
 __all__ = [
+    "PROJECTIONS",
     "ImageMeta",
     "ImageSource",
     "OmeroImageSource",
@@ -21,5 +30,6 @@ __all__ = [
     "ZarrImageSource",
     "clamp_region",
     "make_image_source",
+    "project",
     "read_unit",
 ]

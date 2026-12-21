@@ -56,6 +56,11 @@ class Row(BaseModel):
     patch_y: int = 0
     patch_width: int = 0
     patch_height: int = 0
+    projection: str = Field(
+        default="",
+        description="max, min or focus: the slices z_start..z_end projected to one "
+        "plane ('' for a plane or volume)",
+    )
 
     # State
     processed: bool = False
@@ -77,6 +82,9 @@ class Row(BaseModel):
     segmented_with: str | None = Field(
         default=None,
         description="Model and parameters that proposed the mask (pre-segmentation)",
+    )
+    n_objects: int | None = Field(
+        default=None, description="Objects (distinct labels) in the saved mask"
     )
     claimed_by: str = Field(
         default="",
@@ -120,6 +128,7 @@ class Row(BaseModel):
             patch_y=y,
             patch_width=width,
             patch_height=height,
+            projection=unit.projection,
         )
 
     def unit(self) -> Unit:
@@ -148,6 +157,7 @@ class Row(BaseModel):
             channel=self.channel,
             is_volumetric=self.is_volumetric,
             patch=patch,
+            projection=self.projection,
         )
 
     def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
@@ -173,6 +183,7 @@ class Row(BaseModel):
         self.session = session
         self.label_id = self.roi_id = None
         self.mask_digest = self.mask_iscc = None
+        self.n_objects = None
         self.error = None
         self.claimed_by = self.claimed_at = ""
 
@@ -216,6 +227,8 @@ COLUMNS: tuple[str, ...] = (
     "segmented_with",
     "claimed_by",
     "claimed_at",
+    "projection",
+    "n_objects",
 )
 _INT_COLUMNS = (
     "image_id",
@@ -230,6 +243,7 @@ _INT_COLUMNS = (
     "z_length",
     "level",
     "session",
+    "n_objects",
 )
 _BOOL_COLUMNS = ("processed", "is_patch", "is_volumetric")
 
@@ -281,6 +295,10 @@ def _id(value: Any) -> int | None:
     return None if parsed in (OMERO_ID_UNSET, -1) else parsed
 
 
+def _count(value: int) -> int | None:
+    return None if value < 0 else value
+
+
 def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
     """The table holding ``rows``; ``local=True`` adds the CSV-only ``error`` column."""
     records = [
@@ -321,6 +339,8 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
             "segmented_with": r.segmented_with or "",
             "claimed_by": r.claimed_by,
             "claimed_at": r.claimed_at,
+            "projection": r.projection,
+            "n_objects": -1 if r.n_objects is None else r.n_objects,
             **({"error": r.error or ""} if local else {}),
         }
         for r in rows
@@ -390,6 +410,8 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 segmented_with=_str(row, "segmented_with") or None,
                 claimed_by=_str(row, "claimed_by"),
                 claimed_at=_str(row, "claimed_at"),
+                projection=_str(row, "projection"),
+                n_objects=_count(_int(row, "n_objects", -1)),
                 error=_str(row, "error") or None,
             )
         )

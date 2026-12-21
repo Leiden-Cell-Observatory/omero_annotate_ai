@@ -288,6 +288,15 @@ class TestROICreation:
 
         assert len(shapes) == 1
 
+    def test_label_to_rois_without_z_shows_on_every_slice(self):
+        """A projection's ROI has no plane: theZ stays unset."""
+        label_img = np.zeros((100, 100), dtype=np.uint16)
+        label_img[25:75, 25:75] = 1
+        (shape,) = label_to_rois(
+            label_img=label_img, z_slice=None, channel=0, timepoint=0
+        )
+        assert shape.z is None
+
     def test_label_to_rois_empty(self):
         """
         Tests converting an empty label image to ROI shapes.

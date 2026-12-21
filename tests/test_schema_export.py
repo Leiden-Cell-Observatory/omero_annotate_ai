@@ -529,3 +529,15 @@ class TestSelection:
         ts, _, _, by_id = _crate(tmp_path, limit=1)
         assert read_set(ts.bundle_dir).selection.strategy in ("random", "all")
         assert by_id["#selection"]["description"].startswith("Selection: images")
+
+
+@pytest.mark.unit
+class TestProjectionExport:
+    def test_projection_is_in_the_exported_document(self):
+        config = create_default_config()
+        config.projection = "focus"
+        extensions = annotation_set(config).extensions
+        assert extensions["omero_annotate_ai"]["projection"] == "focus"
+
+    def test_no_projection_adds_nothing(self):
+        assert annotation_set(create_default_config()).extensions is None

@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 # (x, y, width, height) in pixels, as OMERO's getTile takes it.
 Region = tuple[int, int, int, int]
 
+PROJECTIONS = ("max", "min", "focus")
+"""How a z-stack can be projected to one plane (``AnnotationConfig.projection``)."""
+
 
 @dataclass(frozen=True)
 class ImageMeta:
@@ -80,10 +83,35 @@ class ImageSource(Protocol):
         ...
 
 
+def project(volume: np.ndarray, how: str) -> np.ndarray:
+    """A ``(z, y, x)`` stack projected to one ``(y, x)`` plane, in the same data type.
+
+    ``max`` and ``min`` per pixel; ``focus`` is the sharpest slice, the one whose
+    Laplacian varies most (a common focus measure for brightfield stacks).
+
+    Raises:
+        ValueError: ``how`` is not one of :data:`PROJECTIONS`.
+    """
+    if how == "max":
+        return volume.max(axis=0)
+    if how == "min":
+        return volume.min(axis=0)
+    if how == "focus":
+        import cv2
+
+        sharpness = [
+            float(cv2.Laplacian(plane.astype(np.float64), cv2.CV_64F).var())
+            for plane in volume
+        ]
+        return volume[int(np.argmax(sharpness))]
+    raise ValueError(f"Unknown projection {how!r}; use one of {', '.join(PROJECTIONS)}")
+
+
 def read_unit(source: ImageSource, row: Row, channel: int) -> np.ndarray:
     """The pixels of one tracking-table row in ``channel``, at native bit depth.
 
-    Returns its plane or patch as ``(y, x)``, or its volume as ``(z, y, x)``.
+    Returns its plane or patch as ``(y, x)`` (a projected row's stack projected), or
+    its volume as ``(z, y, x)``.
     """
     image = source.get_image(row.image_uri)
     t, z = max(row.timepoint, 0), max(row.z_slice, 0)
@@ -92,6 +120,11 @@ def read_unit(source: ImageSource, row: Row, channel: int) -> np.ndarray:
         if row.is_patch and row.patch_width > 0 and row.patch_height > 0
         else None
     )
+    if row.projection:
+        volume = source.read_volume(
+            image, t=t, c=channel, z_start=row.z_start, z_end=row.z_end, region=region
+        )
+        return project(volume, row.projection)
     if row.is_volumetric:
         valid = 0 <= row.z_start <= row.z_end
         z_start, z_end = (row.z_start, row.z_end) if valid else (z, z)

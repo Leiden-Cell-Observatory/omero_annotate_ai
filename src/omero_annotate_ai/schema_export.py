@@ -263,8 +263,18 @@ def annotation_set(
         content_codes=bas.ContentCodes(region=provenance.code_method())
         if any(r.input_iscc or r.mask_iscc for r in rows)
         else None,
-        extensions=config.extensions or None,
+        extensions=_extensions(config),
     )
+
+
+def _extensions(config: AnnotationConfig) -> dict[str, Any] | None:
+    """The config's extensions, plus what the schema has no field for (projection)."""
+    extensions = dict(config.extensions)
+    if config.projection:
+        ours = dict(extensions.get("omero_annotate_ai") or {})
+        ours["projection"] = config.projection
+        extensions["omero_annotate_ai"] = ours
+    return extensions or None
 
 
 def _status(row: Row) -> str:
