@@ -1,0 +1,321 @@
+"""Save for CellProfiler: the folder, its images, label images and load_data.csv."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import tifffile
+from bioimage_annotation_schema import datamodel as bas
+
+from omero_annotate_ai.annotators import ScriptedAnnotator
+from omero_annotate_ai.errors import IntegrityError
+from omero_annotate_ai.processing.cellprofiler import save_for_cellprofiler
+from omero_annotate_ai.trainingset import TrainingSet
+from tests.fakes import FakeImage, FakeImageSource, create_set, omero_set
+
+pytestmark = pytest.mark.unit
+
+
+class _Image(FakeImage):
+    """A FakeImage that also names its channels and plate, as OMERO's does."""
+
+    def __init__(self, image_id, name, channels, plate):
+        super().__init__(image_id, name)
+        self._channels, self._plate = channels, plate
+
+    def getChannelLabels(self):
+        return self._channels
+
+    def getPlate(self):
+        class _Plate:
+            getName = staticmethod(lambda: self._plate)
+
+        return _Plate() if self._plate else None
+
+
+class Source(FakeImageSource):
+    def __init__(self, arrays, channels, names=None, plate="Plate 1"):
+        super().__init__(arrays)
+        self.channels, self.names, self.plate = channels, names or {}, plate
+
+    def get_image(self, image_id):
+        found = super().get_image(image_id)
+        name = self.names.get(found.image_id, found.name)
+        return _Image(found.image_id, name, self.channels, self.plate)
+
+
+def two_objects(pixels):
+    """Two objects with labels that are not consecutive."""
+    mask = np.zeros(np.asarray(pixels).shape, np.uint16)
+    mask[1:4, 1:4] = 9
+    mask[8:12, 8:12] = 4000
+    return mask
+
+
+def annotate(ts, limit=None, mask=two_objects):
+    return ts.annotate(ScriptedAnnotator(mask, limit=limit))
+
+
+def make(tmp_path, n_images=3, channels=("GFP",), names=None, wells=None, **config_set):
+    """A set over ``n_images`` 16x16 images; channel c of image i holds 10*i + c."""
+    config, _, omero = omero_set(tmp_path, n_images=n_images)
+    for key, value in config_set.items():
+        setattr(config, key, value)
+    arrays = {}
+    for i in range(1, n_images + 1):
+        stack = np.zeros((1, len(channels), 1, 16, 16), np.uint16)
+        for c in range(len(channels)):
+            stack[0, c] = 10 * i + c
+        arrays[i] = stack
+    source = Source(arrays, list(channels), names)
+    ts = create_set(config, source, omero, tmp_path / "home")
+    for row in ts.rows:
+        if wells:
+            row.well, row.well_metadata = wells[row.image_id]
+    if wells:
+        ts.write_table(ts.rows)
+    return ts, source, omero
+
+
+def read(csv_path):
+    return pd.read_csv(csv_path, dtype=str, keep_default_na=False)
+
+
+class TestFolder:
+    def test_one_row_and_files_per_annotated_image(self, tmp_path):
+        wells = {
+            1: ("B2", {"drug": "DMSO"}),
+            2: ("B3", {"drug": "x", "dose (uM)": "5"}),
+        }
+        ts, _, _ = make(tmp_path, n_images=2, wells=wells)
+        annotate(ts)
+        csv_path = save_for_cellprofiler(ts, tmp_path / "out")
+
+        assert csv_path == (tmp_path / "out" / "load_data.csv").resolve()
+        table = read(csv_path)
+        assert list(table.columns) == [
+            "Image_FileName_GFP",
+            "Image_PathName_GFP",
+            "Image_ObjectsFileName_Objects",
+            "Image_ObjectsPathName_Objects",
+            "Metadata_Image",
+            "Metadata_Plate",
+            "Metadata_Well",
+            "Metadata_Checked",
+            "Metadata_dose_uM",
+            "Metadata_drug",
+        ]
+        first = table.iloc[0]
+        ids = {r.image_id: r.annotation_id for r in ts.rows}
+        assert first["Image_FileName_GFP"] == f"{ids[1]}_GFP.tif"
+        assert first["Image_PathName_GFP"] == str((tmp_path / "out").resolve())
+        assert first["Metadata_Image"] == "img1"
+        assert first["Metadata_Plate"] == "Plate 1"
+        assert list(table["Metadata_Well"]) == ["B2", "B3"]
+        assert list(table["Metadata_drug"]) == ["DMSO", "x"]
+        assert list(table["Metadata_dose_uM"]) == ["", "5"]
+        image = tifffile.imread(tmp_path / "out" / first["Image_FileName_GFP"])
+        assert image.dtype == np.uint16
+        assert (image == 10).all()
+
+    def test_label_values_are_consecutive_uint16(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=1)
+        annotate(ts)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        labels = tifffile.imread(
+            tmp_path / "out" / table["Image_ObjectsFileName_Objects"][0]
+        )
+        assert labels.dtype == np.uint16
+        assert sorted(np.unique(labels)) == [0, 1, 2]
+        assert (labels[1:4, 1:4] == 1).all()
+
+    def test_more_than_65535_objects_is_an_error(self, tmp_path):
+        config, _, omero = omero_set(tmp_path, n_images=1)
+        source = Source({1: np.ones((1, 1, 1, 256, 257), np.uint16)}, ["GFP"])
+        ts = create_set(config, source, omero, tmp_path / "home")
+
+        def too_many(pixels):
+            return np.arange(1, pixels.size + 1, dtype=np.uint32).reshape(pixels.shape)
+
+        annotate(ts, mask=too_many)
+        with pytest.raises(ValueError, match="65,535"):
+            save_for_cellprofiler(ts, tmp_path / "out")
+
+    def test_same_image_name_in_two_wells_overwrites_nothing(self, tmp_path):
+        wells = {1: ("B2", {}), 2: ("C3", {})}
+        ts, _, _ = make(
+            tmp_path, n_images=2, names={1: "site_1", 2: "site_1"}, wells=wells
+        )
+        annotate(ts)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        assert list(table["Metadata_Image"]) == ["site_1", "site_1"]
+        assert table["Image_FileName_GFP"].nunique() == 2
+        values = [
+            tifffile.imread(tmp_path / "out" / name)[0, 0]
+            for name in table["Image_FileName_GFP"]
+        ]
+        assert values == [10, 20]
+        assert len(list((tmp_path / "out").glob("*.tif"))) == 4
+
+    def test_names_keep_letters_digits_and_underscores(self, tmp_path):
+        ts, _, _ = make(
+            tmp_path,
+            n_images=1,
+            channels=("BF (10x)", "488", "gfp", "GFP", "objects"),
+            classes=[bas.AnnotationClass(name="tumour organoid")],
+        )
+        annotate(ts)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        names = [c[15:] for c in table.columns if c.startswith("Image_FileName_")]
+        assert names == ["BF_10x", "ch488", "gfp", "GFP_2", "objects_2"]
+        assert "Image_ObjectsFileName_tumour_organoid" in table.columns
+        assert "Image_ObjectsPathName_tumour_organoid" in table.columns
+        # no file overwrites another, also where file names ignore case
+        files = [p.name.lower() for p in (tmp_path / "out").glob("*.tif")]
+        assert len(files) == len(set(files)) == 6
+
+    def test_excluded_and_open_images_are_left_out(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=3)
+        session = ts.start_session(batch_size=1)
+        batch = session.next_batch()
+        session.exclude(batch, batch.items[0].annotation_id)
+        session.finish()
+        annotate(ts, limit=1)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        excluded = batch.items[0].annotation_id
+        (saved,) = [r for r in ts.rows if r.processed and not r.excluded]
+        assert list(table["Metadata_Image"]) == [saved.image_name]
+        assert not list((tmp_path / "out").glob(f"{excluded}_*"))
+
+    def test_nothing_outlined_is_an_error(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=1)
+        with pytest.raises(ValueError, match="No outlined images"):
+            save_for_cellprofiler(ts, tmp_path / "out")
+
+    def test_a_rerun_gives_the_same_result(self, tmp_path):
+        ts, _, _ = make(tmp_path)
+        annotate(ts)
+        out = tmp_path / "out"
+
+        def snapshot():
+            return {p.name: p.read_bytes() for p in out.iterdir()}
+
+        save_for_cellprofiler(ts, out)
+        first = snapshot()
+        save_for_cellprofiler(ts, out)
+        assert snapshot() == first
+
+    def test_progress_counts_the_images(self, tmp_path):
+        ts, _, _ = make(tmp_path)
+        annotate(ts)
+        seen = []
+        save_for_cellprofiler(
+            ts, tmp_path / "out", progress=lambda *step: seen.append(step)
+        )
+        assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+class TestPixels:
+    def test_a_projected_set_saves_projected_channels(self, tmp_path):
+        config, _, omero = omero_set(tmp_path, n_images=1)
+        stack = np.zeros((1, 2, 3, 16, 16), np.uint16)
+        for z, (a, b) in enumerate(((1, 2), (5, 9), (3, 4))):
+            stack[0, 0, z], stack[0, 1, z] = a, b
+        config.projection = "min"
+        config.display.context_channels = [1]
+        source = Source({1: stack}, ["BF", "GFP"])
+        ts = create_set(config, source, omero, tmp_path / "home")
+        annotate(ts)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+
+        def value(channel):
+            return tifffile.imread(
+                tmp_path / "out" / table[f"Image_FileName_{channel}"][0]
+            )
+
+        assert (value("BF") == 1).all()  # as drawn on
+        assert (value("GFP") == 9).all()  # fluorescence on top is the brightest
+
+    def test_a_changed_image_stops_the_save(self, tmp_path):
+        ts, source, _ = make(tmp_path, n_images=1)
+        annotate(ts)
+        source.arrays[1] += 1
+        with pytest.raises(IntegrityError, match="no longer match"):
+            save_for_cellprofiler(ts, tmp_path / "out")
+        assert not (tmp_path / "out" / "load_data.csv").exists()
+
+    def test_a_colleagues_mask_is_fetched_from_omero(self, tmp_path):
+        ts, source, omero = make(tmp_path, n_images=2)
+        annotate(ts, limit=1)
+        colleague = TrainingSet.open(
+            ts.table_id,
+            omero.conn(),
+            home=tmp_path / "other",
+            image_source=source,
+            omero_writes=omero,
+        )
+        annotate(colleague)
+        theirs = colleague.rows[1].annotation_id
+        assert not (ts.bundle_dir / "annotation_output" / f"{theirs}_mask.tif").exists()
+
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        assert sorted(table["Metadata_Image"]) == ["img1", "img2"]
+        assert list(table["Metadata_Checked"]) == ["yes", "yes"]
+        labels = tifffile.imread(tmp_path / "out" / f"{theirs}_objects.tif")
+        assert sorted(np.unique(labels)) == [0, 1, 2]
+
+
+class TestChecked:
+    def _model_set(self, tmp_path, n_images=3):
+        """Image 1 outlined by hand, the rest by a model."""
+        ts, source, omero = make(tmp_path, n_images=n_images)
+        annotate(ts, limit=1)
+        ts.prepare_external()
+        for row in ts.rows:
+            if not row.processed:
+                tifffile.imwrite(
+                    ts.bundle_dir / "external_output" / f"{row.annotation_id}_mask.tif",
+                    two_objects(np.zeros((16, 16))),
+                )
+        ts.collect_masks(tool="Cellpose 4.2.1.1", model="organoids")
+        return ts, source, omero
+
+    def checked(self, ts, tmp_path):
+        """Metadata_Checked in the order of ``ts.rows`` (the first one by hand)."""
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        by_file = dict(
+            zip(table["Image_FileName_GFP"], table["Metadata_Checked"], strict=True)
+        )
+        return [by_file[f"{r.annotation_id}_GFP.tif"] for r in ts.rows]
+
+    def test_model_outlines_nobody_saw_are_not_checked(self, tmp_path):
+        ts, _, _ = self._model_set(tmp_path)
+        assert self.checked(ts, tmp_path) == ["yes", "no", "no"]
+
+    def test_accepted_unchanged_images_in_the_checked_list(self, tmp_path):
+        ts, _, _ = self._model_set(tmp_path)
+        listed = [ts.rows[1].annotation_id]
+        ts.describe(extensions={"omero_annotate_ai": {"checked": listed}})
+        assert self.checked(ts, tmp_path) == ["yes", "yes", "no"]
+
+    def test_a_corrected_model_outline_is_checked(self, tmp_path):
+        ts, _, _ = self._model_set(tmp_path)
+
+        def one_object(pixels, saved):
+            return saved // 4000  # drops the small object
+
+        ts.review(
+            ScriptedAnnotator(two_objects, review_fn=one_object),
+            ids=[ts.rows[2].annotation_id],
+        )
+        assert self.checked(ts, tmp_path) == ["yes", "no", "yes"]
+
+    def test_hand_outlines_copied_into_an_all_images_set_are_checked(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=1)
+        ts.describe(extensions={"omero_annotate_ai": {"outlined_in": 5}})
+        ts.prepare_external()
+        name = f"{ts.rows[0].annotation_id}_mask.tif"
+        tifffile.imwrite(
+            ts.bundle_dir / "external_output" / name, two_objects(np.zeros((16, 16)))
+        )
+        ts.collect_masks()  # Task 13 copies hand outlines without naming a tool
+        assert self.checked(ts, tmp_path) == ["yes"]
