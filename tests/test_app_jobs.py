@@ -98,6 +98,12 @@ class TestFailure:
         )
         assert "details here" in details
 
+    def test_a_long_error_still_starts_with_what_went_wrong(self, qtbot, run):
+        r = run("print('Error: Wrong model:' + '\\n  layer' * 300); exit(1)")
+        message, details = failure(qtbot, r)
+        assert message == "The training stopped: Wrong model:"
+        assert details.count("layer") == 200
+
     @pytest.mark.parametrize(
         ("error", "words"),
         [

@@ -75,7 +75,8 @@ class Job(QObject):
         self._prefix = prefix
         self._log: TextIO | None = None
         self._buffer = b""
-        self._tail: deque[str] = deque(maxlen=60)
+        self._tail: deque[str] = deque(maxlen=200)
+        self._said = ""  # the command's own last error, which may be long
         self._cancelling = False
         self._process = QProcess(self)
         self._process.setProcessChannelMode(
@@ -155,6 +156,8 @@ class Job(QObject):
         if not raw.endswith(b"\r"):
             self._note(text)
             self._tail.append(text)
+            if text.startswith("Error: "):
+                self._said = text.removeprefix("Error: ")
         self.line.emit(text)
 
     def _note(self, text: str) -> None:
@@ -195,9 +198,8 @@ class Job(QObject):
         for pattern, message in _REASONS:
             if re.search(pattern, text):
                 return message
-        said = [line for line in self._tail if line.startswith("Error: ")]
-        if said:
-            return f"The training stopped: {said[-1].removeprefix('Error: ')}"
+        if self._said:
+            return f"The training stopped: {self._said}"
         return (
             "The training stopped with an error. Copy the details and send them to "
             "whoever looks after the app."
