@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -222,3 +222,34 @@ def _where(row: Row) -> dict[str, Any]:
         if row.is_patch
         else None,
     }
+
+
+def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
+    """What changed in the set (its ``rows`` now) since the model was trained, as a
+    sentence for the user; empty when the model still fits it.
+
+    The record's mask digests are the ones the set keeps, so every corrected outline
+    counts, whoever drew it.
+    """
+    now = {r.annotation_id: r for r in rows if r.processed and not r.excluded}
+    then = {i["annotation_id"]: i for i in info.record["images"]}
+    learned = {k for k, i in then.items() if i["split"] != "test"}
+    new = sum(r.category != "test" for k, r in now.items() if k not in then)
+    changed = {
+        k
+        for k, i in then.items()
+        if k in now and now[k].mask_digest != i["mask_digest"]
+    }
+    parts = [
+        text.format("1 image" if number == 1 else f"{number} images")
+        for text, number in (
+            ("{} added", new),
+            ("outlines changed in {}", len(changed & learned)),
+            ("{} left out", len(learned - now.keys())),
+        )
+        if number
+    ]
+    told = [f"Since this model was trained: {', '.join(parts)}."] if parts else []
+    if changed - learned or (then.keys() - learned) - now.keys():
+        told.append("Test images changed, so its score is out of date.")
+    return " ".join(told)

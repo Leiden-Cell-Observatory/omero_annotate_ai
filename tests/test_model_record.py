@@ -11,6 +11,7 @@ from omero_annotate_ai.processing.model_record import (
     ModelInfo,
     describe_model,
     file_sha256,
+    outdated,
 )
 from omero_annotate_ai.processing.scoring import Score
 from omero_annotate_ai.processing.training_functions import export_training_set
@@ -145,3 +146,30 @@ class TestModelInfo:
         digest = file_sha256(tmp_path / "out" / "models" / "m")
         assert info.digest == digest
         assert info.file_name == f"organoids-v1_{digest[:8]}"
+
+
+class TestOutdated:
+    def test_nothing_changed(self, tmp_path):
+        ts, info = described(tmp_path)
+        assert outdated(info, ts.units()) == ""
+        # also from the record as another computer reads it
+        assert outdated(ModelInfo.from_json(info.to_json()), ts.units()) == ""
+
+    def test_counts_what_was_added_corrected_and_left_out(self, tmp_path):
+        ts, info = described(tmp_path)
+        first, second = (r for r in ts.rows if r.category == "training")
+        first.mask_digest = "corrected"
+        second.mark_excluded(2)
+        new = first.model_copy(update={"annotation_id": "new_1"})
+        later = first.model_copy(update={"annotation_id": "new_2", "processed": False})
+        assert outdated(info, [*ts.rows, new, later]) == (
+            "Since this model was trained: 1 image added, outlines changed in "
+            "1 image, 1 image left out."
+        )
+
+    def test_a_corrected_test_image_makes_the_score_out_of_date(self, tmp_path):
+        ts, info = described(tmp_path)
+        next(r for r in ts.rows if r.category == "test").mask_digest = "corrected"
+        assert outdated(info, ts.rows) == (
+            "Test images changed, so its score is out of date."
+        )
