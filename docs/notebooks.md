@@ -17,8 +17,8 @@ and IDs, so the repository copy stays a clean template.
 | Annotate with Cellpose | | [annotation][mo-ann] (tool: Cellpose GUI) | [guide](tutorials/cellpose-integration.md) |
 | Run from a YAML file (OMERO or OME-Zarr) | [from YAML][gh-yaml] | [from YAML][mo-yaml] | [guide](tutorials/resume-and-repeat.md) |
 | Try on public data | [IDR OME-Zarr demo][gh-idr] | [IDR OME-Zarr demo][mo-idr], [OME-Zarr from YAML][mo-yaml] | [guide](tutorials/public-data-idr.md) |
-| Train micro-SAM | | [micro-SAM][mo-tr] | [guide](tutorials/training-data-prep.md) |
-| Export for BiaPy or DL4MicEverywhere | [export][gh-export] | | [guide](tutorials/training-data-prep.md#biapy) |
+| Train micro-SAM | [export and train][gh-export] | [micro-SAM][mo-tr] | [guide](tutorials/training-data-prep.md) |
+| Train Cellpose or BiaPy; export for DL4MicEverywhere | [export and train][gh-export] | | [guide](tutorials/training-data-prep.md#train-a-model) |
 | Apply a trained micro-SAM model | [inference][gh-inf] | | |
 | Export to the BioImage Archive | [from OMERO][gh-bia], [from a local set][gh-bia-local] | | [guide](tutorials/bioimage-archive-export.md) |
 | Delete a training set from OMERO | [cleanup][gh-clean] | | |
