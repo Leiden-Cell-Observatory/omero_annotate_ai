@@ -439,6 +439,13 @@ class ModelWorkers:
         if pixels.ndim != 2:
             raise ModelError(f"{envs.NAMES.get(model, model)} needs one plane here")
         values = {**defaults(model), **params} if model in PARAMS else dict(params)
+        own = str(values.get("own_model") or "")
+        if own and not Path(own).exists():  # Cellpose would use its own model instead
+            raise ModelError(
+                f"The model {Path(own).name} is no longer on this computer. Choose "
+                "it again.",
+                own,
+            )
         with (
             appose.NDArray("float32", list(pixels.shape)) as image,
             appose.NDArray("uint32", list(pixels.shape)) as labels,

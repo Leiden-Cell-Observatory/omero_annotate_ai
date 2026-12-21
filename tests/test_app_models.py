@@ -68,6 +68,13 @@ def discs():
 
 @pytest.mark.unit
 class TestStandInWorkers:
+    def test_an_own_model_that_is_gone_is_not_replaced_by_another(
+        self, workers, tmp_path
+    ):
+        gone = str(tmp_path / "organoids_ab12cd34")
+        with pytest.raises(ModelError, match="organoids_ab12cd34 is no longer on"):
+            workers.propose("cellpose4", discs(), {"own_model": gone})
+
     def test_labels_come_back_unchanged(self, workers):
         image = discs()
         labels = workers.propose("echo", image, {})
