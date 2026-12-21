@@ -14,7 +14,7 @@ from omero_annotate_ai.rows import (
     apart,
     by_condition,
     by_person,
-    keep_local_codes,
+    keep_local_values,
     last_visit,
     progress_summary,
     rows_from_frame,
@@ -108,10 +108,10 @@ class TestCodec:
         # A table without the column returns rows without it; the local CSV has it.
         local = _zarr_row(mask_digest="d", segmented_with="stardist:x")
         theirs = _zarr_row(mask_digest="d")
-        keep_local_codes(theirs, local)
+        keep_local_values(theirs, local)
         assert theirs.segmented_with == "stardist:x"
         other_mask = _zarr_row(mask_digest="e")
-        keep_local_codes(other_mask, local)
+        keep_local_values(other_mask, local)
         assert other_mask.segmented_with is None
 
     def test_unset_ids_are_zero_on_the_table_and_none_back(self):

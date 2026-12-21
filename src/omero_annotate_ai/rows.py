@@ -66,7 +66,8 @@ class Row(BaseModel):
     projection: str = Field(
         default="",
         description="max, min or focus: the slices z_start..z_end projected to one "
-        "plane ('' for a plane or volume)",
+        "plane ('' for a plane or volume); z_slice is then -1, or for focus the slice "
+        "chosen when the image was first read",
     )
 
     # State
@@ -165,6 +166,7 @@ class Row(BaseModel):
             is_volumetric=self.is_volumetric,
             patch=patch,
             projection=self.projection,
+            focus_z=self.z_slice if self.projection else -1,
         )
 
     def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
@@ -425,17 +427,19 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
     return rows
 
 
-def keep_local_codes(row: Row, local: Row | None) -> None:
-    """Keep the ISCC codes and ``segmented_with`` of ``local`` that ``row`` (from
-    the table) lacks.
+def keep_local_values(row: Row, local: Row | None) -> None:
+    """Keep what ``local`` knows and ``row`` (from the table) lacks: ISCC codes,
+    ``segmented_with`` and the slice chosen for ``focus``.
 
-    A table made before the ISCC columns existed (0.5.0) returns rows without
-    codes, and an older one lacks ``segmented_with``; the local CSV still
-    has them. A value is kept only while the pixel digest it belongs to is
-    unchanged.
+    A table may lack a column (0.5.0 had no ISCC
+    codes, an older one lacks ``segmented_with``); the local CSV still has the
+    values. A value is kept only while the pixel digest it belongs to is
+    unchanged. A chosen slice reaches the table with the unit's mask.
     """
     if local is None:
         return
+    if row.projection and row.z_slice < 0:
+        row.z_slice = local.z_slice
     if (
         not row.input_iscc
         and local.input_iscc

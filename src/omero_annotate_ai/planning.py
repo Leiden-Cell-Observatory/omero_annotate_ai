@@ -66,7 +66,8 @@ class Unit:
     """One annotation unit: a plane, a volume, or a patch of either.
 
     ``z_slice`` is the plane (the first slice of a volume; -1 for a projected
-    stack, whose slices ``z_start..z_end`` are projected with ``projection``);
+    stack, whose slices ``z_start..z_end`` are projected with ``projection``;
+    ``focus_z``, the slice chosen, for ``focus`` - -1 until the image was read);
     ``patch`` is ``(x, y, width, height)`` or ``None`` for the whole plane.
     """
 
@@ -81,10 +82,11 @@ class Unit:
     is_volumetric: bool = False
     patch: Region | None = None
     projection: str = ""
+    focus_z: int = -1
 
     @property
     def z_slice(self) -> int:
-        return -1 if self.projection else self.z_start
+        return self.focus_z if self.projection else self.z_start
 
 
 # --- Splits -------------------------------------------------------------------

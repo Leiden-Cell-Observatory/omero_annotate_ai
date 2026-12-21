@@ -77,9 +77,15 @@ from .planning import (
 from .processing.image_functions import generate_patch_coordinates
 from .provenance import image_code
 from .reconcile import reconcile
-from .rows import Category, Row, keep_local_codes, rows_from_frame, rows_to_frame
+from .rows import Category, Row, keep_local_values, rows_from_frame, rows_to_frame
 from .session import AnnotationSession, commit_unit
-from .sources import ImageMeta, ImageSource, make_image_source, project
+from .sources import (
+    ImageMeta,
+    ImageSource,
+    focus_slice,
+    make_image_source,
+    project,
+)
 from .sources.uri import omero_uri, parse_omero_uri
 from .sources.wells import match_well_filter
 from .sources.zarr_discovery import ZarrImageRef, discover_zarr_images
@@ -546,6 +552,7 @@ class TrainingSet:
         Records the digest of the pixels shown to the annotator. ``with_mask`` adds
         the unit's saved mask (a review).
         """
+        self.choose_slice(annotation)
         meta = self._meta_for(annotation)
         image_obj = self.image_source.get_image(annotation.image_uri)
         pixels = self._load_image_data(image_obj, meta)
@@ -559,6 +566,12 @@ class TrainingSet:
             unit=annotation.unit(),
             initial_mask=self.saved_mask(annotation) if with_mask else None,
         )
+
+    def choose_slice(self, annotation: Row) -> None:
+        """Record which slice a ``focus`` unit shows, once: from then on every channel,
+        the ROI and every export use that slice."""
+        if annotation.projection == "focus":
+            annotation.z_slice = focus_slice(self.image_source, annotation)
 
     def saved_mask(self, annotation: Row) -> np.ndarray | None:
         """The unit's mask: the folder's copy if it matches the recorded digest,
@@ -593,10 +606,11 @@ class TrainingSet:
     def upload_fields(self, annotation: Row) -> dict[str, Any]:
         """Keyword arguments for :meth:`OmeroWrites.upload_label` / ``upload_roi``.
 
-        A projection belongs to no plane: its ROI has no z and shows on every slice.
+        A max or min projection belongs to no plane: its ROI has no z and shows on
+        every slice. A ``focus`` ROI is on the slice that was chosen.
         """
         z: int | None = annotation.z_slice
-        if annotation.projection:
+        if annotation.projection in ("max", "min"):
             z = None
         elif annotation.is_volumetric:
             z = annotation.z_start
@@ -637,7 +651,7 @@ class TrainingSet:
                 metadata.get("patch_height", patches.height),
             )
 
-        if metadata.get("projection"):
+        if metadata.get("projection") in ("max", "min"):
             image_data = project(
                 self.image_source.read_volume(
                     image_obj,
@@ -1074,7 +1088,25 @@ class TrainingSet:
             raise TableReadError(f"Could not read tracking table {table_id}") from error
         if df is None or df.empty:
             raise TableReadError(f"Tracking table {table_id} has no rows")
-        return rows_from_frame(df)
+        rows = rows_from_frame(df)
+        self._check_projection(rows)
+        return rows
+
+    def _check_projection(self, rows: Sequence[Row]) -> None:
+        """Refuse rows planned with another projection than the config's.
+
+        It would add units of another kind to the set, and export masks with a
+        plane they were not drawn on.
+        """
+        ours = self._config.projection or ""
+        planned = {r.projection for r in rows}
+        if planned - {ours}:
+            raise ConfigError(
+                f"This set was made with projection "
+                f"{', '.join(sorted(p or 'none' for p in planned))}, but its config "
+                f"says {ours or 'none'}. The projection is fixed when a set is "
+                "created: put it back in the set's config.yaml, or create a new set"
+            )
 
     def update_cells(
         self,
@@ -1131,7 +1163,7 @@ class TrainingSet:
                 continue
             newer = (theirs.label_id or 0) > (row.label_id or 0)  # OMERO IDs only grow
             if theirs.processed and (not row.processed or newer):
-                keep_local_codes(theirs, row)
+                keep_local_values(theirs, row)
                 self.rows[position] = theirs
             else:
                 row.claimed_by, row.claimed_at = theirs.claimed_by, theirs.claimed_at
@@ -1249,7 +1281,8 @@ class TrainingSet:
         at opens as it is (:attr:`read_only`).
 
         Raises:
-            ConfigError: The set has no config (on OMERO or in its folder).
+            ConfigError: The set has no config (on OMERO or in its folder), or its
+                config names another projection than it was made with.
             TableReadError: The tracking table cannot be read.
         """
         if conn is not None:
@@ -1292,6 +1325,7 @@ class TrainingSet:
         )
         if ts.is_local:
             ts.rows = list((ts.read_local_table() or {}).values())
+            ts._check_projection(ts.rows)
         else:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
@@ -1998,6 +2032,7 @@ class TrainingSet:
     def _save_images_for_external(self, rows: Sequence[Row]) -> None:
         folders = self._get_input_folders()
         for row in rows:
+            self.choose_slice(row)
             meta = self._meta_for(row)
             image_obj = self.image_source.get_image(row.image_uri)
             saved = self._save_training_image(

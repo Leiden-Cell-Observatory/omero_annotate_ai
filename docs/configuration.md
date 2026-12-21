@@ -225,13 +225,29 @@ where `<home>` is `home=`, else `$OMERO_ANNOTATE_AI_HOME`, else `~/omero_annotat
 | `max` / `min` | Every z-slice projected per pixel to its brightest / darkest value. |
 | `focus` | The sharpest slice of the stack (highest variance of its Laplacian); good for brightfield. |
 
-A projected set has one unit per timepoint (`z_slice` is -1, `z_start`..`z_end` all slices,
-annotation IDs end in `_max`, `_min` or `_focus`) and ignores `sampling.z_slices`. The
-projection applies to the channel drawn on and to the training channels, so a model is trained
-on the same kind of image; context channels shown on top are always a maximum projection. ROIs
-of a projection have no z, so OMERO shows them on every slice. Cannot be combined with
-`sampling.volumetric`. Fixed when the set is created; recorded in the exported annotation set
-under `extensions.omero_annotate_ai.projection`.
+A projected set has one unit per timepoint (annotation IDs end in `_max`, `_min` or `_focus`)
+and ignores `sampling.z_slices`. The projection applies to the channel drawn on and to the
+training channels, so a model is trained on the same kind of image; context channels shown on
+top are always a maximum projection. Cannot be combined with `sampling.volumetric`.
+
+Every row records the plane that was drawn on, so it can be made again from the source image:
+
+| Column | `max` / `min` | `focus` |
+|---|---|---|
+| `projection` | `max` / `min` | `focus` |
+| `z_start`, `z_end` | first and last slice projected | first and last slice looked at |
+| `z_slice` | -1 | the slice chosen (-1 until the image is first opened) |
+
+For `focus` the slice is chosen once, on the channel drawn on (within the patch, in a set of
+patches), and then used for the training channels, the ROI and every export. A ROI of a `max`
+or `min` projection has no z, so OMERO shows it on every slice.
+
+The projection is fixed when the set is created: a set whose config names another projection
+than its rows is not opened. In exports it is in the annotation set
+(`extensions.omero_annotate_ai.projection`) and in each record: `z_slice` for `focus`,
+`z_start` and `z_end` for `max` and `min`, and `transformations`, e.g. `projection=max z=0-12`.
+
+Versions 0.6 and older do not open a projected set.
 
 ## Schema sections
 

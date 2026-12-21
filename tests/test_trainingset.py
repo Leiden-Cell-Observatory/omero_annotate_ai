@@ -698,3 +698,122 @@ class TestReadOnly:
         assert all(r.processed for r in ben.rows)
         assert [s.user for s in ben.config.sessions] == ["tester"]
         assert not (tmp_path / "b").exists()
+
+
+class TestProjectionIsFixed:
+    """A set's projection is chosen when it is created; its rows and config agree."""
+
+    def _edit(self, ts, projection):
+        config = ts.config
+        config.projection = projection
+        path = ts.bundle_dir / "config.yaml"
+        path.write_text(config.to_yaml(), encoding="utf-8")
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    @pytest.mark.parametrize(("made", "edited"), [(None, "max"), ("max", None)])
+    def test_a_changed_projection_is_refused_on_open(
+        self, tmp_path, storage, made, edited
+    ):
+        ts, source, omero = projected_set(tmp_path, made, storage)
+        self._edit(ts, edited)
+        with pytest.raises(ConfigError, match="fixed when a set is created"):
+            TrainingSet.open(
+                ts.bundle_dir,
+                None if storage == "local" else omero.conn(),
+                image_source=source,
+                omero_writes=omero,
+            )
+
+    @pytest.mark.parametrize("add", ["extend", "add_units"])
+    def test_nothing_projected_is_added_to_a_table_that_cannot_say_so(
+        self, tmp_path, add
+    ):
+        ts, _, omero = projected_set(tmp_path, "max")
+        table = omero.tables[ts.table_id].drop(columns=["projection", "n_objects"])
+        omero.tables[ts.table_id] = table
+        with pytest.raises(ConfigError, match="fixed when a set is created"):
+            if add == "extend":
+                ts.extend(train_n=3)
+            else:
+                ts.add_units([1], timepoints=[0], reason="more")
+        assert len(ts.rows) == len(omero.tables[ts.table_id]) == 2
+        assert ts.config.training.train_n == 2
+
+    def test_a_set_without_projection_writes_no_projection_key(self, tmp_path):
+        """Versions before projections refuse a config with an unknown key."""
+        ts, _, _ = new(tmp_path)
+        assert "projection" not in (ts.bundle_dir / "config.yaml").read_text()
+
+
+def focus_set(tmp_path, storage="omero"):
+    """One image with 3 z-slices: channel 0 (annotated) is sharp in slice 1, channel 1
+    (the model's input) in slice 2. Each plane has its own values."""
+    config, _, omero = omero_set(tmp_path, n_images=1)
+    stripes = np.indices((16, 16)).sum(0) % 2
+    stack = np.zeros((1, 2, 3, 16, 16), np.uint16)
+    for channel, sharp in ((0, 1), (1, 2)):
+        for z in range(3):
+            contrast = 100 if z == sharp else 1
+            stack[0, channel, z] = 1000 * channel + 10 * z + contrast * stripes
+    source = FakeImageSource({1: stack})
+    config.projection = "focus"
+    config.storage = storage
+    config.sampling.input_channels = [1]
+    return create_set(config, source, omero, tmp_path / "home"), source, omero
+
+
+class TestFocus:
+    """The sharpest slice is chosen once per unit, on the channel drawn on."""
+
+    def test_every_channel_shows_the_slice_chosen_on_the_annotated_channel(
+        self, tmp_path
+    ):
+        from omero_annotate_ai.sources import read_unit
+
+        ts, source, _ = focus_set(tmp_path)
+        stack = source.arrays[1]
+        assert ts.rows[0].z_slice == -1  # not chosen before the image is read
+        item = ts.prepare_item(ts.rows[0])
+
+        assert np.array_equal(item.pixels, stack[0, 0, 1])
+        assert ts.rows[0].z_slice == item.unit.z_slice == 1
+        saved = ts.bundle_dir / "model_input" / f"{item.annotation_id}.tif"
+        assert np.array_equal(tifffile.imread(saved), stack[0, 1, 1])
+        assert np.array_equal(read_unit(source, ts.rows[0], 1), stack[0, 1, 1])
+
+    def test_the_table_and_the_roi_say_which_slice(self, tmp_path):
+        ts, source, omero = focus_set(tmp_path)
+        annotate(ts)
+        assert ts.upload_fields(ts.rows[0])["z"] == 1
+        table = omero.tables[ts.table_id]
+        assert list(table["z_slice"]) == [1]
+        assert (table["z_start"][0], table["z_end"][0]) == (0, 2)
+        assert table["projection"][0] == "focus"
+
+    def test_a_recorded_slice_is_never_chosen_again(self, tmp_path):
+        """The plane a mask was drawn on stays, also when the rule would differ now."""
+        from omero_annotate_ai.sources import read_unit
+
+        ts, source, _ = focus_set(tmp_path)
+        ts.rows[0].z_slice = 0
+        assert np.array_equal(
+            ts.prepare_item(ts.rows[0]).pixels, source.arrays[1][0, 0, 0]
+        )
+        assert np.array_equal(
+            read_unit(source, ts.rows[0], 0), source.arrays[1][0, 0, 0]
+        )
+
+    def test_masks_of_an_external_tool_record_the_slice(self, tmp_path):
+        ts, source, omero = focus_set(tmp_path)
+        ts.prepare_external()
+        again = reopen(ts, source, omero)  # its table row has no slice yet
+        assert again.rows[0].z_slice == 1
+        name = again.rows[0].annotation_id
+        images = again.bundle_dir / "annotation_input" / f"{name}.tif"
+        assert np.array_equal(tifffile.imread(images), source.arrays[1][0, 0, 1])
+        tifffile.imwrite(
+            again.bundle_dir / "external_output" / f"{name}_mask.tif",
+            np.ones((16, 16), np.uint16),
+        )
+        assert again.collect_masks(tool="Cellpose 4") == 1
+        assert list(omero.tables[ts.table_id]["z_slice"]) == [1]

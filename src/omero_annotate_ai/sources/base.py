@@ -83,11 +83,25 @@ class ImageSource(Protocol):
         ...
 
 
+def sharpest(volume: np.ndarray) -> int:
+    """The sharpest slice of a ``(z, y, x)`` stack: the one whose Laplacian varies
+    most (a common focus measure for brightfield stacks)."""
+    import cv2
+
+    return int(
+        np.argmax(
+            [
+                float(cv2.Laplacian(plane.astype(np.float64), cv2.CV_64F).var())
+                for plane in volume
+            ]
+        )
+    )
+
+
 def project(volume: np.ndarray, how: str) -> np.ndarray:
     """A ``(z, y, x)`` stack projected to one ``(y, x)`` plane, in the same data type.
 
-    ``max`` and ``min`` per pixel; ``focus`` is the sharpest slice, the one whose
-    Laplacian varies most (a common focus measure for brightfield stacks).
+    ``max`` and ``min`` per pixel; ``focus`` is the :func:`sharpest` slice.
 
     Raises:
         ValueError: ``how`` is not one of :data:`PROJECTIONS`.
@@ -97,14 +111,30 @@ def project(volume: np.ndarray, how: str) -> np.ndarray:
     if how == "min":
         return volume.min(axis=0)
     if how == "focus":
-        import cv2
-
-        sharpness = [
-            float(cv2.Laplacian(plane.astype(np.float64), cv2.CV_64F).var())
-            for plane in volume
-        ]
-        return volume[int(np.argmax(sharpness))]
+        return volume[sharpest(volume)]
     raise ValueError(f"Unknown projection {how!r}; use one of {', '.join(PROJECTIONS)}")
+
+
+def _region(row: Row) -> Region | None:
+    if row.is_patch and row.patch_width > 0 and row.patch_height > 0:
+        return (row.patch_x, row.patch_y, row.patch_width, row.patch_height)
+    return None
+
+
+def focus_slice(source: ImageSource, row: Row) -> int:
+    """The slice a ``focus`` row shows, in every channel: the recorded one, else the
+    sharpest of its slices (within its patch) in the channel it is annotated on."""
+    if row.z_slice >= 0:
+        return row.z_slice
+    volume = source.read_volume(
+        source.get_image(row.image_uri),
+        t=max(row.timepoint, 0),
+        c=max(row.channel, 0),
+        z_start=row.z_start,
+        z_end=row.z_end,
+        region=_region(row),
+    )
+    return row.z_start + sharpest(volume)
 
 
 def read_unit(source: ImageSource, row: Row, channel: int) -> np.ndarray:
@@ -114,13 +144,10 @@ def read_unit(source: ImageSource, row: Row, channel: int) -> np.ndarray:
     its volume as ``(z, y, x)``.
     """
     image = source.get_image(row.image_uri)
-    t, z = max(row.timepoint, 0), max(row.z_slice, 0)
-    region = (
-        (row.patch_x, row.patch_y, row.patch_width, row.patch_height)
-        if row.is_patch and row.patch_width > 0 and row.patch_height > 0
-        else None
-    )
-    if row.projection:
+    t, z, region = max(row.timepoint, 0), max(row.z_slice, 0), _region(row)
+    if row.projection == "focus":
+        z = focus_slice(source, row)
+    elif row.projection:
         volume = source.read_volume(
             image, t=t, c=channel, z_start=row.z_start, z_end=row.z_end, region=region
         )

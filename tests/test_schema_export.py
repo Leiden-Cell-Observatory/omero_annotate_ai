@@ -541,3 +541,36 @@ class TestProjectionExport:
 
     def test_no_projection_adds_nothing(self):
         assert annotation_set(create_default_config()).extensions is None
+
+    def test_each_record_says_how_its_plane_was_made(self):
+        common = {"image_id": 1, "image_name": "a", "z_start": 0, "z_end": 4}
+        projected, focus, plain = annotation_records(
+            [
+                Row(annotation_id="a", projection="max", **common),
+                Row(annotation_id="b", projection="focus", z_slice=3, **common),
+                Row(annotation_id="c", image_id=1, image_name="a", z_slice=2),
+            ]
+        )
+        assert (projected.z_slice, projected.z_start, projected.z_end) == (None, 0, 4)
+        assert projected.transformations == "projection=max z=0-4"
+        assert (focus.z_slice, focus.z_start) == (3, None)
+        assert focus.transformations == "projection=focus z=0-4"
+        assert (plain.z_slice, plain.transformations) == (2, None)
+
+    def test_the_sampling_of_a_projected_set_covers_every_slice(self):
+        """sampling.z_slices is not used by a projection, so it is not claimed."""
+        config = create_default_config()
+        assert annotation_set(config).sampling.z_slices.mode == "specific"
+        config.projection = "max"
+        assert annotation_set(config).sampling.z_slices.mode == "all"
+        assert config.sampling.z_slices.mode == "specific"
+
+    def test_records_of_a_focus_set_reach_the_written_document(self, tmp_path):
+        from tests.test_trainingset import focus_set
+
+        ts, _, _ = focus_set(tmp_path)
+        annotate(ts)
+        ts.write_ro_crate()
+        (record,) = read_records(ts.bundle_dir)
+        assert record.z_slice == 1
+        assert record.transformations == "projection=focus z=0-2"

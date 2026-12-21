@@ -47,7 +47,7 @@ from .bundle import atomic_write, file_digest, input_path, mask_path, pixel_dige
 from .claims import is_live
 from .events import Progress, ReconcileAction, RepairKind
 from .provenance import describe_change, file_code, image_code
-from .rows import EXCLUDED, keep_local_codes
+from .rows import EXCLUDED, keep_local_values
 from .session import NEEDS_REVIEW, check_cancel, count_objects, upload_unit
 
 if TYPE_CHECKING:
@@ -317,6 +317,7 @@ class _Reconciler:
         unit.mask_digest = file_digest(mask)
         unit.mask_iscc = file_code(mask, mask=True)
         unit.n_objects = count_objects(mask)
+        self.training_set.choose_slice(unit)
         self.training_set.save_local_table()
         if upload_unit(self.training_set, unit, mask):
             self.changed = True
@@ -359,7 +360,7 @@ def reconcile(
         if not unit.processed and is_live(unit.claimed_by, unit.claimed_at, hours):
             continue  # another session is annotating it right now
         local = local_rows.get(unit.annotation_id)
-        keep_local_codes(unit, local)
+        keep_local_values(unit, local)
         mask = mask_path(training_set.bundle_dir, unit.annotation_id)
         step = decide(
             remote_flags[unit.annotation_id], _record(local), mask.exists(), local_known

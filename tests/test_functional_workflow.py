@@ -445,6 +445,42 @@ class TestSources:
             index = int(image.min()) // 1000
             assert np.array_equal(image, synthetic_plane(2, 0, 0, index))  # max = top z
 
+    def test_focus_slice_is_recorded(self, omero_conn, omero_seed, tmp_path):
+        """The slice focus chose is in the table and on the ROI, and an export from
+        the table alone gives that plane."""
+        from omero_annotate_ai.processing.training_functions import (
+            prepare_training_data_from_table,
+        )
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        rng = np.random.default_rng(0)
+        planes = [np.full((64, 80), 100 + z, np.uint16) for z in range(4)]
+        planes[2] = rng.integers(0, 1000, (64, 80)).astype(np.uint16)  # the sharp one
+        image = omero_conn.createImageFromNumpySeq(
+            iter(planes), f"{omero_seed.tag}_focus", sizeZ=4
+        )
+        try:
+            config = make_config(omero_seed, "focus", train_n=1, validate_n=0, test_n=0)
+            config.projection = "focus"
+            ts = TrainingSet.create(
+                config,
+                omero_conn,
+                images=[omero_conn.getObject("Image", image.getId())],
+            )
+            assert ts.annotate(ScriptedAnnotator(lambda p: np.uint16(p > 500))) == 1
+
+            (row,) = table_rows(omero_conn, ts.table_id).to_dict("records")
+            assert (row["z_slice"], row["z_start"], row["z_end"]) == (2, 0, 3)
+            (roi,) = omero_conn.getRoiService().findByImage(image.getId(), None).rois
+            assert {s.getTheZ().getValue() for s in roi.copyShapes()} == {2}
+            result = prepare_training_data_from_table(
+                omero_conn, ts.table_id, tmp_path / "train", label_channel=0
+            )
+            (exported,) = Path(result["train_input"]).glob("*.tif")
+            assert np.array_equal(tifffile.imread(exported), planes[2])
+        finally:
+            omero_conn.deleteObjects("Image", [image.getId()], wait=True)
+
 
 # ---------------------------------------------------------------------------
 # 3-4. Resume

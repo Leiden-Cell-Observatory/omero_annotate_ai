@@ -1,5 +1,7 @@
 """Resume repairs: the decision table, and a crash at every write step (fakes only)."""
 
+import shutil
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -356,6 +358,24 @@ class TestTableWithoutIsccColumns:
         for annotation_id, (input_iscc, mask_iscc) in codes.items():
             assert again[annotation_id].input_iscc == input_iscc
             assert again[annotation_id].mask_iscc == mask_iscc
+
+
+@pytest.mark.unit
+class TestFocusSlice:
+    def test_an_adopted_upload_gets_its_slice(self, tmp_path):
+        """The local copy is lost before the table was written: the slice is chosen
+        again, on the same channel, so the record says which plane was drawn on."""
+        from tests.test_trainingset import focus_set
+
+        ts, source, omero = focus_set(tmp_path)
+        omero.crash = {"table": 1}
+        with pytest.raises(Crash):
+            annotate(ts)
+        omero.crash = {}
+        shutil.rmtree(ts.bundle_dir)
+        (row,) = reopen(ts, source, omero).rows
+        assert row.processed and row.z_slice == 1
+        assert list(omero.tables[ts.table_id]["z_slice"]) == [1]
 
 
 class TestReviewCrashes:

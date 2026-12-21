@@ -146,9 +146,12 @@ def _describe(item: BatchItem) -> str:
     place = " / ".join(
         p for p in (identity.image_name, identity.well, identity.field) if p
     )
-    return (
-        f"{place} · t{unit.timepoint} c{unit.channel} z{unit.z_slice} [{unit.category}]"
+    z = (
+        f"z{unit.z_slice}"
+        if unit.z_slice >= 0
+        else f"z{unit.z_start}-{unit.z_end} {unit.projection}"
     )
+    return f"{place} · t{unit.timepoint} c{unit.channel} {z} [{unit.category}]"
 
 
 def _local_sets(home: Path) -> list[tuple[Ref, TrainingSetSummary]]:

@@ -248,6 +248,10 @@ def annotation_set(
         )
     }
     schema_fields["created"] = _aware(config.created)
+    if config.projection:  # projects every slice; sampling.z_slices is not used
+        schema_fields["sampling"] = config.sampling.model_copy(
+            update={"z_slices": bas.PlaneSelection(mode=bas.SelectionMode.all)}
+        )
     return bas.AnnotationSet(
         schema_version=SCHEMA_VERSION,
         **{k: v for k, v in schema_fields.items() if v not in (None, [], "")},
@@ -327,10 +331,14 @@ def annotation_records(rows: Sequence[Row]) -> list[bas.AnnotationRecord]:
             "input_iscc": row.input_iscc,
             "external_ids": json.dumps(external) if external else None,
         }
-        if row.is_volumetric:
+        if row.is_volumetric or row.projection in ("max", "min"):
             fields.update(z_start=_index(row.z_start), z_end=_index(row.z_end))
         else:
             fields["z_slice"] = _index(row.z_slice)
+        if row.projection:  # the schema has no field of its own for it
+            fields["transformations"] = (
+                f"projection={row.projection} z={row.z_start}-{row.z_end}"
+            )
         if row.is_patch:
             fields.update(
                 patch_x=row.patch_x,

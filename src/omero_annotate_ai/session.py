@@ -190,6 +190,7 @@ def commit_unit(
     Returns:
         True when the unit is saved (and, for OMERO sets, uploaded).
     """
+    training_set.choose_slice(annotation)  # a mask made without prepare_item
     target = mask_path(training_set.bundle_dir, annotation.annotation_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     if Path(mask_source).resolve() != target.resolve():

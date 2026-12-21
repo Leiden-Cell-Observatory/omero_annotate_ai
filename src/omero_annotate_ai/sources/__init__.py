@@ -6,6 +6,7 @@ from .base import (
     ImageSource,
     Region,
     clamp_region,
+    focus_slice,
     project,
     read_unit,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "ZarrImage",
     "ZarrImageSource",
     "clamp_region",
+    "focus_slice",
     "make_image_source",
     "project",
     "read_unit",
