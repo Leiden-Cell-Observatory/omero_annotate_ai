@@ -86,20 +86,33 @@ Cellpose 4 and 3, StarDist, uv, Inno Setup.
 `QT_QPA_PLATFORM=xcb xvfb-run -a pytest tests/ -v -m canvas`; CI runs it on Linux. `test-unit` and
 `test-gui` leave `canvas` out.
 
-- [ ] In `tools/app_spike.py`: a plain `QWidget` with a button and `napari.qt.QtViewer(ViewerModel())`,
+- [x] In `tools/app_spike.py`: a plain `QWidget` with a button and `napari.qt.QtViewer(ViewerModel())`,
   an image layer and a labels layer. Under xvfb, paint in the labels layer, save `widget.grab()` and
   `QtViewer.screenshot()`. Expected: image and paint visible, `napari.current_viewer()` is `None`.
-- [ ] In the same file: an Appose worker on the dev environment's own Python
+- [x] In the same file: an Appose worker on the dev environment's own Python
   (`appose.custom().base(sys.prefix).build().python()`) loads `hvit_t_cells`, computes an embedding of
   `skimage.data.human_mitosis()` and answers one click. Print times for load, embedding, and the median
   of 20 clicks.
-- [ ] Write the times and the screenshots' verdict under *Results* below. **If the canvas does not
+- [x] Write the times and the screenshots' verdict under *Results* below. **If the canvas does not
   render or cannot live in a plain widget: stop, report, do not continue.**
 - [ ] **[user]** Try `hvit_t_cells` on 5 real brightfield organoid images in the notebook or plugin. Are
   the outlines usable after one or two clicks?
 - [ ] Commit; open the draft PR.
 
-**Results:** (fill in)
+**Results:** (2026-12-21, cloud container: 4 CPUs, no GPU, Mesa llvmpipe under xvfb)
+
+- **Canvas: go.** `QtViewer(ViewerModel())` lives in a plain `QWidget` next to a `QPushButton`;
+  image and painted labels are visible in both `widget.grab()` and `QtViewer.screenshot()`
+  (mean grey 11 on a mostly dark nuclei image), and `napari.current_viewer()` is `None`.
+  Kept as `tests/test_app_canvas.py` (`canvas` marker, `pixi run -e dev test-canvas`, in CI on Linux).
+- **micro-SAM through Appose (CPU):** `hvit_t_cells`, worker on the dev environment's Python.
+  Load 93 s the first time (includes the weights download), embedding of
+  `human_mitosis()` (512 x 512) 1.7 s, **median of 20 clicks 60 ms, max 74 ms**, measured from
+  the app process (task round trip, mask back through shared memory). Below the 150 ms hover
+  threshold already on CPU. micro-SAM 2.0's API: `v2.util.get_sam2_model` +
+  `get_sam2_image_predictor`, `v2.util.precompute_image_embeddings` (with
+  `resolve_default_tiling`), `v2.util.set_precomputed` + `v2.prompt_based_segmentation
+  .promptable_segmentation_2d`, or `tiled_promptable_segmentation_2d` for tiled embeddings.
 
 ### Task 2: Projections and object counts in the core
 

@@ -122,6 +122,8 @@ max-line-length = 100
 # Widgets show status by printing into ipywidgets Output areas; CLI scripts print.
 "src/omero_annotate_ai/widgets/**" = ["T201"]
 ".github/scripts/**" = ["T201"]
+# Developer tools (spike, screenshots) report on the terminal.
+"tools/**" = ["T201"]
 # legacy, rewritten in 0.5.0 core PRs
 "src/omero_annotate_ai/omero/omero_functions.py" = ["T20", "BLE", "PTH", "E501", "SIM", "RET", "B"]
 
@@ -162,6 +164,7 @@ markers = [
     "docker: needs the Docker test OMERO (tests/docker-compose.yml)",
     "slow: takes longer than a few seconds",
     "napari: needs napari and a Qt binding (runs headless)",
+    "canvas: needs OpenGL (napari's canvas); run under xvfb with test-canvas",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",
@@ -251,9 +254,11 @@ omero-annotate-ai = { path = ".", editable = true }
 [tool.pixi.tasks]
 # Testing
 test = {cmd = "pytest tests/ -v"}
-test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or napari)\""}
+test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or napari or canvas)\""}
 # Qt/napari dock tests (headless); CI runs them on Linux only. Run them locally too.
-test-gui = {cmd = "pytest tests/ -v -m napari"}
+test-gui = {cmd = "pytest tests/ -v -m \"napari and not canvas\""}
+# The app's canvas (napari's vispy canvas) needs OpenGL: a virtual X display on Linux.
+test-canvas = {cmd = "xvfb-run -a pytest tests/ -v -m canvas", env = { QT_QPA_PLATFORM = "xcb" }}
 test-cov = { cmd = "pytest tests/ --cov=omero_annotate_ai --cov-report=xml" }
 
 # Git hooks (run once per clone): ruff + nbstripout on commit, and the nbstripout git

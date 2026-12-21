@@ -74,7 +74,16 @@ jobs:
     - name: napari dock tests (Linux only)
       if: matrix.os == 'ubuntu-latest'
       run: pixi run -e dev test-gui
-      
+
+    # The desktop app's canvas is napari's OpenGL canvas: a virtual X display with Mesa.
+    - name: App canvas tests (Linux only)
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0 \
+          libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+        pixi run -e dev test-canvas
+
     - name: Start test OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'
       run: pixi run start-omero
