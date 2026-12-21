@@ -12,6 +12,7 @@ than it is, so of several draws the one that shares the fewest wells is kept.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -97,6 +98,20 @@ def condition_of(image: ImageInfo, keys: Sequence[str]) -> str:
     """The image's values of the well keys, in words."""
     values = image.well_metadata
     return ", ".join(values.get(key) or f"no {key}" for key in keys)
+
+
+def one_of_each(
+    images: Sequence[ImageInfo], pick: Pick, keys: Sequence[str]
+) -> list[ImageInfo]:
+    """The picked images, ordered to see every condition before one comes again."""
+    seen: Counter[str] = Counter()
+    turns: list[tuple[int, ImageInfo]] = []
+    for image in images:
+        if image.uri in pick.plan.assignment:
+            condition = condition_of(image, keys)
+            turns.append((seen[condition], image))
+            seen[condition] += 1
+    return [image for _, image in sorted(turns, key=lambda item: item[0])]
 
 
 def per_condition(

@@ -8,6 +8,7 @@ from omero_annotate_ai.app.pick import (  # noqa: E402
     Pick,
     PickView,
     Tally,
+    one_of_each,
     per_condition,
     pick_images,
     remarks,
@@ -77,6 +78,13 @@ class TestPickImages:
     def test_too_many_images_asked(self):
         with pytest.raises(SelectionError):
             pick_images(plate(1, 1), SplitSpec(train_n=5), 0)
+
+    def test_a_look_at_every_condition_first(self):
+        images = plate(n_wells=8, fields=2)
+        pick = pick_images(images, SplitSpec(stratify_by=("Drug",), train_n=8), 0)
+        order = [i.well_metadata["Drug"] for i in one_of_each(images, pick, ["Drug"])]
+        assert len(order) == 8
+        assert set(order[:4]) == set(order[4:]) == set(DRUGS)
 
 
 class TestWords:

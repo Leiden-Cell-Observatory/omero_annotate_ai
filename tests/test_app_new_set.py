@@ -165,7 +165,8 @@ class TestCounts:
     def test_a_dataset_of_12_images_starts_at_8_2_2(self, qtbot, make):
         dialog, server = make(dataset(12))
         assert dialog.form().counts == {"training": 8, "validation": 2, "test": 2}
-        assert "12 of 12 images" in dialog.count.text()
+        assert dialog.count.text() == "All 12 images, divided at random."
+        assert dialog.sample.caption.text().startswith("img")  # called by its name
         ts = create(qtbot, dialog, server)
         training = ts.config.training
         assert (training.train_n, training.validate_n, training.test_n) == (8, 2, 2)
@@ -320,6 +321,39 @@ class TestProjection:
         dialog.projection["min"].click()
         dialog.draw_on.setCurrentIndex(0)
         assert dialog.projection["min"].isChecked()
+
+    def test_the_projection_is_chosen_with_the_arrow_keys(self, qtbot, make):
+        dialog, _ = make(dataset())
+        before = shown(dialog)
+        focus = dialog.projection["focus"]
+        assert focus.focusPolicy() & Qt.FocusPolicy.TabFocus
+        focus.setFocus()
+        qtbot.keyClick(focus, Qt.Key.Key_Right)
+        assert dialog.form().projection == "max"
+        assert shown(dialog) != before
+
+    def test_every_projection_is_pictured_on_its_button(self, make):
+        dialog, _ = make(dataset())
+        size = new_set.PICTURE
+        pictures = {
+            how: button.icon().pixmap(size).toImage()
+            for how, button in dialog.projection.items()
+        }
+        assert all(not picture.isNull() for picture in pictures.values())
+        assert pictures["focus"] != pictures["max"] != pictures["min"]
+        dialog.draw_on.setCurrentIndex(1)  # not read yet: no picture of the other one
+        assert dialog.projection["max"].icon().pixmap(size).toImage() != pictures["max"]
+
+    def test_another_image_is_a_picked_one_of_another_condition(self, qtbot, make):
+        dialog, server = make(plate(n_wells=24, size_z=5))
+        picked = dialog.pick.plan.assignment
+        seen = []
+        for _ in range(3):
+            qtbot.waitUntil(lambda: dialog.sample.stack(0) is not None, timeout=5000)
+            seen.append(dialog.sample.caption.text())
+            dialog.another.click()
+        assert {drug for drug in DRUGS for text in seen if drug in text} == set(DRUGS)
+        assert {f"omero:image:{read[1]}" for read in server.source.reads} <= set(picked)
 
     @pytest.mark.parametrize(
         ("name", "bright", "how"),

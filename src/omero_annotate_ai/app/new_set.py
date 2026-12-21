@@ -14,7 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from qtpy.QtCore import Qt, QTimer, Signal
+from qtpy.QtCore import QSize, Qt, QTimer, Signal
+from qtpy.QtGui import QColor, QIcon, QPixmap
 from qtpy.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -52,16 +53,19 @@ from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
+from . import theme
 from .pick import (
     SEEDS,
     WELL,
     Pick,
     PickView,
+    condition_of,
+    one_of_each,
     per_condition,
     pick_images,
     remarks,
 )
-from .sample import ON_TOP_COLORMAPS, SampleView
+from .sample import ON_TOP_COLORMAPS, SampleView, blend, to_qimage
 from .window import MessageLine, sentence
 
 if TYPE_CHECKING:
@@ -75,6 +79,8 @@ PROJECTION_LABELS: tuple[tuple[Projection, str, str], ...] = (
     ("max", "Maximum", "The brightest value of the stack at every pixel"),
     ("min", "Minimum", "The darkest value of the stack at every pixel"),
 )
+PICTURE = QSize(132, 99)
+"""Size of the picture on a projection's button."""
 _TRANSMITTED = re.compile(
     r"bright|trans|phase|\b(bf|tl|dic|ph\d?)\b", re.IGNORECASE | re.ASCII
 )
@@ -239,6 +245,7 @@ class NewSetDialog(QDialog):
         self._projection_chosen = False
         self._is_stack = False
         self.pick: Pick | None = None
+        self._sample_at = 0
         self._first_seed = secrets.randbelow(SEEDS)
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
@@ -260,7 +267,8 @@ class NewSetDialog(QDialog):
         layout.addLayout(columns, 1)
         layout.addWidget(self.message)
         layout.addWidget(self._build_bottom())
-        self.resize(1160, 740)
+        room = window.screen().availableSize()
+        self.resize(min(1160, room.width() - 40), min(740, room.height() - 60))
 
         self._show_found(None)
         self.browser.picked.connect(self._picked)
@@ -333,6 +341,12 @@ class NewSetDialog(QDialog):
         self.on_top_label = QLabel("Show on top")
         self.sample = SampleView(self._run_sample)
         self.sample.ready.connect(self._sample_ready)
+        self.another = QPushButton("Another image")
+        self.another.setProperty("role", "link")
+        self.another.setToolTip(
+            "Goes through the picked images, a different condition each time"
+        )
+        self.another.clicked.connect(self._next_sample)
         self.projection: dict[Projection, QToolButton] = {}
         self._projections = QButtonGroup(self)
         self._projections.setExclusive(True)
@@ -343,6 +357,8 @@ class NewSetDialog(QDialog):
             button.setText(label)
             button.setToolTip(tip)
             button.setCheckable(True)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setIconSize(PICTURE)
             button.clicked.connect(lambda _=False, h=how: self._choose_projection(h))
             self._projections.addButton(button)
             self.projection[how] = button
@@ -369,6 +385,7 @@ class NewSetDialog(QDialog):
         tops.addWidget(self.on_top, 1)
         column.addLayout(tops)
         column.addWidget(self.sample, 1)
+        self.sample.add_beside_caption(self.another)
         column.addWidget(self.projection_box)
         return right
 
@@ -532,6 +549,7 @@ class NewSetDialog(QDialog):
         self.found = found
         if found is None:
             self.sample.clear("Pick images to see one of them here.")
+            self.another.hide()
             self._set_stack(1)
             self._update()
             return
@@ -541,8 +559,8 @@ class NewSetDialog(QDialog):
         self._wells_changed()
         self._set_stack(found.size_z)
         self._suggest_projection()
-        if found.images:
-            self._open_sample(found.images[0])
+        self._sample_at = -1
+        self._next_sample()
 
     def _fill_spread(self, found: Found | None) -> None:
         for box in (self.spread, self.spread_too):
@@ -617,6 +635,7 @@ class NewSetDialog(QDialog):
         self._label = index
         self._sync_channels()
         self._suggest_projection()
+        self._show_projections()
 
     def _sync_channels(self) -> None:
         """The check boxes and the sample for the channel that is drawn on."""
@@ -684,16 +703,49 @@ class NewSetDialog(QDialog):
             return None
         return next(how for how, b in self.projection.items() if b.isChecked())
 
-    def _open_sample(self, image: ImageInfo) -> None:
+    def _next_sample(self) -> None:
+        self._sample_at += 1
+        self._open_sample()
+
+    def _open_sample(self) -> None:
+        """Show an image that will be outlined (or any, as long as none are picked)."""
+        keys = [key for key in self.stratify_by() if key != WELL]
+        images = self.images()
+        if self.pick is not None:
+            images = one_of_each(images, self.pick, keys)
+        self.another.setVisible(len(images) > 1)
+        if not images:
+            return
+        image = images[self._sample_at % len(images)]
         image_id = parse_omero_uri(image.uri)
         if image_id is None:
             return
-        label = f"Well {image.well}" if image.well else f"Image {image_id}"
+        place = f"Well {image.well}" if image.well else ""  # else the image's name
+        label = ", ".join(filter(None, (place, condition_of(image, keys))))
         self.sample.open(OmeroImageSource(self.window_.conn), image_id, label)
+        self._show_projections()
 
     def _sample_ready(self, channel: int) -> None:
-        if channel == self._label:
-            self._suggest_projection()
+        if channel != self._label:
+            return
+        self._suggest_projection()
+        self._show_projections()
+
+    def _show_projections(self) -> None:
+        """The same detail of the sample on every projection's button."""
+        stack = self.sample.stack(self._label)
+        for how, button in self.projection.items():
+            picture = QPixmap(PICTURE)
+            picture.fill(QColor(theme.STAGE))
+            if stack is not None and how in stack.planes:
+                x, y, width, height = stack.detail
+                part = stack.planes[how][y : y + height, x : x + width]
+                picture = QPixmap.fromImage(to_qimage(blend(part, []))).scaled(
+                    PICTURE,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            button.setIcon(QIcon(picture))
 
     # --- the counts in words --------------------------------------------------------------
 
@@ -704,7 +756,10 @@ class NewSetDialog(QDialog):
         self.make.setEnabled(self.found is not None and not self._making)
         self._pick()
         on_plate = self.found is not None and bool(self.found.wells)
-        self.others.setVisible(self.pick is not None)
+        some = self.pick is not None and len(self.pick.plan.assignment) < len(
+            self.images()
+        )
+        self.others.setVisible(some)
         self.pick_view.setVisible(self.pick is not None and on_plate)
         if self.found is None:
             self.count.setText("")
@@ -713,7 +768,10 @@ class NewSetDialog(QDialog):
         if wanted > available:
             self.count.setText(self._too_many(available))
             return
-        text = f"{wanted} of {available} images, picked at random"
+        if wanted < available:
+            text = f"{wanted} of {available} images, picked at random"
+        else:
+            text = f"All {available} images, divided at random"
         if keys := ["the wells" if k == WELL else k for k in self.stratify_by()]:
             text += f" and spread over {' and '.join(keys)}"
         text += "."
@@ -833,6 +891,11 @@ class NewSetDialog(QDialog):
             return
         self.sample.clear("")  # leaves the IO worker to the new set
         self._set_making(True)
+        self.message.show_text(
+            "Making the set. A full plate can take a minute."
+            if config.omero.container_type in WELL_CONTAINERS
+            else ""
+        )
         conn, home = self.window_.conn, self.window_.home
 
         def made(ts: TrainingSet) -> None:
@@ -842,7 +905,7 @@ class NewSetDialog(QDialog):
 
         def failed(_: BaseException) -> None:
             self._set_making(False)
-            self._open_sample(self.images()[0])
+            self._open_sample()
 
         self._run(
             lambda: TrainingSet.create(config, conn, home=home),

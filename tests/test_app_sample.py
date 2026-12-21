@@ -54,6 +54,17 @@ class TestPixels:
         assert not sample.prepare(nuclei).bright_background
         assert sample.prepare(5000 - nuclei).bright_background
 
+    def test_projections_are_compared_where_there_is_detail(self):
+        volume = np.zeros((2, 90, 120), np.uint16)
+        volume[0, 60:80, 80:110] = np.indices((20, 30)).sum(0) % 2 * 900
+        x, y, width, height = sample.prepare(volume).detail
+        assert (width, height) == (40, 30)
+        assert x <= 80 and x + width >= 110 and y <= 60 and y + height >= 80
+
+    def test_a_very_small_image_has_a_detail_too(self):
+        x, y, width, height = sample.prepare(np.zeros((2, 1, 2), np.uint8)).detail
+        assert (x, y) == (0, 0) and width >= 1 and height == 1
+
     def test_channels_on_top_are_added_in_their_colour(self):
         base, top = np.zeros((2, 2), np.uint8), np.full((2, 2), 200, np.uint8)
         r, g, b = sample.blend(base, [(top, "green")])[0, 0]

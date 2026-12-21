@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 from qtpy.QtCore import QRectF, Signal
 from qtpy.QtGui import QColor, QImage, QPainter
-from qtpy.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ..sources.base import PROJECTIONS, ImageMeta, ImageSource, Region, project
 from . import theme
@@ -52,6 +52,9 @@ class Stack:
     planes: dict[str, np.ndarray]
     sharpest: int = 0
     bright_background: bool = False
+    detail: tuple[int, int, int, int] = (0, 0, 0, 0)
+    """``(x, y, width, height)`` in the planes with the most to see, to compare the
+    projections by."""
 
 
 @dataclass
@@ -112,7 +115,23 @@ def prepare(volume: np.ndarray) -> Stack:
             same = (i for i, z in enumerate(volume) if np.array_equal(z, plane))
             sharpest = next(same, 0)
         planes[how] = for_screen(plane)
-    return Stack(planes, sharpest, bright)
+    return Stack(planes, sharpest, bright, busiest_part(planes["focus"]))
+
+
+def busiest_part(plane: np.ndarray) -> tuple[int, int, int, int]:
+    """The 4:3 part, a third of the image high, with the most fine detail."""
+    height = max(1, min(plane.shape[0], plane.shape[1] * 3 // 4) // 3)
+    width = max(1, height * 4 // 3)
+    edges = np.abs(cv2.Laplacian(plane, cv2.CV_32F))
+    summed = cv2.integral(edges)
+    parts = (
+        summed[height:, width:]
+        - summed[:-height, width:]
+        - summed[height:, :-width]
+        + summed[:-height, :-width]
+    )
+    y, x = np.unravel_index(int(np.argmax(parts)), parts.shape)
+    return int(x), int(y), width, height
 
 
 def blend(base: np.ndarray, on_top: Sequence[tuple[np.ndarray, str]]) -> np.ndarray:
@@ -184,7 +203,12 @@ class SampleView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
         layout.addWidget(self.picture, 1)
-        layout.addWidget(self.caption)
+        self._below = QHBoxLayout()
+        self._below.addWidget(self.caption, 1)
+        layout.addLayout(self._below)
+
+    def add_beside_caption(self, widget: QWidget) -> None:
+        self._below.addWidget(widget)
 
     # --- what to show ---------------------------------------------------------------
 
@@ -196,7 +220,7 @@ class SampleView(QWidget):
         self.caption.setText(text)
 
     def open(self, source: ImageSource, image_id: int, label: str) -> None:
-        """Read and show another image, told apart in the caption by ``label``."""
+        """Read and show another image, called ``label`` (or by its name)."""
         self.clear()
         self._image = _Image(source, image_id, label)
         self._continue()
@@ -273,9 +297,10 @@ class SampleView(QWidget):
     def _words(self, image: _Image, stack: Stack | None) -> str:
         if image.meta is None:
             return "Reading the sample image"
+        name = image.label or image.meta.name
         if self._channel >= image.meta.size_c:
-            return f"{image.label} has no channel {self._channel + 1}."
-        parts = [image.label]
+            return f"{name} has no channel {self._channel + 1}."
+        parts = [name]
         size_z = image.meta.size_z
         if stack is not None and size_z > 1 and self._projection == "focus":
             parts.append(f"slice {stack.sharpest + 1} of {size_z}")
