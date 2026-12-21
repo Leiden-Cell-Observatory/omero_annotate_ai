@@ -124,7 +124,7 @@ def save_for_cellprofiler(
                 if change is not None:
                     raise IntegrityError(
                         f"Images on the server no longer match what was outlined: "
-                        f"{change}. Nothing was saved."
+                        f"{change}. No load_data.csv was written."
                     )
             record[f"Image_FileName_{name}"] = _write(
                 folder, f"{row.annotation_id}_{name}.tif", pixels
@@ -313,7 +313,7 @@ def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:
     if row.mask_digest and pixel_digest(mask) != row.mask_digest:
         raise IntegrityError(
             f"The outlines of {row.image_name} no longer match what was saved "
-            f"({row.annotation_id}). Nothing was saved."
+            f"({row.annotation_id}). No load_data.csv was written."
         )
     mask = np.squeeze(mask)
     if mask.shape != np.squeeze(np.empty(shape, bool)).shape:
