@@ -13,6 +13,28 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import ndimage
 
+_LARGEST_ID = 2**31
+"""Labels with an ID above this are renumbered, so new IDs always fit in uint32."""
+
+
+def _whole(labels: np.ndarray) -> None:
+    """Refuse values that are no labels (negative, fractional, NaN, infinite)."""
+    if labels.dtype.kind == "f" and not (
+        np.isfinite(labels).all() and np.array_equal(labels, np.floor(labels))
+    ):
+        raise ValueError("Labels must be whole numbers, 0 for background")
+    if labels.size and labels.min() < 0:
+        raise ValueError("Labels must be whole numbers from 0, not negative")
+
+
+def _as_labels(labels: np.ndarray, largest: int) -> np.ndarray:
+    """A uint32 copy in C order, renumbered from 1 when an ID is above ``largest``."""
+    _whole(labels)
+    if labels.max() > largest:
+        values, position = np.unique(labels, return_inverse=True)
+        labels = position.reshape(labels.shape) + int(values[0] != 0)
+    return np.array(labels, dtype=np.uint32, order="C")
+
 
 @dataclass(frozen=True, slots=True)
 class _Change:
@@ -27,13 +49,10 @@ class Objects:
     def __init__(
         self, shape: tuple[int, int], labels: np.ndarray | None = None
     ) -> None:
-        if labels is not None and labels.shape != shape:
-            raise ValueError(f"Labels of shape {labels.shape} for an image of {shape}")
-        self._labels = (
-            np.zeros(shape, np.uint32)
-            if labels is None
-            else np.asarray(labels).astype(np.uint32, copy=True)
-        )
+        # Always C-contiguous: every change goes through a flat view of it.
+        self._labels = np.zeros(shape, np.uint32)
+        if labels is not None:
+            self._labels = _as_labels(self._fitting(labels), _LARGEST_ID)
         self._undo: list[_Change] = []
         self._redo: list[_Change] = []
         self._next = int(self._labels.max()) + 1
@@ -77,7 +96,7 @@ class Objects:
     def add(self, mask: np.ndarray) -> int:
         """Add ``mask`` as a new object where there is none yet; returns its ID, or 0
         when nothing of it is on background. Never overwrites another object."""
-        index = np.flatnonzero(np.asarray(mask, bool) & (self._labels == 0))
+        index = np.flatnonzero(self._mask(mask) & (self._labels == 0))
         if index.size == 0:
             return 0
         object_id = self._new_id()
@@ -88,7 +107,7 @@ class Objects:
         """Cut ``mask`` out of object ``object_id`` (Alt-click); it keeps its ID."""
         if object_id == 0:
             return
-        index = np.flatnonzero(np.asarray(mask, bool) & (self._labels == object_id))
+        index = np.flatnonzero(self._mask(mask) & (self._labels == object_id))
         self._apply(index, np.zeros(index.size, np.uint32))
 
     def remove(self, object_id: int) -> None:
@@ -102,11 +121,8 @@ class Objects:
         """Add a model's objects where there are none: an object is skipped when less
         than ``min_free`` of it lies on background, else its free part is added.
         Returns the number added; one undo removes them all."""
-        labels = np.asarray(labels)
-        if labels.shape != self._labels.shape:
-            raise ValueError(
-                f"Proposal of shape {labels.shape} for an image of {self.shape}"
-            )
+        # find_objects makes a list as long as the largest ID.
+        labels = _as_labels(self._fitting(labels), largest=2**20)
         width = self._labels.shape[1]
         indices: list[np.ndarray] = []
         values: list[np.ndarray] = []
@@ -132,8 +148,11 @@ class Objects:
     def record_stroke(self, before: np.ndarray, after: np.ndarray) -> None:
         """Take over a brush or erase stroke drawn on a copy of the labels: the
         pixels that differ between ``before`` and ``after``."""
-        index = np.flatnonzero(np.asarray(before) != np.asarray(after))
-        new = np.asarray(after).ravel()[index].astype(np.uint32)
+        before, after = self._fitting(before), self._fitting(after)
+        index = np.flatnonzero(before != after)
+        new = after.ravel()[index]
+        _whole(new)
+        new = new.astype(np.uint32)
         if new.size:
             self._next = max(self._next, int(new.max()) + 1)
         self._apply(index, new)
@@ -159,6 +178,19 @@ class Objects:
         self._count = None
 
     # --- helpers ----------------------------------------------------------------
+
+    def _fitting(self, array: np.ndarray) -> np.ndarray:
+        """``array`` if it has this image's shape (never broadcast)."""
+        array = np.asarray(array)
+        if array.shape != self._labels.shape:
+            raise ValueError(
+                f"An array of shape {array.shape} does not fit this image of shape "
+                f"{self._labels.shape}"
+            )
+        return array
+
+    def _mask(self, mask: np.ndarray) -> np.ndarray:
+        return self._fitting(mask).astype(bool)
 
     def _new_id(self) -> int:
         object_id = self._next

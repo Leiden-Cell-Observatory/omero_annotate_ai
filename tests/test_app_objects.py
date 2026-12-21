@@ -176,3 +176,79 @@ class TestHistory:
         objects.remove(4)
         objects.cut(1, box((10, 10), 0, 0, 3, 3))
         assert not objects.can_undo
+
+
+class TestArraysFromElsewhere:
+    """Labels and masks from files and models: any memory order, type or numbering."""
+
+    @pytest.mark.parametrize("order", ["C", "F"])
+    def test_edits_on_transposed_labels_are_kept(self, order):
+        start = np.zeros((6, 4), np.uint32, order=order)
+        start[0, 0] = 3
+        objects = Objects((6, 4), start)
+        added = objects.add(box((6, 4), 2, 1, 5, 3))
+        assert (objects.labels[2:5, 1:3] == added).all() and objects.count == 2
+        objects.undo()
+        assert np.array_equal(objects.labels, start)
+        objects.redo()
+        assert objects.at(2, 1) == added
+        objects.remove(3)
+        assert objects.at(0, 0) == 0
+
+    def test_a_transposed_stroke_lands_where_it_was_drawn(self):
+        objects = Objects((6, 4))
+        after = np.zeros((4, 6), np.uint32)
+        after[1, 5] = 2
+        objects.record_stroke(objects.labels.copy(), after.T)
+        assert objects.at(5, 1) == 2 and objects.count == 1
+
+    def test_ids_too_large_for_the_label_image_stay_apart(self):
+        start = np.zeros((4, 4), np.int64)
+        start[0, 0], start[1, 1], start[3, 3] = 5, 2**32 + 5, 2**40
+        objects = Objects((4, 4), start)
+        assert objects.count == 3
+        assert len({objects.at(0, 0), objects.at(1, 1), objects.at(3, 3)}) == 3
+
+    def test_the_largest_id_leaves_room_for_new_ones(self):
+        start = np.zeros((4, 4), np.uint32)
+        start[0, 0] = 2**32 - 1
+        objects = Objects((4, 4), start)
+        added = objects.add(box((4, 4), 2, 2, 3, 3))
+        assert added and objects.at(2, 2) == added and objects.count == 2
+
+    @pytest.mark.parametrize("bad", [-1, 0.5, np.nan, np.inf])
+    def test_values_that_are_no_labels_are_refused(self, bad):
+        labels = np.zeros((4, 4), np.float64)
+        labels[0, 0] = bad
+        with pytest.raises(ValueError, match="whole numbers"):
+            Objects((4, 4), labels)
+        with pytest.raises(ValueError, match="whole numbers"):
+            Objects((4, 4)).add_proposal(labels)
+        objects = Objects((4, 4))
+        with pytest.raises(ValueError, match="whole numbers"):
+            objects.record_stroke(objects.labels.copy(), labels)
+        assert objects.count == 0 and not objects.can_undo
+
+    @pytest.mark.parametrize(
+        ("dtype", "ids"),
+        [(np.int64, (3_000_000_000, 2**40)), (np.float32, (1, 2)), (bool, (1, 1))],
+    )
+    def test_a_proposal_of_any_type_and_numbering(self, dtype, ids):
+        proposal = np.zeros((8, 8), dtype)
+        proposal[0:2, 0:2], proposal[5:7, 5:7] = ids
+        objects = Objects((8, 8))
+        assert objects.add_proposal(proposal) == len(set(ids))
+        assert objects.count == len(set(ids))
+        assert objects.at(1, 1) and objects.at(6, 6) and not objects.at(3, 3)
+
+    def test_masks_of_another_shape_are_refused(self):
+        objects = Objects((5, 5))
+        added = objects.add(box((5, 5), 0, 0, 2, 2))
+        for wrong in (np.ones((1, 5), bool), np.ones((6, 6), bool)):
+            with pytest.raises(ValueError, match="shape"):
+                objects.add(wrong)
+            with pytest.raises(ValueError, match="shape"):
+                objects.cut(added, wrong)
+            with pytest.raises(ValueError, match="shape"):
+                objects.record_stroke(objects.labels, wrong)
+        assert objects.count == 1
