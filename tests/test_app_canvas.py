@@ -10,7 +10,7 @@ pytest.importorskip("napari")
 pytest.importorskip("pytestqt")
 
 from qtpy.QtCore import QEvent, QPointF, Qt  # noqa: E402
-from qtpy.QtGui import QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
+from qtpy.QtGui import QFocusEvent, QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
 from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import canvas as canvas_module  # noqa: E402
@@ -527,6 +527,24 @@ class TestSpace:
         key(page.canvas, TYPES.KeyPress, Qt.Key.Key_Space, " ")
         assert page.keys == [Qt.Key.Key_N]
         page.canvas.close()
+
+
+class TestHiding:
+    def test_objects_are_hidden_while_h_is_held(self, canvas):
+        canvas.show_image(image(), {}, {})
+        canvas.show_labels(np.ones((200, 300), np.uint32))
+        key(canvas, TYPES.KeyPress, Qt.Key.Key_H, "h")
+        assert not is_pink(pixels(canvas)).any()
+        key(canvas, TYPES.KeyRelease, Qt.Key.Key_H, "h")
+        assert is_pink(pixels(canvas)).any()
+
+    def test_objects_come_back_when_the_window_loses_the_keyboard(self, canvas):
+        canvas.show_image(image(), {}, {})
+        canvas.show_labels(np.ones((200, 300), np.uint32))
+        key(canvas, TYPES.KeyPress, Qt.Key.Key_H, "h")
+        event = QFocusEvent(TYPES.FocusOut)
+        QApplication.sendEvent(canvas.focusProxy(), event)
+        assert is_pink(pixels(canvas)).any()
 
 
 class TestClosing:

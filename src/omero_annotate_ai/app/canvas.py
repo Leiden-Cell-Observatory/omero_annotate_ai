@@ -6,8 +6,8 @@ napari draws the image and the channels on top of it (contrast, colormaps, image
 any size). The objects are drawn by :class:`_ObjectsVisual`, one shader over the label
 image: outlines have the same width on screen at every zoom, selecting an object or
 moving the outline under the mouse uploads nothing, and a change to the labels uploads
-only the pixels that changed. The mouse and the space bar are handled here; napari's
-own mouse and key bindings never see an event.
+only the pixels that changed. The mouse and two keys that are held (space to pan, H to
+hide the objects) are handled here; napari's own bindings never see an event.
 
 Positions: napari puts the centre of the first pixel at (0, 0). The signals give whole
 pixels, so ``int(y), int(x)`` indexes the image.
@@ -423,7 +423,7 @@ class Canvas(QWidget):
     # --- mouse and keys ---------------------------------------------------------
 
     def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:  # noqa: N802
-        """Handles the mouse and the space bar; everything else goes to the page."""
+        """Handles the mouse, space and H; everything else goes to the page."""
         if watched is not self._native or event is None:
             return False
         kind, e = event.type(), event
@@ -437,11 +437,15 @@ class Canvas(QWidget):
         elif kind == types.Wheel:
             self._zoom_at(e.position(), ZOOM_STEP ** (e.angleDelta().y() / 120))
         elif kind in (types.KeyPress, types.KeyRelease):
-            if e.key() != Qt.Key.Key_Space:
+            if e.key() not in (Qt.Key.Key_Space, Qt.Key.Key_H):
                 e.ignore()  # goes on to the page
                 return True
-            if not e.isAutoRepeat():
+            if e.isAutoRepeat():
+                pass
+            elif e.key() == Qt.Key.Key_Space:
                 self._hold_space(kind == types.KeyPress)
+            else:  # the bare image for as long as H is held, to check the edges
+                self._objects.visible = kind == types.KeyRelease
         else:
             # Another screen may have other pixels.
             self._objects.set(ratio=self._native.devicePixelRatioF())
@@ -455,6 +459,7 @@ class Canvas(QWidget):
                 self._track_mouse()
             elif kind == types.FocusOut:
                 self._hold_space(False)
+                self._objects.visible = True
             return False
         event.accept()
         return True
