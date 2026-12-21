@@ -685,9 +685,8 @@ class SimpleOMEROConnection:
         ]
         return servers
 
-    def forget_server(self, server: KnownServer) -> None:
+    def forget_server(self, server: KnownServer) -> bool:
         """Remove the server from the history and forget its saved login (that also
-        ends the login's session on the server)."""
+        ends the login's session on the server; returns whether it did)."""
         self.delete_connection(server.host, server.username)
-        if server.login is not None:
-            forget_login(server.login)
+        return server.login is not None and forget_login(server.login)

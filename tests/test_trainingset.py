@@ -9,7 +9,7 @@ import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
-from omero_annotate_ai.errors import ConfigError, SelectionError
+from omero_annotate_ai.errors import ConfigError, NoWriteAccess, SelectionError
 from omero_annotate_ai.trainingset import TrainingSet, summarize
 from tests.fakes import FakeImageSource, annotate, create_set, omero_set, reopen
 
@@ -666,3 +666,35 @@ class TestProjection:
         assert annotate(ts) == 2
         assert all(r.processed and r.n_objects == 1 for r in ts.rows)
         assert len(omero.labels) == 2
+
+
+class TestReadOnly:
+    """A colleague in a read-only or read-annotate group: look, write nothing."""
+
+    def opened_by_ben(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        omero.writers = ()
+        ts = create_set(config, source, omero, tmp_path / "a")
+        return ts, reopen(ts, source, omero, user="ben", home=tmp_path / "b"), omero
+
+    def test_opens_without_writing_anything(self, tmp_path):
+        ts, ben, omero = self.opened_by_ben(tmp_path)
+        assert ben.read_only and not ts.read_only
+        assert [r.annotation_id for r in ben.rows] == [r.annotation_id for r in ts.rows]
+        assert not (tmp_path / "b").exists()
+        assert omero.calls.get("cells", 0) == 0
+
+    def test_a_session_is_refused_in_one_sentence(self, tmp_path):
+        _, ben, omero = self.opened_by_ben(tmp_path)
+        published = len(omero.configs)
+        with pytest.raises(NoWriteAccess, match="can look at fake_set, but not"):
+            ben.start_session()
+        assert len(omero.configs) == published
+
+    def test_refresh_shows_what_the_owner_did(self, tmp_path):
+        ts, ben, _ = self.opened_by_ben(tmp_path)
+        annotate(ts)
+        ben.refresh(sessions=True)
+        assert all(r.processed for r in ben.rows)
+        assert [s.user for s in ben.config.sessions] == ["tester"]
+        assert not (tmp_path / "b").exists()

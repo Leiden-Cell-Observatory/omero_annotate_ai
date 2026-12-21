@@ -6,7 +6,9 @@ useful across different workflows and not specific to micro-SAM annotation.
 """
 
 import logging
-from typing import Any
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import dask.array as da
 import numpy as np
@@ -340,8 +342,8 @@ _SYSTEM_GROUPS = {"system", "user", "guest"}
 MIHCSME_WELL_NS = "MIHCSME/AssayConditions"
 
 
-def list_groups(conn) -> list[tuple[str, int]]:
-    """``(name, id)`` of the groups the user can browse, sorted by name.
+def browsable_groups(conn: Any) -> list[Any]:
+    """The groups the user can browse, sorted by name.
 
     An administrator sees every group, others the groups they are a member of.
     """
@@ -350,10 +352,73 @@ def list_groups(conn) -> list[tuple[str, int]]:
         if conn.isAdmin()
         else conn.getGroupsMemberOf()
     )
+    found = {g.getId(): g for g in groups if g.getName() not in _SYSTEM_GROUPS}
+    return sorted(found.values(), key=lambda g: g.getName().lower())
+
+
+def list_groups(conn) -> list[tuple[str, int]]:
+    """``(name, id)`` of the groups the user can browse, sorted by name."""
+    return [(g.getName(), g.getId()) for g in browsable_groups(conn)]
+
+
+Sharing = Literal["private", "look", "write"]
+"""What members of a group can do with each other's sets."""
+
+
+def group_sharing(group: Any) -> Sharing:
+    """What an OMERO group's permissions mean for working together on a set.
+
+    A set is worked on by updating its table, which only a read-write group allows:
+    in a read-annotate group members can add their own outlines to an image, but
+    not claim it or record it in the table.
+    """
+    permissions = group.getDetails().getPermissions()
+    if permissions.isGroupWrite():
+        return "write"
+    return "look" if permissions.isGroupRead() else "private"
+
+
+@dataclass(frozen=True, slots=True)
+class SetAccess:
+    """What the logged-in user, and the others in the group, can do with a set."""
+
+    write: bool
+    mine: bool
+    owner: str
+    group: str
+    sharing: Sharing
+
+
+def set_access(conn: Any, table_id: int, image_id: int | None = None) -> SetAccess:
+    """Who may outline in the set of a tracking table (read-only).
+
+    Writing takes the right to change the table and to annotate its images
+    (``image_id``: one of them). OMERO computes both for the logged-in user.
+
+    Raises:
+        ValueError: The table does not exist or is not visible to this user.
+    """
+    table = conn.getObject("FileAnnotation", int(table_id))
+    if table is None:
+        raise ValueError(f"Tracking table {table_id} not found (or not visible to you)")
+    image = None if image_id is None else conn.getObject("Image", int(image_id))
+    owner, group = table.getOwner(), table.getDetails().getGroup()
+    return SetAccess(
+        write=bool(table.canEdit() and (image is None or image.canAnnotate())),
+        mine=owner.getId() == conn.getUserId(),
+        owner=owner.getFullName() or owner.getName(),
+        group=group.getName(),
+        sharing=group_sharing(group),
+    )
+
+
+def full_names(conn: Any, users: Iterable[str]) -> dict[str, str]:
+    """The full names of OMERO login names (only those found, with a full name)."""
     found = {
-        (g.getName(), g.getId()) for g in groups if g.getName() not in _SYSTEM_GROUPS
+        user: conn.getObject("Experimenter", attributes={"omeName": user})
+        for user in users
     }
-    return sorted(found, key=lambda item: item[0].lower())
+    return {u: e.getFullName() for u, e in found.items() if e and e.getFullName()}
 
 
 def list_group_members(conn, group_id: int) -> list[tuple[str, int]]:

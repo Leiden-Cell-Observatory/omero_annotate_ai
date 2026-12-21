@@ -49,7 +49,9 @@ def server_label(host: str, port: int | None, username: str) -> str:
 class LoginDialog(QDialog):
     connected = Signal()
 
-    def __init__(self, window: MainWindow, host: str | None = None) -> None:
+    def __init__(
+        self, window: MainWindow, host: str | None = None, user: str | None = None
+    ) -> None:
         super().__init__(window)
         self.window_ = window
         self.setWindowTitle("Log in to OMERO")
@@ -99,10 +101,10 @@ class LoginDialog(QDialog):
         layout.addWidget(self.error)
         layout.addLayout(buttons)
 
-        self._fill_servers(host)
+        self._fill_servers(host, user)
         self.server.currentIndexChanged.connect(self._server_chosen)
 
-    def _fill_servers(self, host: str | None) -> None:
+    def _fill_servers(self, host: str | None, user: str | None) -> None:
         self.server.addItem("New server", None)
         servers = SimpleOMEROConnection().known_servers()
         for known in servers:
@@ -110,9 +112,17 @@ class LoginDialog(QDialog):
         chosen = 1 if servers else 0
         if host is not None:
             wanted = split_host(host)[0]
-            chosen = next((i + 1 for i, s in enumerate(servers) if s.host == wanted), 0)
+            chosen = next(
+                (
+                    i + 1
+                    for i, s in enumerate(servers)
+                    if s.host == wanted and user in (None, s.username)
+                ),
+                0,
+            )
             if chosen == 0:
                 self.host.setText(host)
+                self.user.setText(user or "")
         self.server.setCurrentIndex(chosen)
         self._server_chosen()
 

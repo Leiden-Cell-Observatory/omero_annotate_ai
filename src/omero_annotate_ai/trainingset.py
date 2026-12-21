@@ -42,6 +42,7 @@ from .bundle import (
 from .core.annotation_config import AnnotationConfig, SessionRecord
 from .errors import (
     ConfigError,
+    NoWriteAccess,
     OmeroAnnotateAIError,
     SelectionError,
     TableReadError,
@@ -59,6 +60,7 @@ from .omero import omero_functions, tracking_table
 from .omero._untyped import ezomero
 from .omero.omero_functions import create_tracking_table as create_omero_tracking_table
 from .omero.omero_functions import replace_table_config
+from .omero.omero_utils import SetAccess, set_access
 from .omero.simple_connection import ensure_connected
 from .omero.tracking_table import is_supported, tag_for
 from .planning import (
@@ -169,6 +171,10 @@ class OmeroWrites:
         """The set's one config YAML on OMERO, or None if it has none."""
         return omero_functions.find_annotation_config_for_table(conn, table_id)
 
+    def access(self, conn: Any, table_id: int, image_id: int | None) -> SetAccess:
+        """What this user and the group can do with the set."""
+        return set_access(conn, table_id, image_id)
+
     def upload_label(
         self, conn: Any, image_id: int | None, label_img: np.ndarray, **fields: Any
     ) -> int:
@@ -270,6 +276,8 @@ class TrainingSet:
         self.cancel = cancel
         self._bundle = bundle
         self._batches_run = 0
+        # What this user may do with the set on OMERO; known once it is opened.
+        self.access: SetAccess | None = None
         # Notes set here on sessions of other computers, kept over their copy on
         # OMERO until published (see _merge_remote_config).
         self._note_edits: dict[int, str] = {}
@@ -309,6 +317,11 @@ class TrainingSet:
     def is_local(self) -> bool:
         """Whether the set is kept only in its folder (``storage: local``)."""
         return self._config.storage == "local"
+
+    @property
+    def read_only(self) -> bool:
+        """Whether this OMERO user may only look at the set."""
+        return self.access is not None and not self.access.write
 
     @property
     def annotation_type(self) -> str:
@@ -1101,11 +1114,12 @@ class TrainingSet:
         if self.conn is not None:
             ensure_connected(self.conn)
 
-    def refresh(self) -> None:
+    def refresh(self, *, sessions: bool = False) -> None:
         """Take over what other computers saved meanwhile (OMERO sets).
 
         Units another session annotated (or reviewed: a newer label file) get the
         table's row; rows another computer added are appended; claims are updated.
+        ``sessions=True`` also reads the session records and notes they published.
         """
         if self.is_local or self.table_id is None:
             return
@@ -1122,7 +1136,10 @@ class TrainingSet:
             else:
                 row.claimed_by, row.claimed_at = theirs.claimed_by, theirs.claimed_at
         self.rows.extend(remote.values())
-        self.save_local_table()
+        if sessions:
+            self._merge_remote_config()
+        if not self.read_only:
+            self.save_local_table()
 
     def publish_config(self) -> int | None:
         """Replace the set's one config YAML on OMERO with the local one.
@@ -1228,7 +1245,8 @@ class TrainingSet:
 
         For OMERO sets the rows come from the tracking table and the set is
         repaired (:meth:`reconcile`) before it is returned. Sessions an earlier
-        run left open are closed as ``interrupted``.
+        run left open are closed as ``interrupted``. A set this user may only look
+        at opens as it is (:attr:`read_only`).
 
         Raises:
             ConfigError: The set has no config (on OMERO or in its folder).
@@ -1278,6 +1296,9 @@ class TrainingSet:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
             ts.rows = ts._read_table_rows(ts.table_id)
+            ts.access = writes.access(conn, ts.table_id, ts.rows[0].image_id)
+            if ts.read_only:  # nothing here may be written: no repair, no claims
+                return ts
             local_rows = ts.read_local_table()  # before releasing claims rewrites it
             ts._release_own_claims()
             reconcile(ts, local_rows, prune_duplicates=prune_duplicates, cancel=cancel)
@@ -1590,7 +1611,15 @@ class TrainingSet:
         """A new session over the pending units, or a review of annotated ones.
 
         See :mod:`..session`; ``ids`` limits a session to those units.
+
+        Raises:
+            NoWriteAccess: The user may only look at the set.
         """
+        if self.read_only:
+            raise NoWriteAccess(
+                f"You can look at {self.name}, but not outline in it: OMERO does not "
+                "let you change it"
+            )
         self.ensure_connected()
         if not self.rows:
             raise ValueError("The training set has no units")

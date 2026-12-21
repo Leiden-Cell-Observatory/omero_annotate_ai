@@ -166,19 +166,24 @@ class MainWindow(QMainWindow):
             self.log_in(lambda: self.open_set(ref, review=review, ids=ids))
             return
         from ..trainingset import TrainingSet
+        from .account import enter_group_of
 
         conn, home = self.conn, self.home
         self.say("Opening the set, and repairing it if a run was interrupted")
 
+        def open_it() -> TrainingSet:
+            if isinstance(ref, int):
+                enter_group_of(conn, ref)
+            return TrainingSet.open(ref, conn, home=home)
+
         def opened(ts: TrainingSet) -> None:
             self.message.clear()
-            self.annotate(ts, review=review, ids=ids)
+            if ts.read_only:  # the overview says what is possible, before any work
+                self.overview(ts)
+            else:
+                self.annotate(ts, review=review, ids=ids)
 
-        self.run_io(
-            lambda: TrainingSet.open(ref, conn, home=home),
-            opened,
-            "open the set",
-        )
+        self.run_io(open_it, opened, "open the set")
 
     def annotate(self, ts: Any, *, review: bool = False, ids: Any = None) -> None:
         from .annotate_page import AnnotatePage
@@ -205,12 +210,16 @@ class MainWindow(QMainWindow):
     # --- OMERO ------------------------------------------------------------------
 
     def log_in(
-        self, then: Callable[[], None] | None = None, host: str | None = None
+        self,
+        then: Callable[[], None] | None = None,
+        host: str | None = None,
+        user: str | None = None,
     ) -> None:
-        """Ask for a login (to ``host`` if given); ``then`` runs once connected."""
+        """Ask for a login (to ``host``, as ``user``, if given); ``then`` runs once
+        connected."""
         from .login import LoginDialog
 
-        dialog = LoginDialog(self, host)
+        dialog = LoginDialog(self, host, user)
         if then is not None:
             dialog.connected.connect(lambda: then())
         dialog.open()
@@ -219,6 +228,10 @@ class MainWindow(QMainWindow):
         old, self.conn, self.server = self.conn, conn, server
         if old is not None and old is not conn:
             self.io.run(lambda: _close_quietly(old), lambda _: None, lambda _: None)
+        self.account_changed()
+
+    def account_changed(self) -> None:
+        """Tell the page that another user or another OMERO group is chosen."""
         page = self.page
         if page is not None and hasattr(page, "connection_changed"):
             page.connection_changed()

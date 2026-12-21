@@ -60,3 +60,7 @@ class RemovedConfigKey(ConfigError):
 
 class ConnectionFailed(OmeroAnnotateAIError):
     """Connecting or logging in to OMERO failed; the message says why."""
+
+
+class NoWriteAccess(OmeroAnnotateAIError):
+    """The OMERO user may look at the training set but not change it."""

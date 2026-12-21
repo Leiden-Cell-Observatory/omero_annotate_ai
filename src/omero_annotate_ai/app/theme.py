@@ -160,6 +160,7 @@ QPushButton[primary="true"]:hover {{ background: {p.button}; }}
 QPushButton[primary="true"]:focus {{ border: 2px solid {p.object}; padding: 8px 18px; }}
 QPushButton[primary="true"]:disabled {{ background: {p.line}; color: {p.muted}; }}
 QPushButton[role="link"] {{ color: {p.muted}; padding: 4px 6px; }}
+QPushButton[role="link"]:focus {{ padding: 2px 4px; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
     background: {p.panel}; color: {p.ink}; border: 1px solid {p.line};

@@ -26,9 +26,11 @@ from qtpy.QtWidgets import (
 )
 
 from ..core.annotation_config import AnnotationConfig
+from ..omero.omero_utils import set_access
 from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, summarize
 from . import theme
+from .account import AccountButton
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -142,19 +144,14 @@ class SetsPage(QWidget):
         bar.setContentsMargins(16, 8, 12, 8)
         title = QLabel("OMERO Annotate")
         title.setProperty("role", "strong")
-        self.server = QLabel()
-        self.server.setProperty("role", "muted")
-        self.login = QPushButton()
-        self.login.setProperty("role", "link")
-        self.login.clicked.connect(self._log_in_or_out)
+        self.account = AccountButton(window)
         self.theme = QPushButton()
         self.theme.setProperty("role", "link")
         self.theme.clicked.connect(window.toggle_theme)
         bar.addWidget(title)
         bar.addStretch(1)
-        bar.addWidget(self.server)
-        bar.addWidget(self.login)
         bar.addWidget(self.theme)
+        bar.addWidget(self.account)
 
         body = QWidget()
         column = QVBoxLayout(body)
@@ -188,7 +185,6 @@ class SetsPage(QWidget):
 
         self.open_set.connect(window.open_set)
         self.new_set.connect(window.new_set)
-        self._show_connection()
         self.theme_changed()
 
     # --- filling the list -----------------------------------------------------------
@@ -235,7 +231,9 @@ class SetsPage(QWidget):
         def read() -> str:
             if self._closed or generation != self._generation:
                 return ""  # the page moved on: leave the IO worker free
-            return progress_words(summarize(entry.ref, conn))
+            words = progress_words(summarize(entry.ref, conn))
+            look = isinstance(entry.ref, int) and not set_access(conn, entry.ref).write
+            return f"{words}, look only" if look else words
 
         def done(words: str) -> None:
             if words and generation == self._generation:
@@ -277,7 +275,10 @@ class SetsPage(QWidget):
                 "or make a new one."
             )
         else:
-            self.status.setText("No training sets yet. New set makes one.")
+            self.status.setText(
+                "No training sets in this group yet. New set makes one; the menu at "
+                "the top right shows the sets of another group."
+            )
 
     def _activated(self, item: QListWidgetItem) -> None:
         entry = item.data(Qt.ItemDataRole.UserRole)
@@ -295,22 +296,11 @@ class SetsPage(QWidget):
     # --- window hooks --------------------------------------------------------------
 
     def connection_changed(self) -> None:
-        self._show_connection()
+        self.account.refresh()
         self.refresh()
-
-    def _show_connection(self) -> None:
-        connected = self.window_.conn is not None
-        self.server.setText(self.window_.server if connected else "")
-        self.login.setText("Log out" if connected else "Log in")
 
     def theme_changed(self) -> None:
         self.theme.setText("Light" if theme.chosen() == "dark" else "Dark")
-
-    def _log_in_or_out(self) -> None:
-        if self.window_.conn is None:
-            self.window_.log_in()
-        else:
-            self.window_.set_connection(None, "")
 
     def close_page(self) -> None:
         self._closed = True

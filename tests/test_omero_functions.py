@@ -1198,6 +1198,44 @@ class TestBrowseHelpers:
         ]
         assert list_groups(conn) == [("Alpha", 4), ("zebra", 5)]
 
+    @pytest.mark.parametrize(
+        ("read", "write", "sharing"),
+        [(True, True, "write"), (True, False, "look"), (False, False, "private")],
+    )
+    def test_what_a_group_shares(self, read, write, sharing):
+        from omero_annotate_ai.omero.omero_utils import group_sharing
+
+        group = Mock()
+        permissions = group.getDetails.return_value.getPermissions.return_value
+        permissions.isGroupRead.return_value = read
+        permissions.isGroupWrite.return_value = write
+        assert group_sharing(group) == sharing
+
+    @pytest.mark.parametrize(
+        ("edit", "annotate", "write"),
+        [(True, True, True), (False, True, False), (True, False, False)],
+    )
+    def test_outlining_needs_the_table_and_the_images(self, edit, annotate, write):
+        from omero_annotate_ai.omero.omero_utils import set_access
+
+        table, image, conn = Mock(), Mock(), Mock()
+        table.canEdit.return_value = edit
+        table.getOwner.return_value = self._named("Anna Jansen", 2)
+        image.canAnnotate.return_value = annotate
+        conn.getObject.side_effect = lambda kind, _: image if kind == "Image" else table
+        conn.getUserId.return_value = 3
+        access = set_access(conn, 42, 7)
+        assert (access.write, access.mine) == (write, False)
+        assert access.owner == "Anna Jansen"
+
+    def test_a_set_out_of_sight_says_so(self):
+        from omero_annotate_ai.omero.omero_utils import set_access
+
+        conn = Mock()
+        conn.getObject.return_value = None
+        with pytest.raises(ValueError, match="not visible to you"):
+            set_access(conn, 42)
+
     def test_admin_sees_every_group(self):
         from omero_annotate_ai.omero.omero_utils import list_groups
 

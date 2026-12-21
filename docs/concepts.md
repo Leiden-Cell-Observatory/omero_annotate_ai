@@ -113,6 +113,10 @@ again (your mask is kept in `annotation_output/conflicts/`). Claims from your ow
 runs on the same computer (after a crash or a dropped connection) never block you; other
 computers' claims expire after `workflow.claim_hours` (default 6).
 
+Working on one set together needs an OMERO group that is **read-write**. In a read-only or
+read-annotate group only the owner of a set can change its table: others open the set to
+look at it (`ts.read_only` is `True`), and `start_session()` raises `NoWriteAccess`.
+
 ## Local folders
 
 Each training set has one folder on your disk, with the same layout in every mode:

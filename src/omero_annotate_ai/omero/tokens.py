@@ -151,18 +151,22 @@ def save_login(
     return login
 
 
-def forget_login(login: SavedLogin) -> None:
+def forget_login(login: SavedLogin) -> bool:
     """End the token's session on the server and remove it from this computer.
+
+    Returns whether the session was ended now; if not, it had ended before or the
+    server could not be reached (it then ends by itself once unused long enough).
 
     An ``omero-user-token`` token is only ended, not removed: its file belongs to
     that tool (``omero-user-token`` makes a new one).
     """
-    _end_session(login)
+    ended = _end_session(login)
     if login.source == "omero-annotate-ai":
         _write_ours([old for old in _read_ours() if old.key != login.key])
+    return ended
 
 
-def _end_session(login: SavedLogin) -> None:
+def _end_session(login: SavedLogin) -> bool:
     """Close the token's session on the server; an expired or unreachable one is fine."""
     kwargs: dict[str, Any] = {"host": login.host, "secure": login.secure}
     if login.port is not None:
@@ -171,6 +175,7 @@ def _end_session(login: SavedLogin) -> None:
     with contextlib.suppress(Exception):  # expired, or server unreachable
         if conn.connect(sUuid=login.key):
             conn.close(hard=True)
-            return
+            return True
     with contextlib.suppress(Exception):
         conn.close()
+    return False

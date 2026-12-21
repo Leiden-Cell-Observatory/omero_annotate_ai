@@ -22,6 +22,7 @@ from omero_annotate_ai.core.annotation_config import (
     AnnotationConfig,
     create_default_config,
 )
+from omero_annotate_ai.omero.omero_utils import SetAccess
 from omero_annotate_ai.omero.tracking_table import update_table_cells
 from omero_annotate_ai.rows import rows_to_frame
 from omero_annotate_ai.sources import ImageMeta
@@ -178,13 +179,18 @@ class FakeOmero(OmeroWrites):
     # Columns new tables lack, like a table made by an older version (e.g. 0.5.0
     # tables have no ISCC columns). Writes follow the table's columns, as on OMERO.
     missing_columns: tuple[str, ...] = ()
+    # Users who may change the set although it is not theirs; None: everybody.
+    writers: tuple[str, ...] | None = None
+    owner: str = "tester"
     _next_id: int = 100
 
-    def conn(self) -> Mock:
-        """A connection whose getObject finds the tables, labels and ROIs."""
+    def conn(self, user: str = "tester") -> Mock:
+        """A connection of ``user`` whose getObject finds the tables, labels and ROIs."""
         conn = Mock()
 
-        def get_object(kind, object_id):
+        def get_object(kind, object_id=None, attributes=None):
+            if object_id is None:
+                return None
             store = {
                 "FileAnnotation": {**self.labels, **dict.fromkeys(self.tables, True)},
                 "Roi": self.rois,
@@ -193,8 +199,19 @@ class FakeOmero(OmeroWrites):
 
         conn.getObject.side_effect = get_object
         conn.host, conn.port = "fake.omero", 4064
-        conn.getUser.return_value.getName.return_value = "tester"
+        conn.getUser.return_value.getName.return_value = user
         return conn
+
+    def access(self, conn, table_id, image_id):
+        user = conn.getUser().getName()
+        shared = self.writers is None
+        return SetAccess(
+            write=shared or user == self.owner or user in self.writers,
+            mine=user == self.owner,
+            owner=self.owner,
+            group="lab",
+            sharing="write" if shared else "look",
+        )
 
     def _new_id(self) -> int:
         self._next_id += 1
@@ -355,12 +372,14 @@ def create_set(config, source, omero, home, events=None, **kwargs) -> TrainingSe
     )
 
 
-def reopen(ts, source, omero, events=None, **kwargs) -> TrainingSet:
-    """The same set opened again by its table ID (repairs it first)."""
+def reopen(
+    ts, source, omero, events=None, *, user="tester", home=None, **kwargs
+) -> TrainingSet:
+    """The same set opened again by its table ID (repairs it first), by ``user``."""
     return TrainingSet.open(
         ts.table_id,
-        omero.conn(),
-        home=ts.home,
+        omero.conn(user),
+        home=home or ts.home,
         image_source=source,
         omero_writes=omero,
         events=None if events is None else events.append,
