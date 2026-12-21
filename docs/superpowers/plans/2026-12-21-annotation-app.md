@@ -282,11 +282,11 @@ class Canvas(QWidget):
 One `ViewerModel` for the canvas's lifetime; layers get new data, they are not made again. Contrast starts
 at the 1st and 99.8th percentile. Objects are pink contours with a light fill, the selected one white.
 
-- [ ] Tests: a click at a known widget position gives the right image position after zooming; dragging less
+- [x] Tests: a click at a known widget position gives the right image position after zooming; dragging less
   than 4 screen pixels is a click; a stroke gives before and after and leaves other objects alone; a 16-bit
   image with values 1000 to 1100 is not black (mean of the screenshot); a new image of another shape removes
   labels and outline; `Space` pans without changing the tool.
-- [ ] Implement, pass, commit.
+- [x] Implement, pass, commit.
 
 ### Task 7: Going through the images
 
@@ -460,10 +460,10 @@ annotated image `<annotation_id>_<channel name>.tif` for every channel, and `<an
 and one `Metadata_<key>` per well key. Paths are absolute. The object name comes from the set's first class,
 else `Objects`. Names keep only letters, digits and `_`.
 
-- [ ] Tests: same image name in two wells gives two rows and no overwritten file; channel "BF (10x)" becomes
+- [x] Tests: same image name in two wells gives two rows and no overwritten file; channel "BF (10x)" becomes
   `BF_10x`; excluded images are left out; a projected set saves projected channels; a mask drawn by a
   colleague is fetched from OMERO; label values are 1..n.
-- [ ] Implement, pass, commit.
+- [x] Implement, pass, commit.
 - [ ] **[user]** Load the CSV in CellProfiler with LoadData and MeasureObjectIntensity.
 
 ---

@@ -120,7 +120,7 @@ condition at the bottom left with Previous, Skip and Accept on the right.
 | Cellpose / StarDist | `C` | Runs the chosen model and adds its objects where there are none. One undo removes them. Can run on every new image. |
 
 `Ctrl+Z` / `Ctrl+Shift+Z`, `Delete`, `N` accept, `Shift+N` skip, `P` previous, hold `Space` to
-pan, wheel to zoom. *Leave out* (never show this image again) is in the menu next to Skip. An
+pan, hold `H` to hide the outlines, wheel to zoom. *Leave out* (never show this image again) is in the menu next to Skip. An
 image without objects asks once before it is saved as empty.
 
 If micro-SAM needs more than 150 ms per outline on this computer, the outline appears on click
