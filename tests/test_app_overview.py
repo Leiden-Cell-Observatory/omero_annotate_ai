@@ -229,7 +229,7 @@ class TestWhatOneMayDo:
         page = shown(qtbot, window, chris)
         assert page.may.text().startswith("You can look at this set and its outlines")
         assert "belongs to anna" in page.may.text()
-        for action in (page.outline, page.check_others, page.check_all):
+        for action in (page.outline, page.check_others, page.check_all, page.note):
             assert action.isHidden()
         assert not button(page.people, "Free this image")
 
@@ -306,6 +306,33 @@ class TestFairComparison:
         assert page.balance.text() == "Outline images of Nutlin next"
         page.balance.click()
         assert window.asked == [{"ids": shared.keys[6:]}]
+
+
+class TestSinceYouWereHere:
+    def test_what_the_others_did_and_wrote(self, qtbot, window, shared):
+        config = shared.ben.config
+        assert shown(qtbot, window, shared.ben).news.isHidden()  # ben was last
+        shared.ben.set_session_note(config.sessions[-1].id, "Skipped the blurry ones")
+        page = shown(qtbot, window, shared.anna)
+        assert page.news.text() == (
+            "Since you were here (just now): ben outlined 3 images, and wrote: "
+            "“Skipped the blurry ones”"
+        )
+
+    def test_a_note_goes_to_ones_own_last_session(
+        self, qtbot, window, shared, monkeypatch
+    ):
+        monkeypatch.setattr(
+            overview.QInputDialog, "getText", lambda *a, **k: ("Check A3 please", True)
+        )
+        page = shown(qtbot, window, shared.anna)
+        page.note.click()
+
+        def published():
+            config = shared.omero.read_config(None, shared.anna.table_id)
+            return [s.note for s in config.sessions]
+
+        qtbot.waitUntil(lambda: published() == ["Check A3 please", None], timeout=5000)
 
 
 class TestWords:

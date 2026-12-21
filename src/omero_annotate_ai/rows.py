@@ -592,6 +592,16 @@ class Person:
     """When the last of the live claims expires."""
 
 
+@dataclass(frozen=True, slots=True)
+class Since:
+    """What one person did since a moment, and the last note they left."""
+
+    name: str
+    outlined: int
+    corrected: int
+    note: str
+
+
 UNKNOWN = "unknown"
 """Who drew a unit whose session is not in the config."""
 
@@ -706,3 +716,41 @@ def apart(
             drawers.setdefault(condition(row, key), []).append(who)
     enough = {name: set(who) for name, who in drawers.items() if len(who) >= at_least}
     return [(a, b) for a, b in combinations(enough, 2) if not enough[a] & enough[b]]
+
+
+def last_visit(sessions: Sequence[SessionRecord], user: str | None) -> datetime | None:
+    """When ``user`` last worked on the set; None if they never did."""
+    mine = [_moment(s.ended or s.started) for s in sessions if s.user == user]
+    return max((m for m in mine if m), default=None)
+
+
+def since(
+    rows: Sequence[Row],
+    sessions: Sequence[SessionRecord],
+    user: str | None,
+    moment: datetime,
+) -> list[Since]:
+    """What everybody but ``user`` did after ``moment``, with their newest note."""
+    found: list[Since] = []
+    others = [s for s in sessions if s.user != user]
+    for name in dict.fromkeys(_who(s) for s in others):
+        theirs = [s for s in others if _who(s) == name]
+        kinds = {s.id: s.kind for s in theirs}
+        new = [
+            kinds[r.session]
+            for r in rows
+            if r.session in kinds
+            and r.processed
+            and (_moment(r.annotation_updated_at) or moment) > moment
+        ]
+        notes = [
+            s.note
+            for s in theirs
+            if s.note and (_moment(s.ended or s.started) or moment) > moment
+        ]
+        entry = Since(
+            name, new.count("annotate"), new.count("review"), notes[-1] if notes else ""
+        )
+        if new or entry.note:
+            found.append(entry)
+    return found

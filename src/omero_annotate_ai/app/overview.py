@@ -22,6 +22,7 @@ from qtpy.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QProgressBar,
     QPushButton,
@@ -185,6 +186,7 @@ class OverviewPage(QWidget):
         actions.addStretch(1)
 
         self.may = _words()
+        self.news = _words()
         self.warning = _words()
         self.balance = _button("", self.outline_for_balance)
         self.balance.hide()
@@ -202,13 +204,17 @@ class OverviewPage(QWidget):
         conditions_head.addStretch(1)
         self.conditions = _Table(stretch=(0, 3, 0, 0, 2))
         people_head = _heading("People")
+        self.note = _button("Leave a note", self.leave_note, link=True)
+        self.note.hide()
+        people_head.addStretch(1)
+        people_head.addWidget(self.note)
         self.people = _Table(stretch=(3, 2, 2, 2, 2))
 
         body = QWidget()
         column = QVBoxLayout(body)
         column.setContentsMargins(48, 28, 48, 24)
         column.setSpacing(12)
-        for widget in (self.summary, self.progress, self.may):
+        for widget in (self.summary, self.progress, self.may, self.news):
             column.addWidget(widget)
         column.addLayout(actions)
         column.addSpacing(12)
@@ -301,6 +307,7 @@ class OverviewPage(QWidget):
         self.progress.setMaximum(max(total.images, 1))
         self.progress.setValue(total.done)
         self.may.say(access_words(self.ts.access), muted=not self.ts.read_only)
+        self.news.say(self._news(facts))
         self._show_actions(facts)
         self._show_conditions(facts)
         self._show_people(facts)
@@ -318,6 +325,7 @@ class OverviewPage(QWidget):
         self.check_others.setVisible(may_write and bool(others))
         drawn = any(r.processed and not r.excluded for r in facts.rows)
         self.check_all.setVisible(may_write and drawn)
+        self.note.setVisible(may_write and self._my_session(facts) is not None)
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -343,6 +351,25 @@ class OverviewPage(QWidget):
             and not r.excluded
             and rows.drawn_by(r, facts.sessions) != facts.user
         ]
+
+    def _news(self, facts: Facts) -> str:
+        """What the others did since this user was here, and the notes they left."""
+        moment = rows.last_visit(facts.sessions, facts.user)
+        if moment is None:
+            return ""
+        parts: list[str] = []
+        for entry in rows.since(facts.rows, facts.sessions, facts.user, moment):
+            did = (
+                [f"outlined {count(entry.outlined, 'image')}"] if entry.outlined else []
+            )
+            if entry.corrected:
+                did.append(f"corrected {count(entry.corrected, 'image')}")
+            name = self._name(entry.name)
+            text = f"{name} {' and '.join(did)}" if did else name
+            parts.append(text + (f", and wrote: “{entry.note}”" if entry.note else ""))
+        return (
+            f"Since you were here ({when(moment)}): {'; '.join(parts)}" if parts else ""
+        )
 
     def _show_conditions(self, facts: Facts) -> None:
         key = self.key.currentText()
@@ -490,6 +517,30 @@ class OverviewPage(QWidget):
                 self.refresh()
 
         self.window_.run_io(lambda: claims.free(ts, held), done, "free the images")
+
+    def _my_session(self, facts: Facts) -> int | None:
+        """This user's last session: where a note to the others is kept."""
+        mine = [s.id for s in facts.sessions if s.user == facts.user]
+        return max(mine, default=None)
+
+    def leave_note(self) -> None:
+        facts = self.facts
+        session = self._my_session(facts) if facts is not None else None
+        if facts is None or session is None:
+            return
+        old = next((s.note for s in facts.sessions if s.id == session), None) or ""
+        text, ok = QInputDialog.getText(
+            self,
+            "Leave a note",
+            "What should the others know? They see it when they open the set.",
+            text=old,
+        )
+        if ok:
+            self.window_.run_io(
+                lambda: self.ts.set_session_note(session, text.strip()),
+                lambda _: None if self._closed else self.refresh(),
+                "save the note",
+            )
 
     # --- window hooks -------------------------------------------------------------------
 

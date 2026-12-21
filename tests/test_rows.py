@@ -10,13 +10,16 @@ from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     OMERO_ID_UNSET,
     Row,
+    Since,
     apart,
     by_condition,
     by_person,
     keep_local_codes,
+    last_visit,
     progress_summary,
     rows_from_frame,
     rows_to_frame,
+    since,
     split_report,
     split_summary,
 )
@@ -309,3 +312,23 @@ class TestApart:
     def test_too_few_images_say_nothing(self):
         rows = [_unit(i, 1) for i in range(3)] + [_unit(4, 2, "drug")]
         assert apart(rows, self.sessions, "compound") == []
+
+
+@pytest.mark.unit
+class TestSince:
+    def test_what_others_did_after_my_last_session(self):
+        sessions = [
+            _session(1, "anna", 30, ended=datetime.now() - timedelta(hours=29)),
+            _session(2, "ben", 2, note="Skipped the blurry ones"),
+            _session(3, "ben", 1, kind="review"),
+            _session(4, "chris", 40),
+        ]
+        rows = [_unit(1, 2), _unit(2, 2), _unit(3, 3), _unit(4, 1), _unit(5, 4)]
+        rows[4].annotation_updated_at = _ago(40)
+        moment = last_visit(sessions, "anna")
+        assert since(rows, sessions, "anna", moment) == [
+            Since("ben", 2, 1, "Skipped the blurry ones")
+        ]
+
+    def test_never_here(self):
+        assert last_visit([_session(1, "ben")], "anna") is None
