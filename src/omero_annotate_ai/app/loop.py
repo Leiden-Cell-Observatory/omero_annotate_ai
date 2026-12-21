@@ -62,7 +62,7 @@ KEEP_BYTES = 512 * 2**20
 @dataclass(frozen=True, slots=True)
 class Shown:
     """An image to outline. ``labels``: outlines to start from (saved, proposed in a
-    review), a copy; None when there are none."""
+    review, or drawn before), a copy; None when there are none."""
 
     annotation_id: str
     name: str
@@ -90,6 +90,7 @@ class _Image:
     pixels: np.ndarray | None  # None: not in memory any more
     context: Mapping[str, np.ndarray]
     labels: np.ndarray | None = None  # as accepted last (or to start from)
+    draft: np.ndarray | None = None  # drawn, not accepted
     state: State = "open"
     saved: bool = False  # the set has outlines of it: the next ones are a correction
     tried: bool = False  # saving it began: the file may match what OMERO has by now
@@ -238,6 +239,7 @@ class AnnotateLoop(QObject):
             )
             return
         labels = labels.astype(np.uint32, copy=True)  # not the array on screen
+        image.draft = None
         if (
             image.state == "accepted"
             and image.labels is not None
@@ -269,19 +271,29 @@ class AnnotateLoop(QObject):
         self._jobs[image.id] = _Job(image, labels, path, segmented_with)
         self._go_on()
 
-    def skip(self) -> None:
+    def skip(self, draft: np.ndarray | None = None) -> None:
         """Leave the image open for a later session (or a colleague), and go on. An
-        image accepted before stays as it was accepted."""
+        image accepted before stays as it was accepted.
+
+        ``draft``: what was drawn so far; shown again if the user comes back to it.
+        """
         image = self._at
         if image is None:
             return
         if self._on_screen and image.state in ("open", "skipped"):
             image.state = "skipped"
-            skipped = [i for i in self._images.values() if i.state == "skipped"]
+            self._keep_draft(image, draft)
+            skipped = [
+                i
+                for i in self._images.values()
+                if i.state == "skipped" and i.draft is None
+            ]
             for old in skipped[:-KEEP_SKIPPED]:
                 if old is not image:
                     del self._images[old.id]
                     self._hand_back.append(old)
+        else:
+            image.draft = None
         self._go_on()
 
     def exclude(self) -> None:
@@ -295,12 +307,16 @@ class AnnotateLoop(QObject):
             )
             return
         if image.state != "excluded":
-            image.state, image.labels = "excluded", None
+            image.state, image.labels, image.draft = "excluded", None, None
             self._jobs[image.id] = _Job(image)
         self._go_on()
 
-    def previous(self) -> None:
-        """Back to the image before this one, with its outlines."""
+    def previous(self, draft: np.ndarray | None = None) -> None:
+        """Back to the image before this one, with its outlines.
+
+        ``draft``: what was drawn on this image so far, not accepted; it is shown
+        again when the user comes back to it.
+        """
         if self._closed:
             return
         images = list(self._images.values())
@@ -308,6 +324,8 @@ class AnnotateLoop(QObject):
         earlier = [i for i in images[:at] if i.state != "theirs"]
         if not earlier:
             return
+        if self._on_screen and self._at is not None:
+            self._keep_draft(self._at, draft)
         self._show(earlier[-1])
 
     def close(self, note: str | None = None, interrupted: bool = False) -> None:
@@ -342,6 +360,10 @@ class AnnotateLoop(QObject):
             if image.state == "open" and image is not besides:
                 return image
         return None
+
+    def _keep_draft(self, image: _Image, draft: np.ndarray | None) -> None:
+        if draft is not None:
+            image.draft = np.array(draft, np.uint32) if np.any(draft) else None
 
     def _go_on(self) -> None:
         self._pump()  # first: a slot of `shown` that fails must not stop the saving
@@ -382,7 +404,7 @@ class AnnotateLoop(QObject):
 
     def _shown(self, image: _Image) -> Shown:
         assert image.pixels is not None
-        labels = image.labels
+        labels = image.labels if image.draft is None else image.draft
         return Shown(
             annotation_id=image.id,
             name=image.name,
@@ -716,6 +738,8 @@ class AnnotateLoop(QObject):
                 self._saving is not None and self._saving.image is image
             )
             if room >= 0 or pending or image is self._at or image.state != "accepted":
+                continue
+            if image.draft is not None:
                 continue
             image.pixels, image.labels, image.context = None, None, {}
             old = image.embedding

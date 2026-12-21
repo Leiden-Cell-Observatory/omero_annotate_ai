@@ -406,6 +406,15 @@ class TestGoingBack:
         user.wait_saved()
         assert np.array_equal(net.saved(user.ts, unit), labels)
 
+    def test_what_was_drawn_but_not_accepted_comes_back(self, user, net):
+        user.accept()
+        here, drawn = user.wait_for_image().annotation_id, user.draw()
+        user.loop.previous(drawn)
+        user.loop.skip()  # forward again; the accepted image stays as it is
+        assert user.now.annotation_id == here
+        assert np.array_equal(user.now.labels, drawn)
+        assert user.loop.n_unsaved <= 1  # a draft is not saved
+
     def test_previous_on_the_first_image_stays(self, user):
         shown = user.now
         user.loop.previous()
@@ -449,11 +458,12 @@ class TestSkipAndExclude:
         user.loop.close()
 
     def test_previous_goes_back_to_a_skipped_image(self, user, net):
-        skipped = user.now.annotation_id
-        user.loop.skip()
+        skipped, drawn = user.now.annotation_id, user.draw()
+        user.loop.skip(drawn)
         user.wait_for_image()
         user.loop.previous()
         assert user.now.annotation_id == skipped
+        assert np.array_equal(user.now.labels, drawn)
         unit, labels = user.accept()
         user.wait_saved()
         assert np.array_equal(net.saved(user.ts, unit), labels)
@@ -1086,7 +1096,9 @@ class TestAnyOrder:
             )
             shown = user.now
             if action == "back":
-                user.loop.previous()
+                user.loop.previous(
+                    user.draw() if shown and rng.random() < 0.3 else None
+                )
             elif action == "net":
                 net.online = False
             elif action == "colleague" and colleagues:
