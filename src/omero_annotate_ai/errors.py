@@ -64,3 +64,7 @@ class ConnectionFailed(OmeroAnnotateAIError):
 
 class NoWriteAccess(OmeroAnnotateAIError):
     """The OMERO user may look at the training set but not change it."""
+
+
+class InvalidTrainingData(OmeroAnnotateAIError, ValueError):
+    """A training-data folder is missing a split, has unpaired files, or mismatched shapes."""

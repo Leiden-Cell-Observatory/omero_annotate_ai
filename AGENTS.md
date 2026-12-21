@@ -60,6 +60,8 @@ a new file per feature.
 | `omero/` | `test_omero_functions.py`, `test_simple_connection.py` |
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
+| `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
+| `omero/model_files.py` | `test_model_files.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |

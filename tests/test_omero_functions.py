@@ -885,8 +885,9 @@ class TestDeleteTrainingSet:
 
     ME = 5
 
-    def _conn(self, missing=(), rois_on_images=None, owners=None):
-        """owners: {(omero_type, id): experimenter id}; default is the user."""
+    def _conn(self, missing=(), rois_on_images=None, owners=None, models=()):
+        """owners: {(omero_type, id): experimenter id}; default is the user.
+        models: IDs of the set's model files and their records."""
         conn = Mock()
         conn.getUserId.return_value = self.ME
         gone = set(missing)
@@ -920,6 +921,12 @@ class TestDeleteTrainingSet:
             return result
 
         conn.getRoiService.return_value.findByImage.side_effect = find_by_image
+
+        def find_all(query, params, ctx=None):
+            assert params.map["tag"].val == "omero-annotate-ai:100:%"
+            return [Mock(**{"id.val": i, "file.name.val": f"model{i}"}) for i in models]
+
+        conn.getQueryService.return_value.findAllByQuery.side_effect = find_all
         return conn
 
     @staticmethod
@@ -993,6 +1000,13 @@ class TestDeleteTrainingSet:
         assert calls[-1].args == ("Annotation", [self.TABLE_ID])
         assert report["deleted"] is True
         assert report["configs"] == [41]
+
+    def test_trained_models_go_with_the_set(self):
+        conn = self._conn(models=[52, 51])
+        assert self._run(conn, self._rows())["models"] == [51, 52]
+        self._run(conn, self._rows(), dry_run=False)
+        annotations = conn.deleteObjects.call_args_list[1].args
+        assert annotations == ("Annotation", [21, 22, 31, 51, 52])
 
     def test_tagged_uploads_missing_from_the_table_are_found(self):
         """A crash between upload and table write leaves tagged, untracked objects."""

@@ -13,6 +13,7 @@ import numpy as np
 import omero.model as omero_model
 import pandas as pd
 import tifffile
+from omero.sys import ParametersI
 
 from ..core.annotation_config import AnnotationConfig
 from ..processing.image_functions import label_to_rois
@@ -27,6 +28,8 @@ from .omero_utils import (
 CONFIG_NS = "openmicroscopy.org/omero/annotate/config"
 # Namespace for uploaded label images
 LABELS_NS = "openmicroscopy.org/omero/annotate/labels"
+# Namespace for trained models and their records (see model_files.py)
+MODELS_NS = "openmicroscopy.org/omero/annotate/models"
 
 # =============================================================================
 # Helper Functions
@@ -331,6 +334,23 @@ def _tagged_objects(
     return rois, labels
 
 
+def find_model_files(conn, table_id: int) -> dict[int, str]:
+    """The models attached to a set and their records, as ``{annotation ID: file name}``.
+
+    Found by namespace and tag, so files an interrupted upload left unlinked count too.
+    """
+    params = ParametersI()
+    params.addString("ns", MODELS_NS)
+    params.addString("tag", f"{tracking_table.tag_prefix(table_id)}%")
+    found = conn.getQueryService().findAllByQuery(
+        "select a from FileAnnotation a join fetch a.file "
+        "where a.ns = :ns and a.description like :tag",
+        params,
+        conn.SERVICE_OPTS,
+    )
+    return {ann.id.val: ann.file.name.val for ann in found}
+
+
 # Large ROI deletes can take a while; wait up to 10 minutes per call.
 _DELETE_WAIT_LOOPS = 1200
 _DELETE_WAIT_MS = 500
@@ -341,6 +361,7 @@ _DELETE_KINDS = {
     "labels": "FileAnnotation",
     "annotation_inputs": "FileAnnotation",
     "configs": "FileAnnotation",
+    "models": "FileAnnotation",
     "table": "FileAnnotation",
 }
 
@@ -390,6 +411,7 @@ def delete_training_set(
     - ``labels``: the ``label_id`` of each row, plus tagged label files.
     - ``annotation_inputs``: the ``annotation_input_id`` of each row.
     - ``configs``: the set's config YAML(s), ``annotation_config_table_<id>.yaml``.
+    - ``models``: the models trained on the set, with their records.
     - ``table``: the tracking table FileAnnotation, deleted last.
 
     Objects are looked up in every group the user can see and deleted in the
@@ -470,6 +492,7 @@ def delete_training_set(
         report["configs"] = [
             a["id"] for a in _table_config_annotations(conn, table_id, containers)
         ]
+        report["models"] = sorted(find_model_files(conn, table_id))
 
         me = conn.getUserId()
         for kind in kinds:
@@ -501,7 +524,12 @@ def delete_training_set(
         # Children first, the table last.
         if report["rois"]:
             _delete_and_wait(conn, "Roi", report["rois"])
-        annotations = report["labels"] + report["annotation_inputs"] + report["configs"]
+        annotations = [
+            *report["labels"],
+            *report["annotation_inputs"],
+            *report["configs"],
+            *report["models"],
+        ]
         if annotations:
             _delete_and_wait(conn, "Annotation", annotations)
         _delete_and_wait(conn, "Annotation", [table_id])

@@ -1,0 +1,292 @@
+"""What travels with a trained model: which images it learned from, how, and how well
+it did, so that somebody else can judge it and train it again.
+
+:func:`describe_model` puts this together after a training; the result is a
+:class:`ModelInfo`, kept as a JSON file next to the model on disk and on OMERO (see
+:mod:`omero_annotate_ai.omero.model_files`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shlex
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import tifffile
+
+from ..bundle import pixel_digest, slug
+from ..core.annotation_config import AnnotationConfig
+from ..rows import Row, rows_from_frame
+from .scoring import Score
+from .trainers import load_training_data
+
+FORMAT = "omero-annotate-ai model record 1"
+
+DIGESTS = {
+    "model": "SHA-256 of the model file",
+    "images": "SHA-256 of an image's data type, shape and pixel values, as "
+    "omero_annotate_ai.bundle.pixel_digest computes it",
+}
+
+_SPLITS = {"training": "train", "validation": "val", "test": "test"}
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    """A model trained on a training set.
+
+    ``score`` counts objects on the test images: ``images``, ``truth`` (outlined by a
+    person), ``matched`` (found) and ``extra`` (found, but not there); ``score_half``
+    is the same for a model trained on half of the images. ``record`` holds the rest,
+    see :func:`describe_model`. ``file_id`` is the model's file on OMERO.
+    """
+
+    name: str
+    file_id: int | None
+    created: str
+    trained_on: int
+    score: dict[str, int]
+    score_half: dict[str, int] | None
+    digest: str
+    record: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+    @property
+    def file_name(self) -> str:
+        """The model's file name everywhere: two models never share one, and an
+        outline's ``segmented_with`` says exactly which file drew it."""
+        return f"{slug(self.name)}_{self.digest[:8]}"
+
+    def to_json(self) -> str:
+        """The record as people and programs read it."""
+        return json.dumps(
+            {"format": FORMAT, **asdict(self), "digests": DIGESTS},
+            indent=1,
+            ensure_ascii=False,
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> ModelInfo:
+        """Read :meth:`to_json`; raises ``ValueError`` for anything else."""
+        try:
+            data = json.loads(text)
+            if data["format"] != FORMAT:
+                raise ValueError(f"Not a model record this version reads: {data}")
+            return cls(**{name: data[name] for name in cls.__dataclass_fields__})
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"Not a model record: {error!r}") from error
+
+
+def file_sha256(path: Path) -> str:
+    """SHA-256 of a file, whatever its size."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def total(scores: Mapping[str, Score]) -> dict[str, int]:
+    """The scores of several images as one (see :class:`ModelInfo`)."""
+    return {"images": len(scores), **asdict(sum(scores.values(), Score()))}
+
+
+def describe_model(
+    name: str,
+    config: AnnotationConfig,
+    export_dir: Path,
+    result: Mapping[str, Any],
+    scores: Mapping[str, Score],
+    scores_half: Mapping[str, Score] | None = None,
+) -> ModelInfo:
+    """Describe a model right after its training.
+
+    Args:
+        name: What people call the model.
+        config: The training set's config.
+        export_dir: The folder trained on, as ``export_training_set`` wrote it.
+        result: The content of ``training_result.json``.
+        scores: The model's score on each test image, by annotation ID.
+        scores_half: The same for a model trained on half of the images.
+
+    The ``record`` has the ``set`` (with its server, channels and seed), every image
+    with where it is, how it was used and the digests of the pixels trained on, the
+    ``training`` (settings, seed, starting weights, a ``command`` to repeat it) and
+    its ``environment``. Paths on this computer are left out.
+    """
+    extras = dict(result["extras"])
+    images = _images(export_dir, set(extras.get("left_out", ())), scores)
+    params = dict(result["params"])
+    return ModelInfo(
+        name=name,
+        file_id=None,
+        created=datetime.now(UTC).isoformat(timespec="seconds"),
+        trained_on=sum(i["split"] == "training" and i["used"] for i in images),
+        score=total(scores),
+        score_half=None if scores_half is None else total(scores_half),
+        digest=file_sha256(Path(result["model_path"])),
+        record={
+            "set": {
+                "name": config.name,
+                "table_id": config.identity.table_id,
+                "local_id": config.identity.local_uuid,
+                "omero_server": None
+                if config.omero_server is None
+                else config.omero_server.model_dump(mode="json", exclude_none=True),
+                "annotated_channel": config.label_channel(),
+                "trained_channels": config.training_channels(),
+                "seed": config.split.seed,
+            },
+            "training": {
+                "trainer": result["trainer"],
+                "version": result["package_version"],
+                "params": params,
+                "command": _command(str(result["trainer"]), params),
+                **{
+                    key: extras[key]
+                    for key in (
+                        "device",
+                        "pretrained_digest",
+                        "train_losses",
+                        "test_losses",
+                    )
+                    if key in extras
+                },
+            },
+            "environment": result["environment"],
+            "images": images,
+        },
+    )
+
+
+def _command(trainer: str, params: Mapping[str, Any]) -> str:
+    """The shell command that repeats a training on the exported images."""
+    settings = [
+        word
+        for key, value in params.items()
+        if key != "normalize"  # follows from the export
+        for word in ("--set", f"{key}={json.dumps(value)}")
+    ]
+    return shlex.join(
+        [
+            *("omero-annotate-ai", "train", "EXPORT_FOLDER"),
+            *("--trainer", trainer, "--output", "OUTPUT_FOLDER"),
+            *settings,
+        ]
+    )
+
+
+def _images(
+    export_dir: Path, left_out: set[str], scores: Mapping[str, Score]
+) -> list[dict[str, Any]]:
+    tables = [*export_dir.glob("table_*.csv"), export_dir / "tracking_table.csv"]
+    frame = pd.read_csv(tables[0], keep_default_na=False)
+    rows = {row.annotation_id: row for row in rows_from_frame(frame)}
+    data = load_training_data(export_dir)
+    return [
+        {
+            "split": split,
+            "used": image_path.stem not in left_out,
+            **_where(rows[image_path.stem]),
+            "image_digest": pixel_digest(np.asarray(tifffile.imread(image_path))),
+            "mask_digest": pixel_digest(mask := np.asarray(tifffile.imread(mask_path))),
+            "n_objects": int(np.count_nonzero(np.unique(mask))),
+            **(
+                {"score": asdict(scores[image_path.stem])}
+                if image_path.stem in scores
+                else {}
+            ),
+        }
+        for split, short in _SPLITS.items()
+        for image_path, mask_path in data.pairs(short)
+    ]
+
+
+def _where(row: Row) -> dict[str, Any]:
+    """Which pixels a unit is: enough to find them again on the server."""
+    return {
+        "annotation_id": row.annotation_id,
+        "image": row.image_uri,
+        "image_name": row.image_name,
+        "well": row.well,
+        "field": row.field,
+        "conditions": row.well_metadata,
+        "level": row.level,
+        "timepoint": row.timepoint,
+        "z": [row.z_start, row.z_end] if row.z_start >= 0 else row.z_slice,
+        "projection": row.projection,
+        "patch": [row.patch_x, row.patch_y, row.patch_width, row.patch_height]
+        if row.is_patch
+        else None,
+    }
+
+
+def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
+    """What changed in the set (its ``rows`` now) since the model was trained, as a
+    sentence for the user; empty when the model still fits it.
+
+    The record's mask digests are the ones the set keeps, so every corrected outline
+    counts, whoever drew it.
+    """
+    now = {r.annotation_id: r for r in rows if r.processed and not r.excluded}
+    then = {i["annotation_id"]: i for i in info.record["images"]}
+    learned = {k for k, i in then.items() if i["split"] != "test"}
+    new = sum(r.category != "test" for k, r in now.items() if k not in then)
+    changed = {
+        k
+        for k, i in then.items()
+        if k in now and now[k].mask_digest != i["mask_digest"]
+    }
+    parts = [
+        text.format("1 image" if number == 1 else f"{number} images")
+        for text, number in (
+            ("{} added", new),
+            ("outlines changed in {}", len(changed & learned)),
+            ("{} left out", len(learned - now.keys())),
+        )
+        if number
+    ]
+    told = [f"Since this model was trained: {', '.join(parts)}."] if parts else []
+    if changed - learned or (then.keys() - learned) - now.keys():
+        told.append("Test images changed, so its score is out of date.")
+    return " ".join(told)
+
+
+def weakest_condition(info: ModelInfo) -> str:
+    """Where the model finds the smallest part of the objects, as a sentence with the
+    numbers; empty when it does as well under every condition of the test images.
+
+    A model that misses more objects in treated wells than in untreated ones looks like
+    an effect of the treatment, and the score over all test images does not show it.
+    """
+    groups: dict[tuple[str, str], list[Score]] = {}
+    tested = [
+        (i["conditions"], Score(**i["score"]))
+        for i in info.record["images"]
+        if "score" in i
+    ]
+    for conditions, score in tested:
+        for condition in conditions.items():
+            groups.setdefault(condition, []).append(score)
+    everything = sum((score for _, score in tested), Score())
+    worst: tuple[float, str] = (0.0, "")
+    for (key, value), scores in groups.items():
+        here = sum(scores, Score())
+        truth = everything.truth - here.truth
+        matched = everything.matched - here.matched
+        if not here.truth or not truth:
+            continue
+        gap = matched / truth - here.matched / here.truth
+        if gap > worst[0]:
+            images = (
+                "1 test image" if len(scores) == 1 else f"{len(scores)} test images"
+            )
+            worst = (
+                gap,
+                f"Fewest found where {key} is {value}: {here.matched} of {here.truth} "
+                f"in {images}, against {matched} of {truth} in the others.",
+            )
+    return worst[1]

@@ -3,6 +3,29 @@
 Newest first. The full list of pull requests per version is on
 [GitHub releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 
+## Unreleased
+
+- **Breaking: `setup_training` and `run_training` are removed.** Use
+  `train(folder, "microsam", output_dir, ...)` instead.
+- **One `train()` call and `omero-annotate-ai train` command** train micro-SAM, Cellpose
+  and BiaPy on an exported folder; each returns a `TrainingResult` with the model path.
+  `training_result.json` holds what is needed to repeat the training: settings, seed,
+  digest of the starting weights, images left out, and all package versions.
+- **The exported training-data folder is a documented format**
+  ([training data format](training-data-format.md)). `load_training_data` validates it
+  and returns a `TrainingData`, so folders written by other tools work too.
+- **Train from the Jupyter training-data widget**: a **Train** box (trainer, epochs,
+  model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
+  micro-SAM, Cellpose or BiaPy on the export.
+- **Trained models stay with their training set.** `model_files.attach` puts a model on
+  OMERO next to the set's table, with a record of the images it learned from (and their
+  digests), settings, seed, package versions and scores; `list_models` and `fetch` get
+  it on another computer, and `delete_training_set` deletes it with the set.
+- **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
+- The package root, and so the `omero-annotate-ai train` command, imports without
+  omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
+  first use.
+
 ## 0.6.1
 
 - **Add timepoints to images in a set.** `TrainingSet.add_units(images, timepoints=...,
