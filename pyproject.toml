@@ -142,8 +142,9 @@ max-line-length = 100
 # Widgets show status by printing into ipywidgets Output areas; CLI scripts print.
 "src/omero_annotate_ai/widgets/**" = ["T201"]
 ".github/scripts/**" = ["T201"]
-# Developer tools (spike, screenshots) report on the terminal.
+# Developer tools (spike, screenshots) and the installer report on the terminal.
 "tools/**" = ["T201"]
+"installer/**" = ["T201"]
 # legacy, rewritten in 0.5.0 core PRs
 "src/omero_annotate_ai/omero/omero_functions.py" = ["T20", "BLE", "PTH", "E501", "SIM", "RET", "B"]
 

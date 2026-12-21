@@ -31,6 +31,7 @@ from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, summarize
 from . import theme
 from .account import AccountButton
+from .models_dialog import show_models
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -150,6 +151,10 @@ class SetsPage(QWidget):
         self.theme.clicked.connect(window.toggle_theme)
         bar.addWidget(title)
         bar.addStretch(1)
+        self.models = QPushButton("Models")
+        self.models.setProperty("role", "link")
+        self.models.clicked.connect(lambda: show_models(window))
+        bar.addWidget(self.models)
         bar.addWidget(self.theme)
         bar.addWidget(self.account)
 

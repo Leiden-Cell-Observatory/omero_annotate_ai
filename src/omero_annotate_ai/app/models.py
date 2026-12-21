@@ -98,6 +98,8 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 # --- worker scripts -----------------------------------------------------------
 # Run inside the model's process. `task.export` keeps functions and models there
 # between calls; inputs arrive as variables; NDArrays live in shared memory.
+# `device` is where the model runs: "cuda" (NVIDIA, and AMD through ROCm), "mps"
+# (Apple) or "cpu". Cellpose's `gpu=True` takes any of the three, best first.
 
 MICROSAM_LOAD = """
 from collections import OrderedDict
@@ -170,29 +172,27 @@ outline(key, points, labels, box, out.ndarray())
 
 LOAD = {
     "cellpose4": """
-import torch
-from cellpose import models
+from cellpose import core, models
 cache = {}
 def get(variant, own_model):
     key = own_model or variant
     if key not in cache:
-        cache[key] = models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=key)
+        cache[key] = models.CellposeModel(gpu=True, pretrained_model=key)
     return cache[key]
 task.export(get=get)
-task.outputs["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+task.outputs["device"] = str(core.assign_device(gpu=True)[0])
 """,
     "cellpose3": """
-import torch
-from cellpose import models
+from cellpose import core, models
 cache = {}
 def get(variant, own_model):
     key = own_model or variant
     if key not in cache:
         chosen = {"pretrained_model": own_model} if own_model else {"model_type": variant}
-        cache[key] = models.CellposeModel(gpu=torch.cuda.is_available(), **chosen)
+        cache[key] = models.CellposeModel(gpu=True, **chosen)
     return cache[key]
 task.export(get=get)
-task.outputs["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+task.outputs["device"] = str(core.assign_device(gpu=True)[0])
 """,
     "stardist": """
 import os
@@ -210,7 +210,7 @@ def get(variant, own_model):
             cache[key] = StarDist2D.from_pretrained(variant)
     return cache[key]
 task.export(get=get, normalize=normalize)
-task.outputs["device"] = str(tf.config.list_physical_devices("GPU") or "cpu")
+task.outputs["device"] = "cuda" if tf.config.list_physical_devices("GPU") else "cpu"
 """,
 }
 
@@ -282,11 +282,16 @@ class Prompt:
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
 
 
-def worker_env() -> dict[str, str | None]:
+def worker_env(model: str = "") -> dict[str, str | None]:
     """Environment changes for a model process: no library folders of the app's
-    environment (a worker would load the app's libraries instead of its own), and
-    no plotting backend it does not have."""
-    changes: dict[str, str | None] = {"MPLBACKEND": "Agg"}
+    environment (a worker would load the app's libraries instead of its own), no
+    plotting backend it does not have, its weights where the installer put them, and
+    TensorFlow not taking all memory of a GPU it shares with the other models."""
+    changes: dict[str, str | None] = {
+        "MPLBACKEND": "Agg",
+        "TF_FORCE_GPU_ALLOW_GROWTH": "true",
+        **envs.weights(model),
+    }
     paths = os.environ.get("LD_LIBRARY_PATH")
     if paths is not None:
         host = os.path.realpath(sys.prefix)
@@ -330,8 +335,9 @@ class _Service:
         self.scripts = scripts
         bins = [str(prefix / "bin"), str(prefix / "Scripts"), str(prefix)]
         env = appose.custom().bin_paths(*bins).base(str(prefix)).build()
-        self.service = env.python().env(**worker_env()).start()
+        self.service = env.python().env(**worker_env(model)).start()
         self.loaded = False
+        self.device = ""
 
     def run(self, script: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         from appose.service import TaskStatus
@@ -393,6 +399,12 @@ class ModelWorkers:
 
     def available(self, model: str) -> bool:
         return model in self._scripts and self._prefix(model) is not None
+
+    def device(self, model: str) -> str:
+        """Where a model that has started runs: ``cuda...`` (NVIDIA or AMD), ``mps``
+        (Apple) or ``cpu``; empty when it has not started."""
+        service = self._services.get(model)
+        return service.device if service is not None else ""
 
     # --- micro-SAM ----------------------------------------------------------------
 
@@ -515,7 +527,7 @@ class ModelWorkers:
             if prefix is None or model not in self._scripts:
                 raise ModelError(
                     f"{name} is not installed on this computer. Add it under "
-                    "Models in the menu."
+                    "Models on the start page."
                 )
             with self._lock:  # or close() could miss a process being started
                 if self._closed:
@@ -530,13 +542,14 @@ class ModelWorkers:
                 self._services[model] = service
         if not service.loaded:
             try:
-                service.run(service.scripts.load, {})
+                outputs = service.run(service.scripts.load, {})
             except _WorkerError as error:
                 self._drop(model)
                 raise ModelError(
                     f"{name} could not be loaded: {_last_line(str(error))}",
                     str(error),
                 ) from None
+            service.device = str(outputs.get("device", ""))
             service.loaded = True
         return service
 

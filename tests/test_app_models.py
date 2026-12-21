@@ -14,6 +14,7 @@ pytest.importorskip("appose")
 from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
     MICROSAM_LOAD,
+    SCRIPTS,
     ModelError,
     ModelWorkers,
     Prompt,
@@ -236,6 +237,23 @@ time.sleep(60)
     def test_outline_for_an_image_never_embedded(self, workers):
         with pytest.raises(ModelError, match="not prepared"):
             workers.outline("never", Prompt(points=((1, 1, True),)))
+
+    def test_where_a_model_runs(self, tmp_path):
+        load = 'task.outputs["device"] = "mps"\n' + STANDIN["echo"].load
+        scripts = {"echo": Scripts(load, STANDIN["echo"].calls)}
+        w = ModelWorkers(lambda model: Path(sys.prefix), scripts)
+        try:
+            assert w.device("echo") == ""  # not started yet
+            w.propose("echo", discs(), {})
+            assert w.device("echo") == "mps"
+        finally:
+            w.close()
+
+    @pytest.mark.parametrize("model", ["cellpose4", "cellpose3"])
+    def test_cellpose_takes_any_gpu(self, model):
+        # Asking CUDA first would leave out Apple's GPU (MPS).
+        load = SCRIPTS[model].load
+        assert "gpu=True" in load and "cuda" not in load
 
     def test_a_model_that_is_not_installed(self):
         workers = ModelWorkers(lambda model: None, STANDIN)

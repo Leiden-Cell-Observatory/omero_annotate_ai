@@ -8,6 +8,54 @@ macOS and Windows. micro-SAM and napari are installed alongside it.
     does not touch the rest of your system. Install it once by following the
     [pixi instructions](https://pixi.sh/latest/#installation).
 
+## Install the desktop app
+
+*OMERO Annotate* is the same package as a program with one window. Its installer needs no
+Python and no administrator rights, and puts everything in one folder.
+
+- **Windows 10 or 11:** run `OMERO-Annotate-Setup.exe` from the release.
+- **macOS 14 or later (Apple processor) and Linux:** download `install.sh` from the release
+  and run `sh install.sh`. It asks which models you want and adds the app to your menu.
+
+With micro-SAM and Cellpose 4 it downloads about 2.5 GB without a graphics card, 5 GB with an
+NVIDIA card and 9 GB with an AMD card (7, 12 and 22 GB on the disk). It then
+tries each model once on a test image and says how long that took. Models can be added and
+removed later under *Models* on the start page.
+
+| Computer | Models | Runs on |
+|---|---|---|
+| Windows, Linux with an NVIDIA card (GTX 900 or later, driver 525 or later; RTX 50: driver 580) | all four | the card; StarDist only on Linux |
+| Linux with an AMD card (RX 6800/6900, RX 7000, RX 9000, some workstation and laptop chips) | all four | the card (ROCm); StarDist on the processor |
+| Mac with an Apple processor | all four | the Mac's GPU; StarDist on the processor |
+| Linux on ARM | Cellpose 4 and 3 | an NVIDIA card, else the processor: PyTorch has no AMD build for ARM |
+| any other Windows or Linux PC | all four | the processor |
+
+Not possible: Macs with an Intel processor, Windows on ARM, and Linux older than Ubuntu 20.04,
+Debian 10 or Red Hat 8.
+
+The folder has to be new or the app's own: uninstalling removes it.
+
+**In a lab.** Nothing is asked when there is no terminal, or on Windows with `/VERYSILENT`:
+
+```bash
+sh install.sh --target /shared/omero-annotate --models microsam,cellpose4
+sh /shared/omero-annotate/setup/install.sh --target /shared/omero-annotate --shortcut  # per colleague
+```
+
+```bat
+OMERO-Annotate-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\OMERO Annotate" /COMPONENTS="microsam,cellpose4"
+```
+
+The exit code is 0 only when every model passed its test. All computers get the same locked
+versions; `installed.json` in each environment lists them. `--torch cu126`, `cu130`, `rocm` or
+`cpu` (`/TORCH=` on Windows) replaces the automatic choice, for example to install on a computer
+without a card for computers that have one. Colleagues who cannot write in the folder use the
+models as they are; only whoever installed them can add others.
+
+**Uninstall** in the Windows settings, or with `uninstall` in the app's folder
+(`uninstall.command` on a Mac). This removes everything except your training sets, which stay in
+`omero_annotate_ai` in your home folder.
+
 ## Install with pixi (recommended)
 
 Open a terminal and run:
