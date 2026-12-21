@@ -565,6 +565,7 @@ class _Condition(QWidget):
         self._fill()
 
     def _fill(self) -> None:
+        self.accepted.ensurePolished()  # else rows are too low for the app's style
         self.accepted.clear()
         key = self.key.currentData()
         for label, value in self._values(key) if key else []:
@@ -581,6 +582,8 @@ class _Condition(QWidget):
 
 class WellFilterBox(QWidget):
     """Conditions on well metadata (MIHCSME first) and whether matches are kept."""
+
+    changed = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -629,6 +632,10 @@ class WellFilterBox(QWidget):
         self._update()
 
     def _update(self) -> None:
+        self._describe()
+        self.changed.emit()
+
+    def _describe(self) -> None:
         total = len(self._wells)
         if not total:
             self.summary.setText("Pick a plate or screen to filter its wells.")

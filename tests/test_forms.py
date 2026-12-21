@@ -6,6 +6,7 @@ from omero_annotate_ai.forms import (
     NewSetForm,
     Planes,
     channel_rows,
+    default_counts,
     matches_search,
     move_label,
     well_condition_keys,
@@ -37,6 +38,9 @@ class TestNewSetForm:
             batch_size=3,
             well_filters={"CellLine": ["HeLa"]},
             well_filter_mode="exclude",
+            projection="focus",
+            stratify_by=["Treatment", "CellLine"],
+            criteria=" Every nucleus. ",
         ).to_config()
 
         assert config.name == "nuclei"
@@ -54,13 +58,18 @@ class TestNewSetForm:
         assert config.split.seed == 7 and config.storage == "local"
         assert config.ai_model.pretrained_from == "vit_l_lm"
         assert config.workflow.batch_size == 3
+        assert config.projection == "focus"
+        assert config.split.stratify_by == ["Treatment", "CellLine"]
+        assert config.methodology.criteria == "Every nucleus."
 
     def test_one_container_and_defaults(self):
-        config = NewSetForm(container_ids=[9]).to_config()
+        config = NewSetForm(container_ids=[9], stratify_by=["Drug"]).to_config()
         assert (config.omero.container_id, config.omero.container_ids) == (9, None)
         assert config.sampling.input_channels is None  # the annotated channel
         assert config.display.label_colormap == "gray"
         assert config.omero.well_filters is None  # datasets have no wells
+        assert config.split.stratify_by is None
+        assert config.projection is None and config.methodology.criteria == ""
         assert config.split.seed is None
 
     @pytest.mark.parametrize(
@@ -74,6 +83,25 @@ class TestNewSetForm:
     def test_a_bad_field_is_named(self, form, message):
         with pytest.raises(ValueError, match=message):
             form.to_config()
+
+
+@pytest.mark.unit
+class TestDefaultCounts:
+    @pytest.mark.parametrize(
+        ("n_images", "counts"),
+        [
+            (384, (20, 5, 5)),
+            (30, (20, 5, 5)),
+            (29, (19, 5, 5)),
+            (12, (8, 2, 2)),
+            (3, (1, 1, 1)),
+            (2, (1, 0, 1)),
+            (1, (1, 0, 0)),
+            (0, (0, 0, 0)),
+        ],
+    )
+    def test_counts_fit_the_images(self, n_images, counts):
+        assert tuple(default_counts(n_images).values()) == counts
 
 
 @pytest.mark.unit

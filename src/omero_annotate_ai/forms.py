@@ -44,6 +44,16 @@ _CONTEXT_COLORMAPS = ("blue", "magenta", "green", "yellow", "cyan")
 _UNIQUE_KEY_MIN_WELLS = 12
 
 
+def default_counts(n_images: int) -> dict[str, int]:
+    """Images per split to start from: 20 / 5 / 5, or with fewer images two thirds,
+    one sixth and one sixth, at least one each as far as they go."""
+    held_out = min(5, max(1, round(n_images / 6)))
+    test = min(held_out, max(0, n_images - 1))
+    validation = min(held_out, max(0, n_images - 1 - test))
+    training = min(20, n_images - test - validation)
+    return {"training": training, "validation": validation, "test": test}
+
+
 # --- containers ---------------------------------------------------------------------
 
 
@@ -204,6 +214,10 @@ class NewSetForm:
     normalization: NormalizationConfig = field(default_factory=NormalizationConfig)
     well_filters: dict[str, list[str]] | None = None
     well_filter_mode: Literal["include", "exclude"] = "include"
+    projection: Literal["max", "min", "focus"] | None = None
+    stratify_by: list[str] = field(default_factory=list[str])
+    """Well keys to spread the images over; ``"well"`` spreads them over the wells."""
+    criteria: str = ""
 
     def to_config(self) -> AnnotationConfig:
         """The config for this form.
@@ -221,6 +235,7 @@ class NewSetForm:
         if self.container_type in WELL_CONTAINERS:
             config.omero.well_filters = self.well_filters or None
             config.omero.well_filter_mode = self.well_filter_mode
+            config.split.stratify_by = list(self.stratify_by) or None
         rows = self.channels or channel_rows(
             [f"Channel {i}" for i in range(self.label_channel + 1)], self.label_channel
         )
@@ -252,4 +267,6 @@ class NewSetForm:
         config.storage = self.storage
         config.display = display_config(rows, self.label_channel)
         config.normalization = self.normalization
+        config.projection = self.projection
+        config.methodology.criteria = self.criteria.strip()
         return config

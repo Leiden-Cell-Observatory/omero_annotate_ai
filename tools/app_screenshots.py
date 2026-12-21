@@ -23,11 +23,13 @@ os.environ.setdefault("OMERO_ANNOTATE_AI_HOME", tempfile.mkdtemp(prefix="oai-sho
 
 sys.path.insert(0, str(Path(__file__).parents[1]))  # the tests' in-memory OMERO
 
+from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import theme  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.sources.base import ImageMeta  # noqa: E402
 
 Shot = Callable[[MainWindow], QWidget]
 
@@ -163,12 +165,94 @@ def overview(window: MainWindow, *, look_only: bool = False) -> QWidget:
     return window
 
 
+class MadeUpStacks:
+    """An image source with organoids in brightfield (sharp in slice 9) and GFP."""
+
+    def get_image(self, image_id: int) -> int:
+        return image_id
+
+    def metadata(self, image: int) -> ImageMeta:
+        return ImageMeta(f"omero:image:{image}", "well", 1, 2, 15, 900, 1200, "uint16")
+
+    def read_plane(self, image: int, *, t: int, c: int, z: int, region=None):
+        import cv2
+        import numpy as np
+
+        rng = np.random.default_rng(image)
+        bright = np.full((900, 1200), 9000, np.float32)
+        green = np.full((900, 1200), 200, np.float32)
+        for _ in range(14):
+            x, y = int(rng.integers(60, 1140)), int(rng.integers(60, 840))
+            size = int(rng.integers(28, 70)), int(rng.integers(28, 70))
+            for grey, scale in ((5200, 1.0), (7600, 0.88), (6900, 0.5)):
+                axes = int(size[0] * scale), int(size[1] * scale)
+                cv2.ellipse(bright, (x, y), axes, 0, 0, 360, grey, -1, cv2.LINE_AA)
+            axes = size[0] // 2, size[1] // 2
+            cv2.ellipse(green, (x, y), axes, 0, 0, 360, 3000, -1, cv2.LINE_AA)
+        plane = cv2.GaussianBlur(green if c else bright, (0, 0), 1 + 1.8 * abs(z - 8))
+        noise = np.random.default_rng(z).normal(0, 60, plane.shape)
+        return np.clip(plane + noise, 0, 65535).astype(np.uint16)
+
+
+def new_set(window: MainWindow) -> QWidget:
+    from omero_annotate_ai.app import new_set as module
+    from omero_annotate_ai.planning import ImageInfo
+
+    sets(window)
+    module.OmeroImageSource = lambda conn: MadeUpStacks()  # type: ignore[assignment]
+    drugs = ("DMSO", "Cisplatin", "Olaparib", "Paclitaxel", "Untreated")
+    wells = {
+        i: {"Treatment": drugs[(i // 2) % 5], "Dose": ("1 µM", "10 µM")[i % 2]}
+        for i in range(96)
+    }
+    images = [
+        ImageInfo(
+            f"omero:image:{i * 4 + f}", "7", f"{'ABCDEFGH'[i // 12]}{i % 12 + 1}", kv
+        )
+        for i, kv in wells.items()
+        for f in range(4)
+    ]
+    dialog = module.NewSetDialog(window)
+    browser = dialog.browser
+    browser._conn, browser._picks = object(), [812]  # noqa: SLF001 - made-up data
+    browser._all = [
+        ("Organoid screen, plate 1", 811),
+        ("Organoid screen, plate 2", 812),
+    ]  # noqa: SLF001
+    browser.group.addItem("Organoids")
+    browser.owner.addItem("Me")
+    browser.container_type.setCurrentText("plate")
+    browser._show()  # noqa: SLF001
+    dialog._show_found(  # noqa: SLF001
+        module.Found(
+            "Organoid screen, plate 2", images, ["Brightfield", "GFP"], 15, 1, wells
+        )
+    )
+    dialog.rows[1].show = True
+    dialog._sync_channels()  # noqa: SLF001
+    while dialog.sample.stack(1) is None:
+        QApplication.processEvents()
+    return dialog
+
+
+def new_set_more(window: MainWindow) -> QWidget:
+    dialog = new_set(window)
+    dialog.show()
+    dialog.more.click()
+    dialog.patches.setChecked(True)
+    dialog.wells.add.click()
+    QTest.qWait(200)  # it scrolls to the options
+    return dialog
+
+
 SHOTS: dict[str, Shot] = {
     "sets": sets,
     "login": login,
     "account": account,
     "overview": overview,
     "overview-look-only": lambda window: overview(window, look_only=True),
+    "new-set": new_set,
+    "new-set-more": new_set_more,
 }
 
 
