@@ -6,7 +6,8 @@ the app stays small, and a model that crashes or runs out of memory does not tak
 the window with it. Pixels and masks travel through shared memory.
 
 Call :class:`ModelWorkers` from one thread (the app's compute worker): every method
-blocks until the model answers.
+blocks until the model answers. Only :meth:`ModelWorkers.close` may come from another
+thread; it ends a running call.
 
 The proposal scripts, parameters and ``describe`` follow napari-multi-segmenter
 (https://github.com/Leiden-Cell-Observatory/napari-multi-segmenter),
@@ -19,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -34,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 KEEP_EMBEDDINGS = 4
 """Embeddings the micro-SAM process keeps in memory (the rest stay on disk)."""
+
+KEEP_BYTES = 2**30
+"""Pixels the app keeps of images prepared for clicking, to prepare them again after a
+restart: the ones used last, at least one."""
 
 DEFAULT_SAM = "hvit_t_cells"
 
@@ -105,36 +111,39 @@ from micro_sam.v2.prompt_based_segmentation import (
 )
 
 predictors = {}
-embeddings = OrderedDict()
+embeddings = OrderedDict()  # key -> (model type, predictor, embedding, tiled)
 
 def predictor_for(model_type):
     if model_type not in predictors:
         predictors[model_type] = get_sam2_image_predictor(get_sam2_model(model_type=model_type))
     return predictors[model_type]
 
+def drop(key):
+    close = getattr(embeddings.pop(key)[2], "close", None)
+    if close is not None:
+        close()
+
 def embed(key, pixels, path, model_type, keep):
     if key in embeddings:
-        embeddings.move_to_end(key)
-        return embeddings[key][2]
+        if embeddings[key][0] == model_type:
+            embeddings.move_to_end(key)
+            return
+        drop(key)
     predictor = predictor_for(model_type)
     tile_shape, halo = resolve_default_tiling(pixels.shape, None, None, path)
     result = precompute_image_embeddings(
         predictor, pixels, save_path=path, ndim=2,
         tile_shape=tile_shape, halo=halo, verbose=False,
     )
-    embeddings[key] = (predictor, result, tile_shape is not None)
+    embeddings[key] = (model_type, predictor, result, tile_shape is not None)
     while len(embeddings) > keep:
-        _, (_, old, _) = embeddings.popitem(last=False)
-        close = getattr(old, "close", None)
-        if close is not None:
-            close()
-    return tile_shape is not None
+        drop(next(iter(embeddings)))
 
 def outline(key, points, labels, box, out):
     if key not in embeddings:
         raise KeyError(f"No embedding for {key}")
     embeddings.move_to_end(key)
-    predictor, result, tiled = embeddings[key]
+    _, predictor, result, tiled = embeddings[key]
     kwargs = {}
     if len(points):
         kwargs["points"] = np.asarray(points, dtype=float).reshape(-1, 2)
@@ -149,11 +158,10 @@ def outline(key, points, labels, box, out):
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
 
 task.export(embed=embed, outline=outline)
-task.outputs["device"] = str(predictor_for(model_type).device)
 """
 
 MICROSAM_EMBED = """
-task.outputs["tiled"] = bool(embed(key, image.ndarray().copy(), path, model_type, keep))
+embed(key, image.ndarray().copy(), path, model_type, keep)
 """
 
 MICROSAM_OUTLINE = """
@@ -296,6 +304,22 @@ def _last_line(error: str) -> str:
     return lines[-1] if lines else "unknown error"
 
 
+class _WorkerError(Exception):
+    """A call did not succeed; its text is for the log."""
+
+
+class _Crashed(_WorkerError):
+    """The process ended during the call."""
+
+
+class _Lost(_WorkerError):
+    """The process was gone before it got the call, so the call may be repeated."""
+
+
+class _Failed(_WorkerError):
+    """The call raised an error, in the worker or on the way to it."""
+
+
 class _Service:
     """One running model process."""
 
@@ -306,7 +330,7 @@ class _Service:
         self.scripts = scripts
         bins = [str(prefix / "bin"), str(prefix / "Scripts"), str(prefix)]
         env = appose.custom().bin_paths(*bins).base(str(prefix)).build()
-        self.service = env.python().env(**worker_env())
+        self.service = env.python().env(**worker_env()).start()
         self.loaded = False
 
     def run(self, script: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -314,12 +338,24 @@ class _Service:
 
         task = self.service.task(script, dict(inputs))
         try:
-            task.wait_for()
-        except Exception:  # noqa: BLE001 - appose raises TaskException; status says why
-            if task.status == TaskStatus.CRASHED:
-                raise _Crashed(task.error or "") from None
-            raise _Failed(task.error or "") from None
-        return dict(task.outputs)
+            task.start()
+        except OSError as error:  # a broken pipe
+            raise _Lost(repr(error)) from error
+        except Exception as error:  # e.g. an input that cannot be sent
+            raise _Failed(repr(error)) from error
+        # Not task.wait_for(): it waits forever when the process died just before the
+        # call, as Appose only fails the calls it knew of at that moment.
+        gone = False
+        with task.cv:
+            while not task.status.is_finished():
+                if gone:
+                    raise _Lost("The process had ended before it got the call")
+                gone = not self.alive()
+                task.cv.wait(0.5)
+        if task.status == TaskStatus.COMPLETE:
+            return dict(task.outputs)
+        kind = _Crashed if task.status == TaskStatus.CRASHED else _Failed
+        raise kind(task.error or f"The call ended as {task.status.value}")
 
     def alive(self) -> bool:
         return self.service.is_alive()
@@ -333,19 +369,12 @@ class _Service:
             logger.debug("Closing the %s process", self.model, exc_info=True)
 
 
-class _Crashed(Exception):
-    pass
-
-
-class _Failed(Exception):
-    pass
-
-
 class ModelWorkers:
     """The model processes of one app window, each started on first use.
 
-    A process that dies (crash, out of memory, killed) is started again by the next
-    call; micro-SAM then loads the embedding it had from the set's folder.
+    A process that dies during a call (crash, out of memory) is started again by the
+    next call, one that died in between by the call that finds it gone; micro-SAM then
+    loads the embedding it had from the set's folder.
     """
 
     def __init__(
@@ -356,6 +385,8 @@ class ModelWorkers:
         self._prefix = prefix
         self._scripts = dict(SCRIPTS if scripts is None else scripts)
         self._services: dict[str, _Service] = {}
+        self._lock = threading.Lock()  # over _services and _closed
+        self._closed = False
         # key -> (pixels, path, model_type): what micro-SAM embedded, to redo it
         # after a restart (it then loads from `path`).
         self._embedded: OrderedDict[str, tuple[np.ndarray, Path, str]] = OrderedDict()
@@ -371,9 +402,12 @@ class ModelWorkers:
         """Compute (or load from ``path``) the embedding of a 2D image for clicks."""
         if pixels.ndim != 2:
             raise ModelError(f"micro-SAM needs one plane here, not {pixels.ndim}D data")
-        self._embedded[key] = (pixels, Path(path), model)
+        self._embedded[key] = (np.array(pixels), Path(path), model)
         self._embedded.move_to_end(key)
-        while len(self._embedded) > 32:
+        while (
+            len(self._embedded) > 1
+            and sum(kept.nbytes for kept, _, _ in self._embedded.values()) > KEEP_BYTES
+        ):
             self._embedded.popitem(last=False)
         self._embed(key)
 
@@ -394,7 +428,6 @@ class ModelWorkers:
                     "model_type": model_type,
                     "keep": KEEP_EMBEDDINGS,
                 },
-                load={"model_type": model_type},
                 doing="prepare this image",
             )
 
@@ -408,6 +441,7 @@ class ModelWorkers:
                 "This image is not prepared for clicking yet. Wait for it, or "
                 "open the image again."
             )
+        self._embedded.move_to_end(key)
         pixels = self._embedded[key][0]
         points = [[y, x] for y, x, _ in prompt.points]
         labels = [1 if inside else 0 for _, _, inside in prompt.points]
@@ -455,16 +489,19 @@ class ModelWorkers:
     # --- processes ----------------------------------------------------------------
 
     def close(self) -> None:
-        """Stop every model process."""
-        for service in self._services.values():
+        """Stop every model process, for good: no call starts one again."""
+        with self._lock:
+            self._closed = True
+            services = list(self._services.values())
+            self._services.clear()
+        for service in services:
             service.close()
-        self._services.clear()
 
-    def _service(self, model: str, load: Mapping[str, Any]) -> _Service:
+    def _service(self, model: str) -> _Service:
         name = envs.NAMES.get(model, model)
         service = self._services.get(model)
-        if service is not None and not service.alive() and service.loaded:
-            service.close()
+        if service is not None and not service.alive():
+            self._drop(model)
             service = None
         if service is None:
             prefix = self._prefix(model)
@@ -473,18 +510,21 @@ class ModelWorkers:
                     f"{name} is not installed on this computer. Add it under "
                     "Models in the menu."
                 )
-            try:
-                service = _Service(model, prefix, self._scripts[model])
-            except Exception as error:  # noqa: BLE001 - shown to the user, logged
-                raise ModelError(
-                    f"{name} could not be started. Add it again under Models.",
-                    str(error),
-                ) from error
-            self._services[model] = service
+            with self._lock:  # or close() could miss a process being started
+                if self._closed:
+                    raise ModelError(f"{name} was closed with the window.")
+                try:
+                    service = _Service(model, prefix, self._scripts[model])
+                except Exception as error:  # noqa: BLE001 - shown to the user, logged
+                    raise ModelError(
+                        f"{name} could not be started. Add it again under Models.",
+                        repr(error),
+                    ) from error
+                self._services[model] = service
         if not service.loaded:
             try:
-                service.run(service.scripts.load, load)
-            except (_Crashed, _Failed) as error:
+                service.run(service.scripts.load, {})
+            except _WorkerError as error:
                 self._drop(model)
                 raise ModelError(
                     f"{name} could not be loaded: {_last_line(str(error))}",
@@ -500,13 +540,18 @@ class ModelWorkers:
         inputs: Mapping[str, Any],
         *,
         doing: str,
-        load: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         name = envs.NAMES.get(model, model)
-        service = self._service(model, load or {"model_type": DEFAULT_SAM})
+        service = self._service(model)
         try:
-            return service.run(service.scripts.calls[call], inputs)
-        except _Crashed as error:
+            try:
+                return service.run(service.scripts.calls[call], inputs)
+            except _Lost:
+                logger.info("The %s process was gone; starting it again", model)
+                self._drop(model)
+                service = self._service(model)
+                return service.run(service.scripts.calls[call], inputs)
+        except (_Crashed, _Lost) as error:
             self._drop(model)
             raise ModelError(
                 f"{name} stopped while trying to {doing}, perhaps because the "
@@ -515,12 +560,15 @@ class ModelWorkers:
                 str(error),
             ) from None
         except _Failed as error:
+            if not service.alive():
+                self._drop(model)
             raise ModelError(
                 f"{name} could not {doing}: {_last_line(str(error))}", str(error)
             ) from None
 
     def _drop(self, model: str) -> None:
-        service = self._services.pop(model, None)
+        with self._lock:
+            service = self._services.pop(model, None)
         if service is not None:
             service.close()
 

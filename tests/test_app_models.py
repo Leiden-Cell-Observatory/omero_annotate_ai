@@ -2,14 +2,18 @@
 
 import os
 import sys
+import threading
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
 
 pytest.importorskip("appose")
 
+from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
+    MICROSAM_LOAD,
     ModelError,
     ModelWorkers,
     Prompt,
@@ -35,7 +39,12 @@ STANDIN = {
     "microsam": Scripts(
         STANDIN_LOAD,
         {
-            "embed": "embed(key, image.ndarray().copy())",
+            # Next to `path`, the models asked for: one per line.
+            "embed": """
+embed(key, image.ndarray().copy())
+with open(path + ".log", "a") as log:
+    log.write(model_type + chr(10))
+""",
             "outline": "outline(key, points, out.ndarray())",
         },
     ),
@@ -110,6 +119,113 @@ class TestStandInWorkers:
         finally:
             workers.close()
 
+    def test_a_restart_uses_the_model_the_image_was_prepared_with(
+        self, workers, tmp_path
+    ):
+        workers.embed("a", discs(), tmp_path / "a.zarr", "vit_b_own")
+        workers._services["microsam"].service.kill()
+        workers._services["microsam"].service.wait_for()
+        workers.outline("a", Prompt(points=((10, 10, True),)))
+        log = (tmp_path / "a.zarr.log").read_text().split()
+        assert log == ["vit_b_own", "vit_b_own"]
+
+    def test_a_process_that_died_idle_is_replaced_and_the_call_done(
+        self, workers, monkeypatch
+    ):
+        """It died just after the check that it runs, before it got the call."""
+        ones = np.ones((4, 4), np.uint8)
+        workers.propose("echo", ones, {})
+        dead = workers._services["echo"]
+        dead.service.kill()
+        dead.service.wait_for()
+        answers = iter([True])
+        monkeypatch.setattr(dead, "alive", lambda: next(answers, False))
+        assert workers.propose("echo", ones, {}).sum() == 16
+        assert workers._services["echo"] is not dead
+
+    def test_a_process_that_keeps_dying_idle_is_an_error(self, workers, monkeypatch):
+        def broken(self, script, inputs):
+            raise models_module._Lost("BrokenPipeError(32, 'Broken pipe')")
+
+        ones = np.ones((4, 4), np.uint8)
+        workers.propose("echo", ones, {})
+        monkeypatch.setattr(models_module._Service, "run", broken)
+        with pytest.raises(ModelError) as info:
+            workers.propose("echo", ones, {})
+        assert "BrokenPipeError" in info.value.details
+        assert "unknown error" not in str(info.value)
+        assert not workers._services  # nothing dead is kept
+
+    def test_an_error_before_the_worker_sees_the_call_has_details(self, workers):
+        with pytest.raises(ModelError) as info:
+            workers.propose("echo", np.ones((4, 4), np.uint8), {"x": {1, 2}})
+        assert "unknown error" not in str(info.value)
+        assert "set" in info.value.details and "Error" in info.value.details
+        assert workers.propose("echo", np.ones((4, 4), np.uint8), {}).sum() == 16
+
+    def test_the_prepared_image_is_a_copy(self, workers, tmp_path):
+        """The caller may reuse its array; a restart must prepare the same image."""
+        image = discs()
+        workers.embed("a", image, tmp_path / "a.zarr")
+        image[:] = 1
+        workers._services["microsam"].service.kill()
+        workers._services["microsam"].service.wait_for()
+        mask = workers.outline("a", Prompt(points=((10, 10, True),)))
+        assert np.array_equal(mask, discs() == 3)
+
+    def test_prepared_images_are_kept_up_to_a_size(
+        self, workers, tmp_path, monkeypatch
+    ):
+        image = discs()
+        monkeypatch.setattr(models_module, "KEEP_BYTES", 2 * image.nbytes)
+        point = Prompt(points=((10, 10, True),))
+        workers.embed("a", image, tmp_path / "a")
+        workers.embed("b", image, tmp_path / "b")
+        workers.outline("a", point)  # used last, so b goes first
+        workers.embed("c", image, tmp_path / "c")
+        assert list(workers._embedded) == ["a", "c"]
+        monkeypatch.setattr(models_module, "KEEP_BYTES", 1)
+        workers.embed("d", image, tmp_path / "d")  # larger than the limit: kept
+        assert workers.outline("d", point).any()
+
+    def test_closing_during_a_call_leaves_no_process(self, tmp_path):
+        slow = {
+            "echo": Scripts(
+                "",
+                {
+                    "run": """
+import pathlib, time
+pathlib.Path(started).touch()
+time.sleep(60)
+"""
+                },
+            )
+        }
+        workers = ModelWorkers(lambda model: Path(sys.prefix), slow)
+        started = tmp_path / "started"
+        errors = []
+
+        def call():
+            try:
+                workers.propose(
+                    "echo", np.ones((4, 4), np.uint8), {"started": str(started)}
+                )
+            except ModelError as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=call)
+        thread.start()
+        while not started.exists():
+            thread.join(0.05)
+        process = workers._services["echo"].service._process
+        workers.close()
+        thread.join(20)
+        assert not thread.is_alive() and len(errors) == 1
+        assert process.wait(10) is not None
+        with pytest.raises(ModelError, match="closed"):  # and none is started again
+            workers.propose("echo", np.ones((4, 4), np.uint8), {})
+        assert not workers._services
+
     def test_outline_for_an_image_never_embedded(self, workers):
         with pytest.raises(ModelError, match="not prepared"):
             workers.outline("never", Prompt(points=((1, 1, True),)))
@@ -119,6 +235,52 @@ class TestStandInWorkers:
         assert not workers.available("echo")
         with pytest.raises(ModelError, match="not installed"):
             workers.propose("echo", np.ones((4, 4), np.uint8), {})
+
+
+@pytest.mark.unit
+class TestMicroSamScript:
+    """The micro-SAM worker script, run here on a stand-in for micro_sam."""
+
+    @pytest.fixture
+    def script(self, monkeypatch):
+        built, computed, closed = [], [], []
+
+        def precompute(predictor, pixels, save_path, **_):
+            computed.append((predictor.model, save_path))
+            return SimpleNamespace(close=lambda: closed.append(save_path))
+
+        util = ModuleType("micro_sam.v2.util")
+        util.get_sam2_model = lambda model_type: built.append(model_type) or model_type
+        util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
+        util.precompute_image_embeddings = precompute
+        util.resolve_default_tiling = lambda *_: (None, None)
+        util.set_precomputed = lambda *_: None
+        prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
+        prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
+        prompts.tiled_promptable_segmentation_2d = None
+        for name in ("micro_sam", "micro_sam.v2"):
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        monkeypatch.setitem(sys.modules, "micro_sam.v2.util", util)
+        monkeypatch.setitem(
+            sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
+        )
+        scope = {"task": SimpleNamespace(export=lambda **_: None, outputs={})}
+        exec(MICROSAM_LOAD, scope)
+        return SimpleNamespace(
+            embed=scope["embed"], built=built, computed=computed, closed=closed
+        )
+
+    def test_starting_loads_no_model(self, script):
+        assert script.built == []
+        script.embed("a", np.zeros((4, 4)), "p", "vit_b_own", 4)
+        assert script.built == ["vit_b_own"]
+
+    def test_another_model_prepares_the_image_again(self, script):
+        pixels = np.zeros((4, 4))
+        for model in ("one", "one", "two", "two"):
+            script.embed("a", pixels, "p", model, 4)
+        assert script.computed == [("one", "p"), ("two", "p")]
+        assert script.closed == ["p"]  # the first one's file, before it is written
 
 
 @pytest.mark.unit
