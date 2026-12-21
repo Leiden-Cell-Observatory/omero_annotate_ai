@@ -72,15 +72,23 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def user_of(claimed_by: str) -> str:
+    """The user of a claim (``<session>@<user>/<host>``; user names may hold an @)."""
+    return claimed_by.partition("@")[2].rpartition("/")[0]
+
+
+def expires(claimed_at: Any, hours: float) -> datetime | None:
+    """When a claim stops counting; None for an unreadable time."""
+    try:
+        return datetime.fromisoformat(str(claimed_at)) + timedelta(hours=hours)
+    except ValueError:
+        return None
+
+
 def is_live(claimed_by: Any, claimed_at: Any, hours: float) -> bool:
     """Whether a claim is held and younger than ``hours`` (unreadable: expired)."""
-    if not claimed_by:
-        return False
-    try:
-        since = datetime.fromisoformat(str(claimed_at))
-    except ValueError:
-        return False
-    return datetime.now(UTC) - since < timedelta(hours=hours)
+    end = expires(claimed_at, hours) if claimed_by else None
+    return end is not None and datetime.now(UTC) < end
 
 
 def claim(
@@ -127,5 +135,24 @@ def release(
         held = str(row.get("claimed_by") or "")
         mine = held.endswith(f"@{holder}") if suffix else held == holder
         return {"claimed_by": "", "claimed_at": ""} if held and mine else None
+
+    return training_set.update_cells(keys, clear)
+
+
+def free(training_set: TrainingSet, keys: Sequence[str]) -> list[str]:
+    """Clear the claims on ``keys`` this user may clear; returns the keys freed.
+
+    That is every expired claim, and the user's own on any computer. A live claim of
+    somebody else stays. Decided on the table as it is now, so a colleague who
+    claimed an image a moment ago keeps it. The computer that held the claim can
+    still commit: it finds the image saved elsewhere and does not overwrite it.
+    """
+    hours = training_set.config.workflow.claim_hours
+    user = training_set.user
+
+    def clear(row: dict[str, Any]) -> dict[str, Any] | None:
+        held = str(row.get("claimed_by") or "")
+        others = user_of(held) != user and is_live(held, row.get("claimed_at"), hours)
+        return {"claimed_by": "", "claimed_at": ""} if held and not others else None
 
     return training_set.update_cells(keys, clear)

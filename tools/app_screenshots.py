@@ -11,12 +11,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("OMERO_ANNOTATE_AI_HOME", tempfile.mkdtemp(prefix="oai-shots-"))
+
+sys.path.insert(0, str(Path(__file__).parents[1]))  # the tests' in-memory OMERO
 
 from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -31,8 +36,7 @@ def sets(window: MainWindow) -> QWidget:
     from omero_annotate_ai.app.sets_page import SetEntry, SetsPage
 
     page = SetsPage(window)
-    page.server.setText("maria @ omero.example.org")
-    page.login.setText("Log out")
+    page.account.setText("maria @ omero.example.org, Organoid lab")
     page._show(  # noqa: SLF001 - made-up data instead of a listing
         [
             SetEntry(
@@ -80,7 +84,92 @@ def login(window: MainWindow) -> QWidget:
     return dialog
 
 
-SHOTS: dict[str, Shot] = {"sets": sets, "login": login}
+def account(window: MainWindow) -> QWidget:
+    from omero_annotate_ai.app.account import Account, AccountButton, Group
+    from omero_annotate_ai.omero.simple_connection import KnownServer
+    from omero_annotate_ai.omero.tokens import SavedLogin
+
+    host = "omero.example.org"
+    button = AccountButton(window)
+    window.conn, window.server = Mock(), f"maria @ {host}"
+    lab = Group(3, "Organoid lab", "write")
+    groups = (lab, Group(4, "Imaging course", "look"), Group(5, "Maria", "private"))
+    button.account = Account("maria", "Maria de Boer", lab, groups)
+    known = [
+        KnownServer(host, None, name, None, SavedLogin(host, None, name, "key"))
+        for name in ("maria", "ben")
+    ]
+    menu = button.build_menu(known)
+    menu.setParent(None)
+    return menu
+
+
+def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
+    """A set of Maria's and Ben's on the tests' in-memory OMERO."""
+    from datetime import UTC, datetime, timedelta
+
+    from omero_annotate_ai.core.annotation_config import SessionRecord
+    from tests.fakes import create_set, omero_set
+
+    config, source, omero = omero_set(None, n_images=36)
+    config.name = "Organoids, brightfield"
+    omero.owner, omero.writers = "maria", () if look_only else None
+    ts = create_set(config, source, omero, Path(tempfile.mkdtemp()))
+    now = datetime.now()
+    ts._config.sessions = [  # noqa: SLF001 - made-up history
+        SessionRecord(id=n, user=user, started=t, ended=t, note=note)
+        for n, user, t, note in (
+            (1, "maria", now - timedelta(days=1), None),
+            (2, "ben", now - timedelta(hours=2), "I skipped the ones out of focus"),
+        )
+    ]
+    compounds = ("DMSO", "Nutlin-3a 1 µM", "Nutlin-3a 10 µM")
+    for i, row in enumerate(ts.rows):
+        row.well = f"{'ABC'[i // 12]}{i % 12 + 1}"
+        row.well_metadata = {"Compound": compounds[i // 12]}
+        if i % 12 < 7 - 2 * (i // 12):
+            ben = i // 12 == 1 or i in (24, 25)
+            row.session, row.processed = 2 if ben else 1, True
+            row.n_objects = 6 + (i * 7) % 9
+            at = now - (timedelta(minutes=90) if ben else timedelta(days=1))
+            row.annotation_updated_at = at.isoformat()
+    for row, user, hours in (
+        (ts.rows[8], "ben", 0.5),
+        (ts.rows[9], "ben", 0.5),
+        (ts.rows[20], "chris", 9.0),
+        (ts.rows[21], "maria", 1.0),
+    ):
+        at = datetime.now(UTC) - timedelta(hours=hours)
+        row.claimed_by, row.claimed_at = f"3@{user}/host", at.isoformat()
+    ts.omero_writes.write_rows(ts.conn, ts.table_id, ts.rows)
+    ts.publish_config()
+    user = "ben" if look_only else "maria"
+    ts.conn = omero.conn(user)
+    ts.access = omero.access(ts.conn, ts.table_id, None)
+    window.explore = lambda ts: None
+    return ts
+
+
+def overview(window: MainWindow, *, look_only: bool = False) -> QWidget:
+    from omero_annotate_ai.app.overview import OverviewPage, read
+
+    page = OverviewPage(window, _made_up_set(window, look_only=look_only))
+    page.account.setText("maria @ omero.example.org, Organoid lab")
+    names = {"maria": "Maria de Boer", "ben": "Ben Visser", "chris": "Chris Bakker"}
+    page.facts = read(page.ts)
+    page.facts.names = names
+    page._show()  # noqa: SLF001 - without the IO worker
+    window.show_page(page)
+    return window
+
+
+SHOTS: dict[str, Shot] = {
+    "sets": sets,
+    "login": login,
+    "account": account,
+    "overview": overview,
+    "overview-look-only": lambda window: overview(window, look_only=True),
+}
 
 
 def main() -> None:

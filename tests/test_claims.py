@@ -472,3 +472,65 @@ class TestOwnClaimsNeverBlock:
         a.start_session().next_batch()
         on("b")
         assert b.start_session().next_batch() is None
+
+
+@pytest.mark.unit
+class TestFree:
+    """Freeing images from the overview: expired claims and one's own."""
+
+    def held(self, tmp_path, on, claimant, hours_ago=0.0):
+        """A set of anna's, opened by ben, with image 1 claimed by ``claimant``."""
+        config, source, omero = omero_set(tmp_path)
+        on("a")
+        a = create_set(config, source, omero, tmp_path / "a")
+        on("b")
+        b = reopen(a, source, omero, user="ben", home=tmp_path / "b")
+        key = b.rows[0].annotation_id
+        stamp = datetime.now(UTC) - timedelta(hours=hours_ago)
+        cells = {"claimed_by": claimant, "claimed_at": stamp.isoformat()}
+        b.update_cells([key], lambda row: cells)
+        return b, key, omero
+
+    def test_somebody_elses_live_claim_stays(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a")
+        assert claims.free(b, [key]) == []
+        assert table(omero, b).loc[key, "claimed_by"] == "1@anna/a"
+
+    def test_an_expired_claim_is_freed(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a", hours_ago=7)
+        assert claims.free(b, [key]) == [key]
+        assert table(omero, b).loc[key, "claimed_by"] == ""
+        assert b.rows[0].claimed_by == ""
+
+    def test_my_own_claim_on_another_computer_is_freed(self, tmp_path, on):
+        b, key, _ = self.held(tmp_path, on, "4@ben/elsewhere")
+        assert claims.free(b, [key]) == [key]
+
+    def test_the_first_outline_counts_once_freed(self, tmp_path, on):
+        """The computer the images were freed from does not overwrite them."""
+        b, _, omero = self.held(tmp_path, on, "")
+        c = reopen(b, b.image_source, omero, user="ben", home=tmp_path / "c")
+        on("microscope")
+        session = c.start_session(batch_size=1)
+        batch = session.next_batch()
+        key = batch.items[0].annotation_id
+        on("b")
+        b.refresh()
+        assert claims.free(b, [key]) == [key]
+        assert annotate(b) == 3
+        first = table(omero, b).loc[key, "label_id"]
+        on("microscope")
+        report = session.commit(batch, masks_for(batch))
+        assert key not in report.committed
+        assert table(omero, b).loc[key, "label_id"] == first
+        assert max(n for n, _ in omero.uploads_per_tag().values()) == 1
+
+    def test_a_claim_renewed_meanwhile_stays(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a", hours_ago=7)
+        frame = omero.tables[b.table_id]
+        frame.loc[frame["annotation_id"] == key, "claimed_at"] = claims.now()
+        assert claims.free(b, [key]) == []  # the copy here still said expired
+
+    def test_the_user_of_a_claim(self):
+        assert claims.user_of("") == ""
+        assert claims.user_of("5@maria@lab.org/ab12") == "maria@lab.org"

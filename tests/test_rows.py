@@ -1,12 +1,17 @@
 """Rows and their one table codec (omero_annotate_ai.rows)."""
 
+from datetime import UTC, datetime, timedelta
+
 import pandas as pd
 import pytest
 
+from omero_annotate_ai.core.annotation_config import SessionRecord
 from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     OMERO_ID_UNSET,
     Row,
+    by_condition,
+    by_person,
     keep_local_codes,
     progress_summary,
     rows_from_frame,
@@ -186,3 +191,101 @@ class TestProjectionAndObjectCount:
         assert row.unit().z_slice == -1
         assert row.unit().projection == "max"
         assert Row.from_unit(row.unit()).projection == "max"
+
+
+NOW = datetime.now(UTC)
+
+
+def _ago(hours: float) -> str:
+    return (NOW - timedelta(hours=hours)).isoformat()
+
+
+def _session(number: int, user: str = "anna", hours: float = 1, **fields):
+    started = (NOW - timedelta(hours=hours)).astimezone()
+    return SessionRecord(id=number, user=user, started=started, **fields)
+
+
+def _unit(number: int, session: int = -1, compound: str = "DMSO", **fields) -> Row:
+    done = session > 0
+    fields.setdefault("n_objects", 5 if done else None)
+    return Row(
+        image_id=number,
+        image_name=f"img{number}",
+        annotation_id=f"{number}_0_0",
+        well="B2",
+        well_metadata={"compound": compound},
+        processed=done,
+        session=session,
+        annotation_updated_at=_ago(1) if done else None,
+        **fields,
+    )
+
+
+@pytest.mark.unit
+class TestByCondition:
+    def test_images_and_objects_per_value(self):
+        rows = [_unit(1, 1), _unit(2), _unit(3, 1, "drug", n_objects=7)]
+        dmso, drug = by_condition(rows, "compound")
+        assert (dmso.name, dmso.images, dmso.done, dmso.objects) == ("DMSO", 2, 1, 5)
+        assert (drug.name, drug.images, drug.done, drug.objects) == ("drug", 1, 1, 7)
+
+    def test_objects_are_unknown_for_a_table_without_the_column(self):
+        frame = rows_to_frame([_unit(1, 1), _unit(2)]).drop(columns=["n_objects"])
+        (tally,) = by_condition(rows_from_frame(frame), "compound")
+        assert (tally.done, tally.objects) == (1, None)
+
+    def test_excluded_images_are_done_without_objects(self):
+        rows = [_unit(1, 1), _unit(2)]
+        rows[1].mark_excluded(session=1)
+        (tally,) = by_condition(rows, "compound")
+        assert (tally.done, tally.objects) == (2, 5)
+
+    def test_a_set_without_wells_is_one_line(self):
+        rows = [Row(image_id=i, image_name="a", annotation_id=str(i)) for i in (1, 2)]
+        (tally,) = by_condition(rows, "")
+        assert (tally.name, tally.images) == ("All images", 2)
+
+    def test_sorted_as_people_count(self):
+        doses = ["10 µM", "2 µM", "0.5 µM", "DMSO"]
+        rows = [_unit(i, compound=dose) for i, dose in enumerate(doses)]
+        assert [t.name for t in by_condition(rows, "compound")] == [
+            "0.5 µM",
+            "2 µM",
+            "10 µM",
+            "DMSO",
+        ]
+
+    def test_a_missing_value_is_named(self):
+        assert by_condition([_unit(1, compound="")], "compound")[0].name == (
+            "no compound"
+        )
+        assert by_condition([_unit(1)], "well")[0].name == "B2"
+
+
+@pytest.mark.unit
+class TestByPerson:
+    def test_images_and_objects_per_person_most_first(self):
+        sessions = [_session(1, "anna"), _session(2, "ben")]
+        rows = [_unit(1, 2), _unit(2, 2), _unit(3, 1), _unit(4)]
+        ben, anna = by_person(rows, sessions, 6)
+        assert (ben.name, ben.done, ben.objects) == ("ben", 2, 10)
+        assert (anna.name, anna.done, anna.objects) == ("anna", 1, 5)
+        assert abs(ben.last_active - (NOW - timedelta(hours=1))).total_seconds() < 60
+
+    def test_an_expired_claim_is_not_now(self):
+        rows = [
+            _unit(1, claimed_by="3@ben@lab.org/ab12", claimed_at=_ago(1)),
+            _unit(2, claimed_by="3@ben@lab.org/ab12", claimed_at=_ago(7)),
+        ]
+        (ben,) = by_person(rows, [], 6)
+        assert (ben.name, ben.done, ben.now, ben.stale) == ("ben@lab.org", 0, 1, 1)
+        assert ben.now_until == NOW + timedelta(hours=5)
+
+    def test_masks_of_a_program_are_not_somebodys_work(self):
+        sessions = [_session(1, "anna"), _session(2, "anna", tool="Cellpose 4.2")]
+        names = [p.name for p in by_person([_unit(1, 2), _unit(2, 1)], sessions, 6)]
+        assert names == ["anna", "Cellpose 4.2"]
+
+    def test_a_session_nobody_recorded(self):
+        (person,) = by_person([_unit(1, 9)], [], 6)
+        assert (person.name, person.done) == ("unknown", 1)
