@@ -9,6 +9,8 @@ Newest first. The full list of pull requests per version is on
   `train(folder, "microsam", output_dir, ...)` instead.
 - **One `train()` call and `omero-annotate-ai train` command** train micro-SAM, Cellpose
   and BiaPy on an exported folder; each returns a `TrainingResult` with the model path.
+  `training_result.json` holds what is needed to repeat the training: settings, seed,
+  digest of the starting weights, images left out, and all package versions.
 - **The exported training-data folder is a documented format**
   ([training data format](training-data-format.md)). `load_training_data` validates it
   and returns a `TrainingData`, so folders written by other tools work too.

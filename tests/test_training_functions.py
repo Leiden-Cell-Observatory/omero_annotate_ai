@@ -1,7 +1,9 @@
 """Tests for training data preparation functions."""
 
+import hashlib
 import io
 import json
+import platform
 import shutil
 import sys
 import types
@@ -1199,6 +1201,9 @@ def _stub_cellpose(monkeypatch, calls):
         def __init__(self, gpu=False, pretrained_model=""):
             calls["model"] = {"gpu": gpu, "pretrained_model": pretrained_model}
             self.net = "net"
+            weights = Path.cwd() / pretrained_model  # the file Cellpose downloaded
+            weights.write_bytes(b"pretrained")
+            self.pretrained_model = str(weights)
 
     def train_seg(net, **kwargs):
         calls["train_seg"] = kwargs
@@ -1217,6 +1222,7 @@ def _stub_cellpose(monkeypatch, calls):
     cellpose.train = train_mod
     torch = types.ModuleType("torch")
     torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.manual_seed = lambda seed: calls.update(seed=seed)
     for name, module in {
         "cellpose": cellpose,
         "cellpose.models": models,
@@ -1257,6 +1263,35 @@ class TestCellposeTrainer:
         assert len(calls["train_seg"]["train_data"]) == 8
         assert calls["train_seg"]["train_data"][0].shape == (32, 32)
         assert r.extras["n_planes"] == 8
+
+    def test_says_what_is_needed_to_repeat_the_training(self, tmp_path, monkeypatch):
+        calls = _stub_cellpose(monkeypatch, {})
+        r = train(_export(tmp_path), "cellpose", tmp_path / "out", seed=7)
+        assert calls["seed"] == 7 and r.params["seed"] == 7
+        assert r.extras["device"] == "cpu"
+        # The weights training started from may change under the same name.
+        assert (
+            r.extras["pretrained_digest"] == hashlib.sha256(b"pretrained").hexdigest()
+        )
+        environment = r.to_json()["environment"]
+        assert environment["python"] == platform.python_version()
+        assert environment["packages"]["numpy"] == np.__version__
+
+    def test_images_cellpose_leaves_out_are_named(self, tmp_path, monkeypatch):
+        _stub_cellpose(monkeypatch, {})
+        root = _export(tmp_path)  # two objects per image
+        label = tifffile.imread(root / "train_label" / "0.tif")
+        tifffile.imwrite(root / "train_label" / "0.tif", np.where(label == 1, 1, 0))
+        r = train(root, "cellpose", tmp_path / "out", min_train_masks=2)
+        assert r.extras["left_out"] == ["0"]
+        # By default every image somebody outlined an object in is used.
+        assert train(root, "cellpose", tmp_path / "out").extras["left_out"] == []
+
+    def test_too_few_objects_in_every_image_is_refused(self, tmp_path, monkeypatch):
+        calls = _stub_cellpose(monkeypatch, {})
+        with pytest.raises(InvalidTrainingData, match="has 5 or more objects"):
+            train(_export(tmp_path), "cellpose", tmp_path / "out", min_train_masks=5)
+        assert "train_seg" not in calls
 
     def test_more_than_three_channels_refused(self, tmp_path, monkeypatch):
         _stub_cellpose(monkeypatch, {})

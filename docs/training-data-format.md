@@ -126,7 +126,7 @@ omero-annotate-ai train my_training_data --trainer cellpose --output models/hela
 are read as JSON first, then YAML, so quote values that must stay text: `--set 'model_name="012"'`.
 A dotted key goes into the trainer's `config`: `--set MODEL.ARCHITECTURE=resunet`
 (BiaPy). The command prints the model path and writes `training_result.json` to the
-output folder.
+output folder: the result above with the Python and package versions it ran with.
 
 | Trainer | Install | Channels | 2D / 3D | Normalisation | Model |
 |---|---|---|---|---|---|
@@ -140,7 +140,8 @@ Parameters (defaults in brackets):
   (overrides `epochs`), `batch_size` (2), `learning_rate` (1e-5), `patch_shape`
   (`(512, 512)`), `n_objects_per_batch` (25), `train_instance_segmentation` (`True`).
 - **cellpose**: `model_name`, `pretrained_model` (`cpsam`), `epochs` (100),
-  `learning_rate` (1e-5), `batch_size` (1), `weight_decay` (0.1), `min_train_masks` (5).
+  `learning_rate` (1e-5), `batch_size` (1), `weight_decay` (0.1), `min_train_masks` (1: images
+  with fewer objects are left out and named in `extras["left_out"]`), `seed` (0).
 - **biapy**: `model_name`, `epochs` (100), `patch_size` (spatial only; `(256, 256)` in
   2D, `(16, 128, 128)` in 3D), `architecture` (`unet`), `config` (a nested dict merged
   over the generated BiaPy config, which is saved as `<output>/biapy.yaml`).

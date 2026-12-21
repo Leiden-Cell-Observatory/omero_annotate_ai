@@ -6,9 +6,11 @@ trainer consumes.
 """
 
 import datetime
+import hashlib
 import importlib.metadata
 import json
 import logging
+import platform
 import shutil
 import sys
 from dataclasses import dataclass
@@ -208,7 +210,10 @@ class TrainingResult:
     extras: dict[str, Any]
 
     def to_json(self) -> dict[str, Any]:
-        """A JSON-serialisable copy (paths as strings)."""
+        """A JSON-serialisable copy (paths as strings) with the ``environment``.
+
+        Call it in the process that trained: the environment is this Python's.
+        """
 
         def plain(value: Any) -> Any:
             if isinstance(value, Path):
@@ -227,6 +232,13 @@ class TrainingResult:
             "params": plain(self.params),
             "data_root": str(self.data_root),
             "extras": plain(self.extras),
+            "environment": {
+                "python": platform.python_version(),
+                "platform": platform.platform(),
+                "packages": {
+                    d.name: d.version for d in importlib.metadata.distributions()
+                },
+            },
         }
 
 
@@ -397,7 +409,8 @@ class CellposeTrainer:
         learning_rate: float = 1e-5,
         batch_size: int = 1,
         weight_decay: float = 0.1,
-        min_train_masks: int = 5,
+        min_train_masks: int = 1,
+        seed: int = 0,
     ) -> TrainingResult:
         """Train Cellpose on ``data`` with ``cellpose.train.train_seg``.
 
@@ -405,8 +418,14 @@ class CellposeTrainer:
         first axis (``extras["n_planes"]`` counts the training planes). Cellpose
         normalises images itself unless the export already did.
 
+        Cellpose leaves out images with fewer than ``min_train_masks`` objects (its own
+        default is 5, which drops most images of large objects); ``extras["left_out"]``
+        names them. ``seed`` fixes the layers dropped at random; Cellpose seeds its
+        augmentation itself.
+
         Raises:
-            InvalidTrainingData: ``data`` has more than 3 channels.
+            InvalidTrainingData: ``data`` has more than 3 channels, or no training
+                image has enough objects.
             ImportError: Cellpose is not installed.
         """
         if data.n_channels > 3:
@@ -445,6 +464,20 @@ class CellposeTrainer:
                     labels.append(label)
             return images, labels
 
+        def n_objects(label: np.ndarray) -> int:
+            planes = label if sliced else [label]
+            return max(int(np.count_nonzero(np.unique(plane))) for plane in planes)
+
+        pairs = data.pairs("train")
+        left_out = [
+            image_path.stem
+            for image_path, label_path in pairs
+            if n_objects(imread(label_path)) < min_train_masks
+        ]
+        if len(left_out) == len(pairs):
+            raise InvalidTrainingData(
+                f"No training image has {min_train_masks} or more objects"
+            )
         train_images, train_labels = load("train")
         val_images, val_labels = load("val")
 
@@ -459,6 +492,9 @@ class CellposeTrainer:
         model = cellpose.models.CellposeModel(
             gpu=use_gpu, pretrained_model=pretrained_model
         )
+        with Path(model.pretrained_model).open("rb") as weights:
+            pretrained_digest = hashlib.file_digest(weights, "sha256").hexdigest()
+        torch.manual_seed(seed)
         try:
             model_path, train_losses, test_losses = cellpose.train.train_seg(
                 model.net,
@@ -492,10 +528,14 @@ class CellposeTrainer:
                 "batch_size": batch_size,
                 "weight_decay": weight_decay,
                 "min_train_masks": min_train_masks,
+                "seed": seed,
                 "normalize": normalize,
             },
             data_root=data.root,
             extras={
+                "device": "cuda" if use_gpu else "cpu",
+                "pretrained_digest": pretrained_digest,
+                "left_out": left_out,
                 "train_losses": list(train_losses),
                 "test_losses": list(test_losses),
                 "n_planes": len(train_images),
