@@ -1,5 +1,6 @@
 """Save for CellProfiler: the folder, its images, label images and load_data.csv."""
 
+import imageio.v3 as iio
 import numpy as np
 import pandas as pd
 import pytest
@@ -212,6 +213,26 @@ class TestFolder:
             ts, tmp_path / "out", progress=lambda *step: seen.append(step)
         )
         assert seen == [(1, 3), (2, 3), (3, 3)]
+
+
+class TestOutlineSheets:
+    def test_every_image_is_on_a_page_with_its_outlines_in_pink(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=31)
+        annotate(ts)
+        save_for_cellprofiler(ts, tmp_path / "out")
+        pages = sorted((tmp_path / "out").glob("outlines_*.png"))
+        assert [p.name for p in pages] == ["outlines_01.png", "outlines_02.png"]
+        first, second = (iio.imread(p) for p in pages)
+        assert first.shape[1] > second.shape[1]  # 30 tiles, then 1
+        assert (second == (245, 107, 181)).all(axis=-1).any()
+
+    def test_pages_of_an_earlier_save_do_not_stay(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=1)
+        annotate(ts)
+        (tmp_path / "out").mkdir()
+        (tmp_path / "out" / "outlines_07.png").write_bytes(b"old")
+        save_for_cellprofiler(ts, tmp_path / "out")
+        assert [p.name for p in (tmp_path / "out").glob("*.png")] == ["outlines_01.png"]
 
 
 class TestPixels:

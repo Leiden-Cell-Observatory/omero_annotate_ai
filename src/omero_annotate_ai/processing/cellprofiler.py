@@ -3,7 +3,8 @@
 :func:`save_for_cellprofiler` writes one folder: per annotated image every channel as a
 TIFF, the outlines as a 16-bit label image, and ``load_data.csv`` for CellProfiler's
 LoadData module (``Image_FileName_<name>``, ``Image_ObjectsFileName_<name>``,
-``Metadata_<key>``).
+``Metadata_<key>``). ``outlines_<page>.png`` shows every image with its outlines, to
+look through before measuring.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import tifffile
+from PIL import Image, ImageDraw, ImageFont
 
 from ..bundle import atomic_write, pixel_digest
 from ..errors import IntegrityError
@@ -30,6 +32,9 @@ if TYPE_CHECKING:
 
 CSV_NAME = "load_data.csv"
 _MAX_OBJECTS = int(np.iinfo(np.uint16).max)
+
+_TILE, _CAPTION, _COLUMNS, _PER_PAGE = 320, 22, 5, 30
+_PINK = (245, 107, 181)  # the app's colour for objects
 
 
 def save_for_cellprofiler(
@@ -98,18 +103,21 @@ def save_for_cellprofiler(
     folder.mkdir(parents=True, exist_ok=True)
     csv_path = folder / CSV_NAME
     csv_path.unlink(missing_ok=True)  # a stopped save must not look complete
+    for old in folder.glob("outlines_*.png"):
+        old.unlink()
     records: list[dict[str, str]] = []
+    tiles: list[Image.Image] = []
     for done, row in enumerate(rows, start=1):
         record: dict[str, str] = {}
         annotated = row.channel if row.channel >= 0 else config.label_channel()
-        shape: tuple[int, ...] = ()
+        drawn_on = np.empty((0, 0))
         for c, name in enumerate(channels):
             unit = row
             if row.projection and c not in drawn:
                 unit = row.model_copy(update={"projection": "max"})
             pixels = read_unit(source, unit, c)
             if c == annotated:
-                shape = pixels.shape
+                drawn_on = pixels
                 change = changed_input(row, pixels)
                 if change is not None:
                     raise IntegrityError(
@@ -120,8 +128,9 @@ def save_for_cellprofiler(
                 folder, f"{row.annotation_id}_{name}.tif", pixels
             )
             record[f"Image_PathName_{name}"] = str(folder)
+        labels = _labels(ts, row, drawn_on.shape)
         record[f"Image_ObjectsFileName_{objects}"] = _write(
-            folder, f"{row.annotation_id}_objects.tif", _labels(ts, row, shape)
+            folder, f"{row.annotation_id}_objects.tif", labels
         )
         record[f"Image_ObjectsPathName_{objects}"] = str(folder)
         record["Metadata_Image"] = row.image_name
@@ -131,6 +140,15 @@ def save_for_cellprofiler(
         for key, column in key_columns.items():
             record[column] = row.well_metadata.get(key, "")
         records.append(record)
+        caption = " ".join(filter(None, (row.well, row.image_name)))
+        if record["Metadata_Checked"] == "no":
+            caption = f"not checked: {caption}"
+        tiles.append(_tile(drawn_on, labels, caption))
+        if len(tiles) == _PER_PAGE or done == len(rows):
+            _write_page(
+                folder / f"outlines_{(done - 1) // _PER_PAGE + 1:02}.png", tiles
+            )
+            tiles = []
         if progress is not None:
             progress(done, len(rows))
 
@@ -246,3 +264,43 @@ def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:
             f"{_MAX_OBJECTS:,} at most."
         )
     return np.where(mask != 0, np.searchsorted(ids, mask) + 1, 0).astype(np.uint16)
+
+
+def _tile(pixels: np.ndarray, labels: np.ndarray, caption: str) -> Image.Image:
+    """One image, scaled down, with its outlines and a line saying which it is."""
+    low, high = np.percentile(pixels, (1, 99.8))
+    gray = np.clip((pixels - low) / max(high - low, 1) * 255, 0, 255).astype(np.uint8)
+    scale = _TILE / max(gray.shape)
+    size = (
+        max(round(gray.shape[1] * scale), 1),
+        max(round(gray.shape[0] * scale), 1),
+    )
+    small = np.array(Image.fromarray(gray).resize(size).convert("RGB"))
+    # Outlines are drawn after scaling, so a line stays one pixel wide.
+    ids = np.array(Image.fromarray(labels).resize(size, Image.Resampling.NEAREST))
+    padded = np.pad(ids, 1, mode="edge")
+    neighbours = (
+        padded[:-2, 1:-1],
+        padded[2:, 1:-1],
+        padded[1:-1, :-2],
+        padded[1:-1, 2:],
+    )
+    small[(ids != 0) & np.any([ids != n for n in neighbours], axis=0)] = _PINK
+    tile = Image.new("RGB", (_TILE, size[1] + _CAPTION))
+    tile.paste(Image.fromarray(small), (0, 0))
+    ImageDraw.Draw(tile).text(
+        (4, size[1] + 4), caption, fill="white", font=ImageFont.load_default(size=13)
+    )
+    return tile
+
+
+def _write_page(path: Path, tiles: list[Image.Image]) -> None:
+    columns = min(_COLUMNS, len(tiles))
+    lines = (len(tiles) - 1) // columns + 1
+    gap = 6
+    width, height = _TILE + gap, max(tile.height for tile in tiles) + gap
+    page = Image.new("RGB", (columns * width + gap, lines * height + gap), (40, 45, 60))
+    for i, tile in enumerate(tiles):
+        line, column = divmod(i, columns)
+        page.paste(tile, (gap + column * width, gap + line * height))
+    atomic_write(path, lambda tmp: page.save(tmp, format="PNG"))
