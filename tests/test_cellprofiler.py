@@ -235,6 +235,32 @@ class TestOutlineSheets:
         assert [p.name for p in (tmp_path / "out").glob("*.png")] == ["outlines_01.png"]
 
 
+class TestMethods:
+    def test_says_who_or_what_made_the_outlines(self, tmp_path):
+        ts, _, _ = TestChecked()._model_set(tmp_path)
+        save_for_cellprofiler(ts, tmp_path / "out")
+        text = (tmp_path / "out" / "methods.txt").read_text(encoding="utf-8")
+        assert text.splitlines()[:3] == [
+            '6 objects were outlined in 3 images of the set "fake_set".',
+            "A person drew, corrected or accepted the outlines of 1 image.",
+            "Cellpose 4.2.1.1 (model organoids) made the outlines of 2 images, of "
+            "which a person checked 0.",
+        ]
+        assert "tester" not in text
+
+    def test_says_what_is_not_included(self, tmp_path):
+        ts, _, _ = make(tmp_path, n_images=3)
+        session = ts.start_session(batch_size=1)
+        batch = session.next_batch()
+        session.exclude(batch, batch.items[0].annotation_id)
+        session.finish()
+        annotate(ts, limit=1)
+        save_for_cellprofiler(ts, tmp_path / "out")
+        text = (tmp_path / "out" / "methods.txt").read_text(encoding="utf-8")
+        assert "Images left out on purpose: 1." in text
+        assert "Images not outlined, so not included: 1." in text
+
+
 class TestPixels:
     def test_a_projected_set_saves_projected_channels(self, tmp_path):
         config, _, omero = omero_set(tmp_path, n_images=1)

@@ -25,6 +25,7 @@ replaces the files.
 | `<annotation_id>_objects.tif` | The outlines: 16-bit, 0 is background, objects numbered 1, 2, 3, ... |
 | `load_data.csv` | One line per image |
 | `outlines_01.png`, ... | 30 images per page with their outlines, in the order of the CSV |
+| `methods.txt` | Sentences for your methods section: how many objects and images, who or which model outlined them, what was checked and what was left out |
 
 Look through the `outlines` pages before you measure: a missed or wrong outline shows at a
 glance. Images nobody checked say so under the picture.

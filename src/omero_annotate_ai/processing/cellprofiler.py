@@ -4,7 +4,8 @@
 TIFF, the outlines as a 16-bit label image, and ``load_data.csv`` for CellProfiler's
 LoadData module (``Image_FileName_<name>``, ``Image_ObjectsFileName_<name>``,
 ``Metadata_<key>``). ``outlines_<page>.png`` shows every image with its outlines, to
-look through before measuring.
+look through before measuring, and ``methods.txt`` says in a few sentences who or what
+made the outlines.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from ..bundle import atomic_write, pixel_digest
 from ..errors import IntegrityError
 from ..sources import read_unit
 from ..sources.zarr_discovery import discover_zarr_images
-from ..trainingset import EXTERNAL_TOOL
+from ..trainingset import EXTERNAL_TOOL, _software_version
 from .bia_data import changed_input
 
 if TYPE_CHECKING:
@@ -107,6 +108,7 @@ def save_for_cellprofiler(
         old.unlink()
     records: list[dict[str, str]] = []
     tiles: list[Image.Image] = []
+    n_objects = 0
     for done, row in enumerate(rows, start=1):
         record: dict[str, str] = {}
         annotated = row.channel if row.channel >= 0 else config.label_channel()
@@ -129,6 +131,7 @@ def save_for_cellprofiler(
             )
             record[f"Image_PathName_{name}"] = str(folder)
         labels = _labels(ts, row, drawn_on.shape)
+        n_objects += int(labels.max())
         record[f"Image_ObjectsFileName_{objects}"] = _write(
             folder, f"{row.annotation_id}_objects.tif", labels
         )
@@ -152,6 +155,11 @@ def save_for_cellprofiler(
         if progress is not None:
             progress(done, len(rows))
 
+    seen = [record["Metadata_Checked"] == "yes" for record in records]
+    text = _methods(ts, rows, seen, n_objects)
+    atomic_write(
+        folder / "methods.txt", lambda tmp: tmp.write_text(text, encoding="utf-8")
+    )
     atomic_write(csv_path, lambda tmp: _write_csv(tmp, records))
     return csv_path
 
@@ -235,6 +243,63 @@ def _checked(ts: TrainingSet) -> Callable[[Row], bool]:
         return "outlined_in" in own and session.tool == EXTERNAL_TOOL
 
     return checked
+
+
+def _methods(ts: TrainingSet, rows: list[Row], seen: list[bool], n_objects: int) -> str:
+    """Where the outlines come from, in sentences for a methods section.
+
+    Only what the set records: no names of people, and no date, so that saving
+    again gives the same text.
+    """
+    config = ts.config
+    sentences = [
+        f"{_count(n_objects, 'object')} {'was' if n_objects == 1 else 'were'} "
+        f"outlined in {_count(len(rows), 'image')} "
+        f'of the set "{config.name}".',
+        f"A person drew, corrected or accepted the outlines of "
+        f"{_count(sum(seen), 'image')}.",
+    ]
+    sessions = {s.id: s for s in config.sessions}
+    made: dict[str, list[bool]] = {}  # model -> was each of its images checked
+    for row, checked in zip(rows, seen, strict=True):
+        session = sessions.get(row.session)
+        if session is None or session.tool in (None, EXTERNAL_TOOL):
+            continue
+        name = f"{session.tool} (model {session.model})" if session.model else None
+        made.setdefault(name or str(session.tool), []).append(checked)
+    for name, checks in sorted(made.items()):
+        sentences.append(
+            f"{name} made the outlines of {_count(len(checks), 'image')}, of "
+            f"which a person checked {sum(checks)}."
+        )
+    if unknown := len(rows) - sum(seen) - sum(c.count(False) for c in made.values()):
+        sentences.append(
+            f"For {_count(unknown, 'image')} the set does not record that a person "
+            "saw the outlines."
+        )
+    proposed = [r for r in rows if r.segmented_with]
+    if proposed:
+        models = ", ".join(sorted({str(r.segmented_with).split()[0] for r in proposed}))
+        sentences.append(
+            f"In {_count(len(proposed), 'image')} the outlining started from "
+            f"proposals of {models}."
+        )
+    units = ts.units()
+    if excluded := sum(r.excluded for r in units):
+        sentences.append(f"Images left out on purpose: {excluded}.")
+    if pending := sum(not r.processed for r in units):
+        sentences.append(f"Images not outlined, so not included: {pending}.")
+    if projections := sorted({r.projection for r in rows if r.projection}):
+        sentences.append(
+            f"Z-stacks were projected ({', '.join(projections)}) for the outlined "
+            "channel; other fluorescence channels by their maximum."
+        )
+    sentences.append(f"Saved with omero-annotate-ai {_software_version()}.")
+    return "\n".join(sentences) + "\n"
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n:,} {noun}{'' if n == 1 else 's'}"
 
 
 def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:
