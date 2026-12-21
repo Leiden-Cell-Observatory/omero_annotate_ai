@@ -9,6 +9,7 @@ browser and the pickers under *More options* come from the napari plugin.
 from __future__ import annotations
 
 import re
+import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -46,11 +47,20 @@ from ..forms import (
 from ..napari_plugin._wizard import ContainerBrowser, PlanesPicker, WellFilterBox, combo
 from ..omero._untyped import ezomero, omero_rtypes, omero_sys
 from ..omero.omero_utils import get_container_info, plate_well_metadata
-from ..planning import ImageInfo, parse_indices
+from ..planning import ImageInfo, SplitSpec, parse_indices
 from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
+from .pick import (
+    SEEDS,
+    WELL,
+    Pick,
+    PickView,
+    per_condition,
+    pick_images,
+    remarks,
+)
 from .sample import ON_TOP_COLORMAPS, SampleView
 from .window import MessageLine, sentence
 
@@ -59,8 +69,6 @@ if TYPE_CHECKING:
 
 BATCH_SIZE = 3
 """Images the app asks for at a time, so that colleagues find open images too."""
-WELL = "well"
-"""``split.stratify_by`` value that spreads images over the wells themselves."""
 Projection = Literal["focus", "max", "min"]
 PROJECTION_LABELS: tuple[tuple[Projection, str, str], ...] = (
     ("focus", "Sharpest slice", "The one slice of each stack with the most detail"),
@@ -230,6 +238,8 @@ class NewSetDialog(QDialog):
         self._counts_changed = False
         self._projection_chosen = False
         self._is_stack = False
+        self.pick: Pick | None = None
+        self._first_seed = secrets.randbelow(SEEDS)
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
         columns = QHBoxLayout()
@@ -261,7 +271,7 @@ class NewSetDialog(QDialog):
 
     def _build_left(self) -> QWidget:
         self.browser = ContainerBrowser(
-            lambda fn, done: self._run(fn, done, "read from OMERO")
+            lambda fn, done: self._run(fn, done, "read from OMERO"), wide=True
         )
         self.browser.list.setMinimumHeight(110)
         self.browser.list.setMaximumHeight(110)
@@ -275,6 +285,11 @@ class NewSetDialog(QDialog):
         self.spread = combo()
         self.spread_too = combo()
         self.spread_row = _row("Spread over", self.spread, "and", self.spread_too)
+        self.others = QPushButton("Pick others")
+        self.others.setProperty("role", "link")
+        self.others.setToolTip("Draw other images, spread in the same way")
+        self.others.clicked.connect(self._pick_others)
+        self.pick_view = PickView()
         self.learn.valueChanged.connect(self._count_edited)
         self.test.valueChanged.connect(self._count_edited)
         self.spread.currentIndexChanged.connect(lambda _: self._update())
@@ -298,7 +313,11 @@ class NewSetDialog(QDialog):
             _row(self.learn, "to learn from", self.test, "to test the model")
         )
         column.addWidget(self.spread_row)
-        column.addWidget(self.count)
+        words = QHBoxLayout()
+        words.addWidget(self.count, 1)
+        words.addWidget(self.others, alignment=Qt.AlignmentFlag.AlignTop)
+        column.addLayout(words)
+        column.addWidget(self.pick_view)
         column.addWidget(self.more, alignment=Qt.AlignmentFlag.AlignLeft)
         column.addWidget(self.more_box)
         column.addStretch(1)
@@ -406,7 +425,7 @@ class NewSetDialog(QDialog):
         self.storage.addItem("OMERO, so that colleagues can join in", "omero")
         self.storage.addItem("Only this computer", "local")
         self.seed = QLineEdit()
-        self.seed.setPlaceholderText("Picked for you")
+        self.seed.textChanged.connect(lambda _: self._update())
         self.seed.setToolTip(
             "The number that decides which images are picked. The same number picks "
             "the same images again."
@@ -679,8 +698,14 @@ class NewSetDialog(QDialog):
     # --- the counts in words --------------------------------------------------------------
 
     def _update(self) -> None:
-        """Say what the choices come down to, and whether a set can be made."""
+        """Pick the images, say what the choices come down to, and whether a set can
+        be made."""
+        self.pick = None
         self.make.setEnabled(self.found is not None and not self._making)
+        self._pick()
+        on_plate = self.found is not None and bool(self.found.wells)
+        self.others.setVisible(self.pick is not None)
+        self.pick_view.setVisible(self.pick is not None and on_plate)
         if self.found is None:
             self.count.setText("")
             return
@@ -688,13 +713,55 @@ class NewSetDialog(QDialog):
         if wanted > available:
             self.count.setText(self._too_many(available))
             return
-        text = f"{wanted} of {available} images, picked at random."
+        text = f"{wanted} of {available} images, picked at random"
+        if keys := ["the wells" if k == WELL else k for k in self.stratify_by()]:
+            text += f" and spread over {' and '.join(keys)}"
+        text += "."
         pieces = self._pieces_per_image()
         if pieces > 1:
             text += f" {pieces} parts of each, {wanted * pieces} in all."
         if not self.test.value():
             text += " Without images to test on, nobody can tell how good a model is."
+        if self.pick is not None:
+            images = self.images()
+            conditions = per_condition(images, self.pick, self.stratify_by())
+            self.pick_view.show_pick(images, self.pick, self.stratify_by(), conditions)
+            text = " ".join([text, *remarks(images, self.pick, conditions)])
         self.count.setText(text)
+
+    def _pick(self) -> None:
+        """Draw the images, exactly as the set will."""
+        images, counts = self.images(), self._counts()
+        typed = self.seed.text().strip()
+        if not images or sum(counts.values()) > len(images):
+            return
+        if typed and not typed.isdigit():
+            return  # named when the set is made
+        spec = SplitSpec(
+            stratify_by=tuple(self.stratify_by()),
+            train_n=counts["training"],
+            validate_n=counts["validation"],
+            test_n=counts["test"],
+        )
+        self.pick = (
+            pick_images(images, spec, int(typed), draws=1)
+            if typed
+            else pick_images(images, spec, self._first_seed)
+        )
+        self.seed.setPlaceholderText(f"{self.pick.seed}, picked for you")
+
+    def _pick_others(self) -> None:
+        self._first_seed = secrets.randbelow(SEEDS)
+        self.seed.clear()
+        self._update()
+
+    def _counts(self) -> dict[str, int]:
+        held_out = self.test.value()
+        return {
+            "training": self.learn.value(),
+            "validation": held_out // 2,
+            "test": held_out - held_out // 2,
+        }
 
     def _too_many(self, available: int) -> str:
         if not available:
@@ -735,7 +802,6 @@ class NewSetDialog(QDialog):
         available = len(self.images())
         if self.learn.value() + self.test.value() > available:
             raise ValueError(self._too_many(available))
-        held_out = self.test.value()
         on_plate = bool(self.found.wells)
         return NewSetForm(
             name=self.name.text(),
@@ -746,12 +812,8 @@ class NewSetDialog(QDialog):
             timepoints=self.timepoints.planes() if self.found.size_t > 1 else Planes(),
             patch_size=self.patch_size.value() if self.patches.isChecked() else None,
             patches_per_image=self.per_image.value(),
-            counts={
-                "training": self.learn.value(),
-                "validation": held_out // 2,
-                "test": held_out - held_out // 2,
-            },
-            seed=self.seed.text(),
+            counts=self._counts(),
+            seed=self.seed.text() or (str(self.pick.seed) if self.pick else ""),
             storage=self.storage.currentData(),
             batch_size=BATCH_SIZE,
             well_filters=self.wells.filters() if on_plate else None,

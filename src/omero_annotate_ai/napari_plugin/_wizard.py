@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -95,11 +96,14 @@ class ContainerBrowser(QWidget):
     """Group, owner, container type, search, *Go to ID* and the containers.
 
     ``picked`` is emitted when the picked containers change (not on filtering).
+    ``wide`` puts two fields on a line, for windows with room beside but not below.
     """
 
     picked = Signal()
 
-    def __init__(self, run_io: RunIO, *, multiple: bool = True) -> None:
+    def __init__(
+        self, run_io: RunIO, *, multiple: bool = True, wide: bool = False
+    ) -> None:
         super().__init__()
         self._run_io = run_io
         self._conn: Any = None
@@ -131,16 +135,24 @@ class ContainerBrowser(QWidget):
 
         form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
-        form.addRow("Group", self.group)
-        form.addRow("Owner", self.owner)
-        form.addRow("Type", self.container_type)
-        form.addRow("Search", hbox(self.search, self.find))
+        search = hbox(self.search, self.find)
+        if wide:
+            owner = QLabel("Owner")
+            owner.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+            form.addRow("Group", hbox(self.group, owner, self.owner))
+            form.addRow("Type", hbox(self.container_type, search))
+        else:
+            form.addRow("Group", self.group)
+            form.addRow("Owner", self.owner)
+            form.addRow("Type", self.container_type)
+            form.addRow("Search", search)
         form.addRow(self.count)
         form.addRow(self.list)
-        if multiple:
-            form.addRow(
-                _muted("Ctrl/Shift-click to pick several for one training set.")
-            )
+        several = "Ctrl/Shift-click to pick several for one training set."
+        if multiple and wide:
+            self.list.setToolTip(several)
+        elif multiple:
+            form.addRow(_muted(several))
         form.addRow(self.picked_info)
 
         self.group.activated.connect(lambda _: self._on_group())
@@ -332,6 +344,7 @@ class ContainerBrowser(QWidget):
             if len(self._picks) > 1
             else ""
         )
+        self.picked_info.setVisible(len(self._picks) > 1)
 
     def _find(self) -> None:
         conn, kind = self._conn, self.kind

@@ -17,10 +17,12 @@ from omero_annotate_ai.app.new_set import (  # noqa: E402
     spread_keys,
     starting_projection,
 )
+from omero_annotate_ai.app.pick import pick_images  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
+from omero_annotate_ai.forms import NewSetForm  # noqa: E402
 from omero_annotate_ai.napari_plugin import _wizard  # noqa: E402
-from omero_annotate_ai.planning import ImageInfo  # noqa: E402
+from omero_annotate_ai.planning import ImageInfo, SplitSpec  # noqa: E402
 from omero_annotate_ai.sources.base import project  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import FakeImageSource, FakeOmero  # noqa: E402
@@ -201,6 +203,27 @@ class TestWells:
         }
         assert tested == set(DRUGS)
 
+    @pytest.mark.parametrize("fields", [1, 4])
+    def test_the_set_holds_the_images_that_were_shown(self, qtbot, make, fields):
+        dialog, server = make(plate(n_wells=24, fields=fields))
+        dialog.learn.setValue(10)
+        first = dialog.pick
+        dialog.others.click()
+        assert dialog.pick.plan.assignment != first.plan.assignment
+        shown = dict(dialog.pick.plan.assignment)
+        ts = create(qtbot, dialog, server)
+        assert {r.image_uri: r.category for r in ts.rows} == shown
+        assert ts.config.split.seed == dialog.pick.seed
+
+    def test_a_typed_seed_picks_the_same_images_again(self, make):
+        dialog, _ = make(plate(n_wells=24))
+        before = dialog.pick
+        dialog.others.click()
+        dialog.seed.setText(str(before.seed))
+        assert dialog.pick == before
+        dialog.others.click()  # and is dropped when others are asked for
+        assert dialog.seed.text() == ""
+
     def test_two_conditions_and_none(self, make):
         dialog, _ = make(plate())
         dialog.spread_too.setCurrentIndex(2)
@@ -226,6 +249,48 @@ class TestWells:
         assert len(dialog.images()) == 4
         assert dialog.learn.value() + dialog.test.value() == 4
         assert dialog.form().well_filters == {"Treatment": ["DMSO"]}
+
+
+@pytest.mark.docker
+@pytest.mark.omero
+class TestOnOmero:
+    def test_the_images_shown_are_the_images_of_the_set(
+        self, omero_conn, omero_seed, tmp_path
+    ):
+        """Read from a real plate, the plan in the dialog is the one the core makes."""
+        from omero.gateway import MapAnnotationWrapper
+
+        if omero_seed.plate_id is None:
+            pytest.skip("The test plate could not be imported")
+        plate = omero_conn.getObject("Plate", omero_seed.plate_id)
+        made = []
+        try:
+            for well in plate.listChildren():
+                note = MapAnnotationWrapper(omero_conn)
+                note.setValue([["Drug", "DMSO" if well.row else "Drug A"]])
+                note.save()
+                made.append(note.getId())
+                well.linkAnnotation(note)
+            found = new_set.read_containers(omero_conn, "plate", [plate.getId()])
+            assert [i.uri for i in found.images] == [
+                f"omero:image:{i}" for i in sorted(omero_seed.plate_image_ids)
+            ]
+            assert {i.well for i in found.images} == {"A1", "A2", "B1", "B2"}
+            assert spread_keys(found.wells, found.mihcsme) == ["Drug"]
+            spec = SplitSpec(stratify_by=("Drug",), train_n=1, validate_n=1, test_n=1)
+            pick = pick_images(found.images, spec, 1)
+            config = NewSetForm(
+                container_type="plate",
+                container_ids=[plate.getId()],
+                counts={"training": 1, "validation": 1, "test": 1},
+                stratify_by=["Drug"],
+                seed=str(pick.seed),
+                storage="local",
+            ).to_config()
+            ts = TrainingSet.create(config, omero_conn, home=tmp_path)
+            assert {r.image_uri: r.category for r in ts.rows} == pick.plan.assignment
+        finally:
+            omero_conn.deleteObjects("Annotation", made, wait=True)
 
 
 class TestProjection:
