@@ -272,6 +272,42 @@ class TestWhatOneMayDo:
         assert not isinstance(window.page, OverviewPage)
 
 
+class TestFairComparison:
+    def test_conditions_by_different_people_are_named_and_can_be_balanced(
+        self, qtbot, window, shared
+    ):
+        page = shown(qtbot, window, shared.ben)
+        assert "Nobody outlined images in both DMSO and Nutlin" in page.warning.text()
+        assert page.balance.isHidden()  # no DMSO image is open any more
+
+    def test_the_open_images_of_the_other_condition_come_next(
+        self, qtbot, window, shared
+    ):
+        shared.omero.tables[shared.ben.table_id].loc[0, "processed"] = False
+        # three of the drug, two of DMSO: too few to say anything
+        shared.ben.rows[0].processed = False
+        assert shown(qtbot, window, shared.ben).warning.isHidden()
+
+        frame = shared.omero.tables[shared.ben.table_id]
+        frame["well_metadata"] = ['{"drug": "DMSO"}'] * 3 + ['{"drug": "Nutlin"}'] * 6
+        frame.loc[0, "processed"] = True
+        ben = reopen(
+            shared.anna, shared.source, shared.omero, user="ben", home=shared.home / "c"
+        )
+        anna = reopen(
+            shared.anna,
+            shared.source,
+            shared.omero,
+            user="anna",
+            home=shared.home / "d",
+        )
+        assert shown(qtbot, window, ben).balance.isHidden()
+        page = shown(qtbot, window, anna)
+        assert page.balance.text() == "Outline images of Nutlin next"
+        page.balance.click()
+        assert window.asked == [{"ids": shared.keys[6:]}]
+
+
 class TestWords:
     def test_when(self):
         now = datetime(2026, 12, 21, 14, 0).astimezone()

@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import combinations
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
@@ -685,3 +686,23 @@ def by_person(
             )
         )
     return sorted(people, key=lambda p: (-p.done, p.name.lower()))
+
+
+def apart(
+    rows: Sequence[Row],
+    sessions: Sequence[SessionRecord],
+    key: str,
+    at_least: int = 3,
+) -> list[tuple[str, str]]:
+    """Pairs of conditions in which nobody outlined images of both.
+
+    Comparing such a pair compares two people as much as two conditions. Conditions
+    with fewer than ``at_least`` outlined images are left out: too early to tell.
+    """
+    drawers: dict[str, list[str]] = {}
+    for row in rows:
+        if row.processed and not row.excluded:
+            who = drawn_by(row, sessions)
+            drawers.setdefault(condition(row, key), []).append(who)
+    enough = {name: set(who) for name, who in drawers.items() if len(who) >= at_least}
+    return [(a, b) for a, b in combinations(enough, 2) if not enough[a] & enough[b]]

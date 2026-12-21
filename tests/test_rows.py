@@ -10,6 +10,7 @@ from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     OMERO_ID_UNSET,
     Row,
+    apart,
     by_condition,
     by_person,
     keep_local_codes,
@@ -289,3 +290,22 @@ class TestByPerson:
     def test_a_session_nobody_recorded(self):
         (person,) = by_person([_unit(1, 9)], [], 6)
         assert (person.name, person.done) == ("unknown", 1)
+
+
+@pytest.mark.unit
+class TestApart:
+    sessions = (_session(1, "anna"), _session(2, "ben"))
+
+    def test_two_conditions_by_two_people(self):
+        rows = [_unit(i, 1) for i in range(3)]
+        rows += [_unit(i, 2, "drug") for i in range(3, 6)]
+        assert apart(rows, self.sessions, "compound") == [("DMSO", "drug")]
+
+    def test_one_common_person_is_enough(self):
+        rows = [_unit(i, 1) for i in range(3)]
+        rows += [_unit(i, 2, "drug") for i in range(3, 6)] + [_unit(7, 1, "drug")]
+        assert apart(rows, self.sessions, "compound") == []
+
+    def test_too_few_images_say_nothing(self):
+        rows = [_unit(i, 1) for i in range(3)] + [_unit(4, 2, "drug")]
+        assert apart(rows, self.sessions, "compound") == []

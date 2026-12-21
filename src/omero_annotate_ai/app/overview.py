@@ -185,6 +185,12 @@ class OverviewPage(QWidget):
         actions.addStretch(1)
 
         self.may = _words()
+        self.warning = _words()
+        self.balance = _button("", self.outline_for_balance)
+        self.balance.hide()
+        warned = QHBoxLayout()
+        warned.addWidget(self.warning, 1)
+        warned.addWidget(self.balance)
 
         self.key = QComboBox()
         self.key.setAccessibleName("Condition")
@@ -208,6 +214,7 @@ class OverviewPage(QWidget):
         column.addSpacing(12)
         column.addLayout(conditions_head)
         column.addWidget(self.conditions)
+        column.addLayout(warned)
         column.addSpacing(12)
         column.addLayout(people_head)
         column.addWidget(self.people)
@@ -360,6 +367,42 @@ class OverviewPage(QWidget):
                 QLabel(objects_words(tally.objects) if tally.done else ""),
                 _muted(", ".join(f"{n} {c}" for n, c in who.items())),
             )
+        self._show_warning(facts, key)
+
+    def _show_warning(self, facts: Facts, key: str) -> None:
+        """Say it when two conditions were outlined by different people only."""
+        pairs = rows.apart(facts.rows, facts.sessions, key) if key else []
+        self._balance_ids: list[str] = []
+        self.balance.hide()
+        if not pairs:
+            self.warning.say("")
+            return
+        a, b = pairs[0]
+        more = f" (and {count(len(pairs) - 1, 'other pair')})" if len(pairs) > 1 else ""
+        self.warning.say(
+            f"Nobody outlined images in both {a} and {b}{more}. A difference between "
+            "them can then also be a difference between how two people outline."
+        )
+        if self.ts.read_only:
+            return
+        mine = {
+            rows.condition(r, key)
+            for r in facts.rows
+            if r.processed
+            and not r.excluded
+            and rows.drawn_by(r, facts.sessions) == facts.user
+        }
+        for name in sorted({a, b} - mine):
+            ids = [
+                r.annotation_id
+                for r in self._open_images(facts)
+                if rows.condition(r, key) == name
+            ]
+            if ids:
+                self._balance_ids = ids
+                self.balance.setText(f"Outline images of {name} next")
+                self.balance.show()
+                return
 
     def _show_people(self, facts: Facts) -> None:
         self.people.clear()
@@ -417,6 +460,9 @@ class OverviewPage(QWidget):
 
     def outline_images(self) -> None:
         self.window_.annotate(self.ts)
+
+    def outline_for_balance(self) -> None:
+        self.window_.annotate(self.ts, ids=self._balance_ids)
 
     def check_outlines_of_others(self) -> None:
         self.window_.annotate(self.ts, review=True, ids=self.others_images())
