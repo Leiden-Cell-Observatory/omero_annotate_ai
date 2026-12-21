@@ -44,6 +44,7 @@ def status(writable: bool = True, **installed):
     return {
         "why": "The models use the RTX A4000.",
         "writable": writable,
+        "app": None,
         "models": [
             {
                 "model": model,
@@ -161,6 +162,36 @@ class TestModelsDialog:
         window.page.models.click()
         shown = window.findChild(ModelsDialog)
         assert shown is not None and shown.isVisible()
+
+
+class TestVersionsForAPaper:
+    app = {"python": "3.12.13", "packages": {"omero-annotate-ai": "0.6.1"}}
+    cellpose = {
+        "build_name": "NVIDIA, CUDA 13.0",
+        "packages": {"cellpose": "4.2.1.1", "torch": "2.14.1+cu130"},
+        "test": GOOD,
+    }
+    stardist = {
+        "build_name": "NVIDIA, CUDA 13.0",
+        "packages": {"stardist": "0.9.2", "tensorflow-cpu": "2.20.0"},
+        "test": {"ok": True, "device": "cpu", "seconds": 1.0},
+    }
+
+    def test_one_sentence_with_every_version(self):
+        content = status(cellpose4=self.cellpose, stardist=self.stardist)
+        content["app"] = self.app
+        assert models_dialog.methods_text(content) == (
+            "Objects were outlined with OMERO Annotate 0.6.1 (Python 3.12.13), using "
+            "Cellpose 4.2.1.1 (PyTorch 2.14.1, on a graphics card, NVIDIA, CUDA 13.0); "
+            "StarDist 0.9.2 (TensorFlow 2.20.0, on the processor)."
+        )
+
+    def test_copy(self, qtbot, qapp, window, folder):
+        content = status(cellpose4=self.cellpose)
+        content["app"] = self.app
+        shown = dialog(qtbot, window, folder, content)
+        shown.copy.click()
+        assert "Cellpose 4.2.1.1" in qapp.clipboard().text()
 
 
 class TestWords:

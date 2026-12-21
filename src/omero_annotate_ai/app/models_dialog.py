@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import QProcess, Qt
 from qtpy.QtWidgets import (
+    QApplication,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -40,6 +41,44 @@ PURPOSE = {
     "cellpose3": "Finds cells and nuclei. Faster than Cellpose 4 without a graphics card.",
     "stardist": "Finds round nuclei.",
 }
+
+
+_PACKAGES = {
+    "microsam": ("micro-sam", "torch"),
+    "cellpose4": ("cellpose", "torch"),
+    "cellpose3": ("cellpose", "torch"),
+    "stardist": ("stardist", "tensorflow"),
+}
+"""The model's package, and what it computes with."""
+
+
+def methods_text(status: dict[str, Any]) -> str:
+    """The versions in words for a paper, from what the installer recorded."""
+    app = status["app"]
+    models = []
+    for entry in status["models"]:
+        record = entry["installed"]
+        if record is None:
+            continue
+        package, library = _PACKAGES[entry["model"]]
+        versions = record["packages"]
+        engine = {"torch": "PyTorch", "tensorflow": "TensorFlow"}[library]
+        number = versions.get(library) or versions.get(f"{library}-cpu", "")
+        device = record["test"].get("device", "")
+        where = {"cpu": "on the processor", "mps": "on the GPU of a Mac"}.get(
+            device, f"on a graphics card, {record['build_name']}"
+        )
+        models.append(
+            f"{envs.NAMES[entry['model']].split()[0]} {versions[package]} "
+            f"({engine} {number.split('+')[0]}, {where})"
+        )
+    text = (
+        f"Objects were outlined with OMERO Annotate "
+        f"{app['packages']['omero-annotate-ai']} (Python {app['python']})"
+    )
+    if models:
+        text += f", using {'; '.join(models)}"
+    return f"{text}."
 
 
 def installer_script() -> Path:
@@ -118,6 +157,14 @@ class ModelsDialog(QDialog):
         self.line.setWordWrap(True)
         self.stop = QPushButton("Stop")
         self.stop.clicked.connect(self._stop)
+        self.copy = QPushButton("Copy versions")
+        self.copy.setToolTip(
+            "A sentence for the methods section of a paper. Delete the models you did "
+            "not use."
+        )
+        self.copy.clicked.connect(self._copy_versions)
+        self.copy.hide()
+        self._methods = ""
         close = QPushButton("Close")
         close.setDefault(True)
         close.clicked.connect(self.close)
@@ -132,6 +179,7 @@ class ModelsDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.addWidget(self.line, 1)
         bottom.addWidget(self.stop)
+        bottom.addWidget(self.copy)
         bottom.addWidget(close)
         layout.addLayout(bottom)
         self._busy("")
@@ -161,6 +209,8 @@ class ModelsDialog(QDialog):
                 "installed it can add models."
             )
         self.computer.setText(text)
+        self._methods = methods_text(status) if status["app"] else ""
+        self.copy.setVisible(bool(self._methods))
         for entry in status["models"]:
             record = entry["installed"]
             action = "Add" if not entry["refusal"] else ""
@@ -168,6 +218,12 @@ class ModelsDialog(QDialog):
                 action = "Remove" if record["test"]["ok"] else "Try again"
             row = self.rows[entry["model"]]
             row.show_state(state_words(entry), action if status["writable"] else "")
+
+    def _copy_versions(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self._methods)
+        self.line.setText("Copied. Delete the models you did not use.")
 
     # --- adding and removing ------------------------------------------------------------
 
