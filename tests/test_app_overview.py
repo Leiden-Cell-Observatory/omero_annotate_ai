@@ -14,6 +14,8 @@ from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
+from omero_annotate_ai.rows import rows_to_frame  # noqa: E402
+from tests import fakes  # noqa: E402
 from tests.fakes import (  # noqa: E402
     annotate,
     create_set,
@@ -51,6 +53,8 @@ def shared(tmp_path, monkeypatch):
     Anna outlined the DMSO images (0-2), Ben those of the drug (3-5)."""
     host = ["anna-pc"]
     monkeypatch.setattr(claims, "host_id", lambda: host[0])
+    # A table that has the object counts, as those of projected sets do.
+    monkeypatch.setattr(fakes, "new_table_frame", rows_to_frame)
     config, source, omero = omero_set(tmp_path, n_images=9)
     omero.owner = "anna"
     ts = create_set(config, source, omero, tmp_path / "a")
@@ -120,7 +124,6 @@ class TestConditions:
 
     def test_a_table_without_object_counts_says_so(self, qtbot, window, tmp_path):
         config, source, omero = omero_set(tmp_path)
-        omero.missing_columns = ("n_objects",)
         ts = create_set(config, source, omero, tmp_path / "a")
         annotate(ts, limit=None)
         again = reopen(ts, source, omero, home=tmp_path / "elsewhere")
