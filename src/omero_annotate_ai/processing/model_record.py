@@ -253,3 +253,40 @@ def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
     if changed - learned or (then.keys() - learned) - now.keys():
         told.append("Test images changed, so its score is out of date.")
     return " ".join(told)
+
+
+def weakest_condition(info: ModelInfo) -> str:
+    """Where the model finds the smallest part of the objects, as a sentence with the
+    numbers; empty when it does as well under every condition of the test images.
+
+    A model that misses more objects in treated wells than in untreated ones looks like
+    an effect of the treatment, and the score over all test images does not show it.
+    """
+    groups: dict[tuple[str, str], list[Score]] = {}
+    tested = [
+        (i["conditions"], Score(**i["score"]))
+        for i in info.record["images"]
+        if "score" in i
+    ]
+    for conditions, score in tested:
+        for condition in conditions.items():
+            groups.setdefault(condition, []).append(score)
+    everything = sum((score for _, score in tested), Score())
+    worst: tuple[float, str] = (0.0, "")
+    for (key, value), scores in groups.items():
+        here = sum(scores, Score())
+        truth = everything.truth - here.truth
+        matched = everything.matched - here.matched
+        if not here.truth or not truth:
+            continue
+        gap = matched / truth - here.matched / here.truth
+        if gap > worst[0]:
+            images = (
+                "1 test image" if len(scores) == 1 else f"{len(scores)} test images"
+            )
+            worst = (
+                gap,
+                f"Fewest found where {key} is {value}: {here.matched} of {here.truth} "
+                f"in {images}, against {matched} of {truth} in the others.",
+            )
+    return worst[1]

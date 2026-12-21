@@ -2,6 +2,7 @@
 
 import json
 import shlex
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from omero_annotate_ai.processing.model_record import (
     describe_model,
     file_sha256,
     outdated,
+    weakest_condition,
 )
 from omero_annotate_ai.processing.scoring import Score
 from omero_annotate_ai.processing.training_functions import export_training_set
@@ -173,3 +175,48 @@ class TestOutdated:
         assert outdated(info, ts.rows) == (
             "Test images changed, so its score is out of date."
         )
+
+
+def tested_on(*images: tuple[dict[str, str], Score]) -> ModelInfo:
+    """A model with these conditions and scores of its test images."""
+    record = {
+        "images": [{"split": "training", "conditions": {"drug": "A"}}]
+        + [
+            {"split": "test", "conditions": conditions, "score": asdict(score)}
+            for conditions, score in images
+        ]
+    }
+    return ModelInfo("m", None, "", 1, {}, None, "", record)
+
+
+class TestWeakestCondition:
+    def test_names_the_condition_with_the_numbers(self):
+        info = tested_on(
+            ({"drug": "none", "day": "3"}, Score(40, 40, 0)),
+            ({"drug": "none", "day": "5"}, Score(31, 30, 2)),
+            ({"drug": "10 µM", "day": "3"}, Score(8, 5, 0)),
+            ({"drug": "10 µM", "day": "5"}, Score(12, 7, 1)),
+        )
+        assert weakest_condition(info) == (
+            "Fewest found where drug is 10 µM: 12 of 20 in 2 test images, against "
+            "70 of 71 in the others."
+        )
+
+    def test_says_when_it_rests_on_one_image(self):
+        info = tested_on(
+            ({"drug": "none"}, Score(4, 4, 0)), ({"drug": "B"}, Score(4, 1, 0))
+        )
+        assert "1 of 4 in 1 test image, against" in weakest_condition(info)
+
+    @pytest.mark.parametrize(
+        "images",
+        [
+            (),
+            (({}, Score(4, 1, 0)), ({}, Score(4, 4, 0))),  # no conditions known
+            (({"drug": "A"}, Score(4, 1, 0)), ({"drug": "A"}, Score(4, 4, 0))),
+            (({"drug": "A"}, Score(4, 2, 0)), ({"drug": "B"}, Score(2, 1, 0))),
+            (({"drug": "A"}, Score(4, 4, 0)), ({"drug": "B"}, Score(0, 0, 3))),
+        ],
+    )
+    def test_nothing_to_say(self, images):
+        assert weakest_condition(tested_on(*images)) == ""
