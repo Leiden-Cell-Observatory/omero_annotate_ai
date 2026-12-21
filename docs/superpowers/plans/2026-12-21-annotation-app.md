@@ -183,10 +183,10 @@ class Objects:
 Each change stores the changed pixel indices with their old and new values, not whole images.
 `add_proposal` skips an object when less than `min_free` of it is on background, else adds its free part.
 
-- [ ] Tests: `add` keeps existing objects and returns a new ID; a proposal of 3 objects over 1 existing
+- [x] Tests: `add` keeps existing objects and returns a new ID; a proposal of 3 objects over 1 existing
   adds 2 and one `undo` removes both; `cut` splitting an object keeps one ID; undo and redo over 200
   random mixed operations return exactly the earlier arrays; a new change clears redo; `at(-1, 5) == 0`.
-- [ ] Implement, pass, commit.
+- [x] Implement, pass, commit.
 
 ### Task 4: Model processes
 
@@ -223,13 +223,16 @@ For micro-SAM, in the worker: `v2.util.get_sam2_model(model_type=...)`, `get_sam
 `(y0, x0, y1, x1)`; micro-SAM swaps them itself. For large images it tiles by default
 (`needs_default_tiling`); then use `tiled_promptable_segmentation_2d`. Keep the last 4 embeddings in memory.
 
-- [ ] Tests with a stand-in worker script (numpy only, same Appose calls): labels come back unchanged;
+- [x] Tests with a stand-in worker script (numpy only, same Appose calls): labels come back unchanged;
   an error in the worker becomes `ModelError` with a readable message; after killing the process the next
   call works; `outline` for a key that was never embedded raises `ModelError`.
-- [ ] Tests with the real micro-SAM, opt-in with `OAI_REAL_MICRO_SAM=1`: a click on a synthetic disc gives
+- [x] Tests with the real micro-SAM, opt-in with `OAI_REAL_MICRO_SAM=1`: a click on a synthetic disc gives
   IoU > 0.8, also at 3000 x 3000 px with the disc in the lower right corner.
-- [ ] Implement, pass, commit.
+- [x] Implement, pass, commit.
 - [ ] **[user]** GPU: median time of `outline` below 150 ms? Note it here.
+  CPU (cloud container, 4 cores): the real-micro-SAM tests pass (IoU > 0.8 on a narrow-range
+  16-bit disc, also in the corner of a 3000 x 3000 image, tiled). Embedding the 3000 x 3000
+  image takes about 70 s on that CPU; a 512 x 512 one 1.7 s, a click 60 ms.
 
 ### Task 5: Look, window and sets page
 

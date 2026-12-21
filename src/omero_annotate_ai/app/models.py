@@ -1,0 +1,532 @@
+"""Model processes: micro-SAM for clicks, Cellpose and StarDist for proposals.
+
+Each model family runs in its own process and Python environment (see
+:mod:`omero_annotate_ai.app.envs`) through Appose: they cannot share one environment,
+the app stays small, and a model that crashes or runs out of memory does not take
+the window with it. Pixels and masks travel through shared memory.
+
+Call :class:`ModelWorkers` from one thread (the app's compute worker): every method
+blocks until the model answers.
+
+The proposal scripts, parameters and ``describe`` follow napari-multi-segmenter
+(https://github.com/Leiden-Cell-Observatory/napari-multi-segmenter),
+Copyright (c) 2026, Maarten Paul, BSD 3-Clause License: redistributions must retain
+this copyright notice, the list of conditions and the disclaimer of that licence.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from ..errors import OmeroAnnotateAIError
+from . import envs
+
+logger = logging.getLogger(__name__)
+
+KEEP_EMBEDDINGS = 4
+"""Embeddings the micro-SAM process keeps in memory (the rest stay on disk)."""
+
+DEFAULT_SAM = "hvit_t_cells"
+
+# Per model: parameter -> list of choices, (default, min, max), or "file" / "folder"
+# for a path. 0 = the model's own default for diameter, prob_thresh and nms_thresh.
+# `own_model` is a model trained by the user; when set it replaces the pretrained one.
+PARAMS: dict[str, dict[str, Any]] = {
+    "cellpose4": {
+        "variant": ["cpsam_v2", "cpsam"],
+        "own_model": "file",
+        "diameter": (0.0, 0.0, 500.0),
+        "flow_threshold": (0.4, 0.0, 3.0),
+        "cellprob_threshold": (0.0, -6.0, 6.0),
+    },
+    "cellpose3": {
+        "variant": ["cyto3", "nuclei"],
+        "own_model": "file",
+        "diameter": (0.0, 0.0, 500.0),
+        "flow_threshold": (0.4, 0.0, 3.0),
+        "cellprob_threshold": (0.0, -6.0, 6.0),
+    },
+    "stardist": {
+        "variant": ["2D_versatile_fluo", "2D_paper_dsb2018"],
+        "own_model": "folder",
+        "prob_thresh": (0.0, 0.0, 1.0),
+        "nms_thresh": (0.0, 0.0, 1.0),
+        "pmin": (1.0, 0.0, 100.0),
+        "pmax": (99.8, 0.0, 100.0),
+    },
+}
+
+
+def defaults(model: str) -> dict[str, Any]:
+    """The default value of each parameter of a proposal model."""
+    return {k: "" if isinstance(v, str) else v[0] for k, v in PARAMS[model].items()}
+
+
+def describe(model: str, params: Mapping[str, Any]) -> str:
+    """``"<model>:<what> key=value ..."``, as ``Row.segmented_with`` stores it.
+
+    ``<what>`` is the own model's file name, else the variant; the other parameters
+    follow in the order of ``PARAMS[model]``.
+    """
+    own = str(params.get("own_model") or "")
+    what = Path(own).name if own else str(params.get("variant") or "pretrained")
+    rest = [
+        f"{key}={params[key]:g}"
+        if isinstance(params[key], float)
+        else f"{key}={params[key]}"
+        for key in PARAMS.get(model, params)
+        if key not in ("variant", "own_model") and key in params
+    ]
+    return " ".join([f"{model}:{what}", *rest])
+
+
+# --- worker scripts -----------------------------------------------------------
+# Run inside the model's process. `task.export` keeps functions and models there
+# between calls; inputs arrive as variables; NDArrays live in shared memory.
+
+MICROSAM_LOAD = """
+from collections import OrderedDict
+import numpy as np
+from micro_sam.v2.util import (
+    get_sam2_model, get_sam2_image_predictor, precompute_image_embeddings,
+    resolve_default_tiling, set_precomputed,
+)
+from micro_sam.v2.prompt_based_segmentation import (
+    promptable_segmentation_2d, tiled_promptable_segmentation_2d,
+)
+
+predictors = {}
+embeddings = OrderedDict()
+
+def predictor_for(model_type):
+    if model_type not in predictors:
+        predictors[model_type] = get_sam2_image_predictor(get_sam2_model(model_type=model_type))
+    return predictors[model_type]
+
+def embed(key, pixels, path, model_type, keep):
+    if key in embeddings:
+        embeddings.move_to_end(key)
+        return embeddings[key][2]
+    predictor = predictor_for(model_type)
+    tile_shape, halo = resolve_default_tiling(pixels.shape, None, None, path)
+    result = precompute_image_embeddings(
+        predictor, pixels, save_path=path, ndim=2,
+        tile_shape=tile_shape, halo=halo, verbose=False,
+    )
+    embeddings[key] = (predictor, result, tile_shape is not None)
+    while len(embeddings) > keep:
+        _, (_, old, _) = embeddings.popitem(last=False)
+        close = getattr(old, "close", None)
+        if close is not None:
+            close()
+    return tile_shape is not None
+
+def outline(key, points, labels, box, out):
+    if key not in embeddings:
+        raise KeyError(f"No embedding for {key}")
+    embeddings.move_to_end(key)
+    predictor, result, tiled = embeddings[key]
+    kwargs = {}
+    if len(points):
+        kwargs["points"] = np.asarray(points, dtype=float).reshape(-1, 2)
+        kwargs["labels"] = np.asarray(labels, dtype=int)
+    if box is not None:
+        kwargs["boxes"] = np.asarray([box], dtype=float)
+    if tiled:
+        mask = tiled_promptable_segmentation_2d(predictor, result, **kwargs)
+    else:
+        set_precomputed(predictor, result)
+        mask = promptable_segmentation_2d(predictor, **kwargs)
+    out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
+
+task.export(embed=embed, outline=outline)
+task.outputs["device"] = str(predictor_for(model_type).device)
+"""
+
+MICROSAM_EMBED = """
+task.outputs["tiled"] = bool(embed(key, image.ndarray().copy(), path, model_type, keep))
+"""
+
+MICROSAM_OUTLINE = """
+outline(key, points, labels, box, out.ndarray())
+"""
+
+LOAD = {
+    "cellpose4": """
+import torch
+from cellpose import models
+cache = {}
+def get(variant, own_model):
+    key = own_model or variant
+    if key not in cache:
+        cache[key] = models.CellposeModel(gpu=torch.cuda.is_available(), pretrained_model=key)
+    return cache[key]
+task.export(get=get)
+task.outputs["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+""",
+    "cellpose3": """
+import torch
+from cellpose import models
+cache = {}
+def get(variant, own_model):
+    key = own_model or variant
+    if key not in cache:
+        chosen = {"pretrained_model": own_model} if own_model else {"model_type": variant}
+        cache[key] = models.CellposeModel(gpu=torch.cuda.is_available(), **chosen)
+    return cache[key]
+task.export(get=get)
+task.outputs["device"] = "cuda" if torch.cuda.is_available() else "cpu"
+""",
+    "stardist": """
+import os
+import tensorflow as tf
+from csbdeep.utils import normalize
+from stardist.models import StarDist2D
+cache = {}
+def get(variant, own_model):
+    key = own_model or variant
+    if key not in cache:
+        if own_model:  # the folder that holds config.json and the weights
+            name, basedir = os.path.basename(own_model), os.path.dirname(own_model)
+            cache[key] = StarDist2D(None, name=name, basedir=basedir)
+        else:
+            cache[key] = StarDist2D.from_pretrained(variant)
+    return cache[key]
+task.export(get=get, normalize=normalize)
+task.outputs["device"] = str(tf.config.list_physical_devices("GPU") or "cpu")
+""",
+}
+
+RUN = {
+    "cellpose4": """
+masks = get(variant, own_model).eval(
+    image.ndarray(), diameter=diameter or None,
+    flow_threshold=flow_threshold, cellprob_threshold=cellprob_threshold,
+)[0]
+labels.ndarray()[:] = masks
+task.outputs["n"] = int(masks.max())
+""",
+    "cellpose3": """
+masks = get(variant, own_model).eval(
+    image.ndarray(), channels=[0, 0], diameter=diameter or None,
+    flow_threshold=flow_threshold, cellprob_threshold=cellprob_threshold,
+)[0]
+labels.ndarray()[:] = masks
+task.outputs["n"] = int(masks.max())
+""",
+    "stardist": """
+masks, _ = get(variant, own_model).predict_instances(
+    normalize(image.ndarray(), pmin, pmax),
+    prob_thresh=prob_thresh or None, nms_thresh=nms_thresh or None,
+)
+labels.ndarray()[:] = masks
+task.outputs["n"] = int(masks.max())
+""",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Scripts:
+    """The worker scripts of one model family: ``load`` once, then the calls."""
+
+    load: str
+    calls: Mapping[str, str]
+
+
+SCRIPTS: dict[str, Scripts] = {
+    "microsam": Scripts(
+        MICROSAM_LOAD, {"embed": MICROSAM_EMBED, "outline": MICROSAM_OUTLINE}
+    ),
+    **{m: Scripts(LOAD[m], {"run": RUN[m]}) for m in LOAD},
+}
+
+
+# --- the app side ---------------------------------------------------------------
+
+
+class ModelError(OmeroAnnotateAIError):
+    """A model could not answer. The message is for the user; ``details`` holds the
+    worker's error for the log (*Copy details*)."""
+
+    def __init__(self, message: str, details: str = "") -> None:
+        super().__init__(message)
+        self.details = details
+
+
+@dataclass(frozen=True, slots=True)
+class Prompt:
+    """What the user pointed at: points ``(y, x, belongs to the object)`` and/or a
+    box ``(y0, x0, y1, x1)``, in image pixels."""
+
+    points: tuple[tuple[float, float, bool], ...] = ()
+    box: tuple[float, float, float, float] | None = None
+
+
+_SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
+
+
+def worker_env() -> dict[str, str | None]:
+    """Environment changes for a model process: no library folders of the app's
+    environment (a worker would load the app's libraries instead of its own), and
+    no plotting backend it does not have."""
+    changes: dict[str, str | None] = {"MPLBACKEND": "Agg"}
+    paths = os.environ.get("LD_LIBRARY_PATH")
+    if paths is not None:
+        host = os.path.realpath(sys.prefix)
+        keep = [
+            p
+            for p in paths.split(os.pathsep)
+            if p and os.path.commonpath([host, os.path.realpath(p)]) != host
+        ]
+        changes["LD_LIBRARY_PATH"] = os.pathsep.join(keep) or None
+    return changes
+
+
+def _last_line(error: str) -> str:
+    lines = [line.strip() for line in error.strip().splitlines() if line.strip()]
+    return lines[-1] if lines else "unknown error"
+
+
+class _Service:
+    """One running model process."""
+
+    def __init__(self, model: str, prefix: Path, scripts: Scripts) -> None:
+        import appose
+
+        self.model = model
+        self.scripts = scripts
+        bins = [str(prefix / "bin"), str(prefix / "Scripts"), str(prefix)]
+        env = appose.custom().bin_paths(*bins).base(str(prefix)).build()
+        self.service = env.python().env(**worker_env())
+        self.loaded = False
+
+    def run(self, script: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        from appose.service import TaskStatus
+
+        task = self.service.task(script, dict(inputs))
+        try:
+            task.wait_for()
+        except Exception:  # noqa: BLE001 - appose raises TaskException; status says why
+            if task.status == TaskStatus.CRASHED:
+                raise _Crashed(task.error or "") from None
+            raise _Failed(task.error or "") from None
+        return dict(task.outputs)
+
+    def alive(self) -> bool:
+        return self.service.is_alive()
+
+    def close(self) -> None:
+        try:
+            if self.service.is_alive():
+                self.service.close()
+                self.service.kill()
+        except Exception:  # noqa: BLE001 - closing a dead process
+            logger.debug("Closing the %s process", self.model, exc_info=True)
+
+
+class _Crashed(Exception):
+    pass
+
+
+class _Failed(Exception):
+    pass
+
+
+class ModelWorkers:
+    """The model processes of one app window, each started on first use.
+
+    A process that dies (crash, out of memory, killed) is started again by the next
+    call; micro-SAM then loads the embedding it had from the set's folder.
+    """
+
+    def __init__(
+        self,
+        prefix: Callable[[str], Path | None] = envs.prefix,
+        scripts: Mapping[str, Scripts] | None = None,
+    ) -> None:
+        self._prefix = prefix
+        self._scripts = dict(SCRIPTS if scripts is None else scripts)
+        self._services: dict[str, _Service] = {}
+        # key -> (pixels, path, model_type): what micro-SAM embedded, to redo it
+        # after a restart (it then loads from `path`).
+        self._embedded: OrderedDict[str, tuple[np.ndarray, Path, str]] = OrderedDict()
+
+    def available(self, model: str) -> bool:
+        return model in self._scripts and self._prefix(model) is not None
+
+    # --- micro-SAM ----------------------------------------------------------------
+
+    def embed(
+        self, key: str, pixels: np.ndarray, path: Path, model: str = DEFAULT_SAM
+    ) -> None:
+        """Compute (or load from ``path``) the embedding of a 2D image for clicks."""
+        if pixels.ndim != 2:
+            raise ModelError(f"micro-SAM needs one plane here, not {pixels.ndim}D data")
+        self._embedded[key] = (pixels, Path(path), model)
+        self._embedded.move_to_end(key)
+        while len(self._embedded) > 32:
+            self._embedded.popitem(last=False)
+        self._embed(key)
+
+    def _embed(self, key: str) -> None:
+        import appose
+
+        pixels, path, model_type = self._embedded[key]
+        pixels = _shareable(pixels)
+        with appose.NDArray(pixels.dtype.name, list(pixels.shape)) as image:
+            image.ndarray()[:] = pixels
+            self._call(
+                "microsam",
+                "embed",
+                {
+                    "key": key,
+                    "image": image,
+                    "path": str(path),
+                    "model_type": model_type,
+                    "keep": KEEP_EMBEDDINGS,
+                },
+                load={"model_type": model_type},
+                doing="prepare this image",
+            )
+
+    def outline(self, key: str, prompt: Prompt) -> np.ndarray:
+        """The outline micro-SAM draws for ``prompt`` on an embedded image, as a
+        boolean ``(y, x)`` mask."""
+        import appose
+
+        if key not in self._embedded:
+            raise ModelError(
+                "This image is not prepared for clicking yet. Wait for it, or "
+                "open the image again."
+            )
+        pixels = self._embedded[key][0]
+        points = [[y, x] for y, x, _ in prompt.points]
+        labels = [1 if inside else 0 for _, _, inside in prompt.points]
+        with appose.NDArray("uint8", list(pixels.shape)) as out:
+            inputs = {
+                "key": key,
+                "points": points,
+                "labels": labels,
+                "box": list(prompt.box) if prompt.box is not None else None,
+                "out": out,
+            }
+            try:
+                self._call("microsam", "outline", inputs, doing="outline")
+            except ModelError as error:
+                if "No embedding for" not in error.details:
+                    raise
+                self._embed(key)  # restarted, or evicted: load it from disk
+                self._call("microsam", "outline", inputs, doing="outline")
+            return out.ndarray().astype(bool)
+
+    # --- proposals ----------------------------------------------------------------
+
+    def propose(
+        self, model: str, pixels: np.ndarray, params: Mapping[str, Any]
+    ) -> np.ndarray:
+        """Run a whole-image model (Cellpose, StarDist) on a 2D image; uint32 labels."""
+        import appose
+
+        if pixels.ndim != 2:
+            raise ModelError(f"{envs.NAMES.get(model, model)} needs one plane here")
+        values = {**defaults(model), **params} if model in PARAMS else dict(params)
+        with (
+            appose.NDArray("float32", list(pixels.shape)) as image,
+            appose.NDArray("uint32", list(pixels.shape)) as labels,
+        ):
+            image.ndarray()[:] = pixels
+            self._call(
+                model,
+                "run",
+                {"image": image, "labels": labels, **values},
+                doing="find objects",
+            )
+            return labels.ndarray().copy()
+
+    # --- processes ----------------------------------------------------------------
+
+    def close(self) -> None:
+        """Stop every model process."""
+        for service in self._services.values():
+            service.close()
+        self._services.clear()
+
+    def _service(self, model: str, load: Mapping[str, Any]) -> _Service:
+        name = envs.NAMES.get(model, model)
+        service = self._services.get(model)
+        if service is not None and not service.alive() and service.loaded:
+            service.close()
+            service = None
+        if service is None:
+            prefix = self._prefix(model)
+            if prefix is None or model not in self._scripts:
+                raise ModelError(
+                    f"{name} is not installed on this computer. Add it under "
+                    "Models in the menu."
+                )
+            try:
+                service = _Service(model, prefix, self._scripts[model])
+            except Exception as error:  # noqa: BLE001 - shown to the user, logged
+                raise ModelError(
+                    f"{name} could not be started. Add it again under Models.",
+                    str(error),
+                ) from error
+            self._services[model] = service
+        if not service.loaded:
+            try:
+                service.run(service.scripts.load, load)
+            except (_Crashed, _Failed) as error:
+                self._drop(model)
+                raise ModelError(
+                    f"{name} could not be loaded: {_last_line(str(error))}",
+                    str(error),
+                ) from None
+            service.loaded = True
+        return service
+
+    def _call(
+        self,
+        model: str,
+        call: str,
+        inputs: Mapping[str, Any],
+        *,
+        doing: str,
+        load: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        name = envs.NAMES.get(model, model)
+        service = self._service(model, load or {"model_type": DEFAULT_SAM})
+        try:
+            return service.run(service.scripts.calls[call], inputs)
+        except _Crashed as error:
+            self._drop(model)
+            raise ModelError(
+                f"{name} stopped while trying to {doing}, perhaps because the "
+                "computer ran out of memory. Your outlines are kept; try again to "
+                "start it again.",
+                str(error),
+            ) from None
+        except _Failed as error:
+            raise ModelError(
+                f"{name} could not {doing}: {_last_line(str(error))}", str(error)
+            ) from None
+
+    def _drop(self, model: str) -> None:
+        service = self._services.pop(model, None)
+        if service is not None:
+            service.close()
+
+
+def _shareable(pixels: np.ndarray) -> np.ndarray:
+    """``pixels`` in a type shared memory can carry (others become float32)."""
+    if pixels.dtype.name in _SHARED_DTYPES:
+        return pixels
+    return pixels.astype(np.float32)

@@ -61,6 +61,7 @@ a new file per feature.
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
+| `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 
 Group tests in classes (`class TestFeatureName`, `def test_specific_behavior`) and mark them:
