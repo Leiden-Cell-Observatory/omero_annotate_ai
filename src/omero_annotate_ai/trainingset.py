@@ -1296,7 +1296,8 @@ class TrainingSet:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
             ts.rows = ts._read_table_rows(ts.table_id)
-            ts.access = writes.access(conn, ts.table_id, ts.rows[0].image_id)
+            image_id = ts.rows[0].image_id if ts.rows else None
+            ts.access = writes.access(conn, ts.table_id, image_id)
             if ts.read_only:  # nothing here may be written: no repair, no claims
                 return ts
             local_rows = ts.read_local_table()  # before releasing claims rewrites it

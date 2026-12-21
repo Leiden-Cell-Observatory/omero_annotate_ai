@@ -374,9 +374,9 @@ fewer images than that, two thirds, one sixth, one sixth, at least one each. `ba
 `Person(name: str, done: int, now: int)` (`now`: live claims). *Check outlines of others* starts a review with
 the IDs whose session belongs to someone else. *Review everything* for one's own.
 
-- [ ] Tests: objects are `None` for a table without `n_objects`; an expired claim is not `now`; a set without
+- [x] Tests: objects are `None` for a table without `n_objects`; an expired claim is not `now`; a set without
   wells shows one line; the review of others leaves out my own images and excluded ones.
-- [ ] Implement, pass, screenshots, commit.
+- [x] Implement, pass, screenshots, commit.
 
 ---
 

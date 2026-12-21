@@ -83,9 +83,17 @@ def palette() -> Palette:
 
 
 def load_font() -> str:
-    """Register the bundled font once; returns the family to use."""
-    font_id = QFontDatabase.addApplicationFont(str(ASSETS / "SchibstedGrotesk.ttf"))
-    families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+    """Register the bundled font; returns the family to use.
+
+    One file per weight (made from Google's variable font): Qt's style sheets do not
+    reach the weights inside a variable font.
+    """
+    families: list[str] = []
+    for weight in ("Regular", "SemiBold"):
+        path = str(ASSETS / f"SchibstedGrotesk-{weight}.ttf")
+        font_id = QFontDatabase.addApplicationFont(path)
+        if font_id >= 0:
+            families += QFontDatabase.applicationFontFamilies(font_id)
     return families[0] if families else FONT_FAMILY
 
 
@@ -168,7 +176,10 @@ QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus,
 QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {p.object}; }}
-QComboBox::drop-down {{ border: 0; width: 20px; }}
+QComboBox::drop-down {{ border: 0; width: 24px; }}
+QComboBox::down-arrow {{
+    image: url("{(ASSETS / "arrow.svg").as_posix()}"); width: 10px; height: 6px;
+}}
 QComboBox QAbstractItemView {{
     background: {p.panel}; color: {p.ink}; border: 1px solid {p.line};
     selection-background-color: {p.hover};
