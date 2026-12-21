@@ -66568,6 +66568,7 @@ packages:
   - napari[pyqt6]>=0.10,<0.11 ; extra == 'app'
   - qtpy>=2.4 ; extra == 'app'
   - appose>=0.12,<0.13 ; extra == 'app'
+  - psutil ; extra == 'app'
   - pytest>=6.0 ; extra == 'dev'
   - pytest-cov>=2.0 ; extra == 'dev'
   - ruff>=0.17 ; extra == 'dev'
