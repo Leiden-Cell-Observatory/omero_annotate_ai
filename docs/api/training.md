@@ -22,6 +22,16 @@
 
 ::: omero_annotate_ai.processing.trainers.Trainer
 
+## Judging and describing a model
+
+::: omero_annotate_ai.processing.scoring.match_objects
+
+::: omero_annotate_ai.processing.scoring.Score
+
+::: omero_annotate_ai.processing.model_record.describe_model
+
+::: omero_annotate_ai.processing.model_record.ModelInfo
+
 ## BioImage Archive export
 
 ::: omero_annotate_ai.processing.bia_data.prepare_bia_data_from_table

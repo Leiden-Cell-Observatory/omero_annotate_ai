@@ -317,7 +317,7 @@ from omero_annotate_ai.omero.omero_functions import delete_training_set
 report = delete_training_set(conn, table_id)  # dry run: lists IDs
 delete_training_set(conn, table_id, dry_run=False)  # deletes, waits
 ```
-Finds ROIs, labels, annotation inputs and configs by row ID and by tag (never by name),
+Finds ROIs, labels, annotation inputs, configs and attached models by row ID and by tag (never by name),
 deletes the table last. Objects owned by others raise `PermissionError` unless
 `force_others=True`. The local folder is not touched. Notebook:
 `notebooks/jupyter/other/cleanup_annotations.ipynb`.
