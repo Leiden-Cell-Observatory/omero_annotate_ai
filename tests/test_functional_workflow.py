@@ -713,6 +713,44 @@ class TestTrainingData:
         assert "test_input" in result
         assert len(list(Path(result["test_input"]).glob("*.tif"))) == 1
 
+    def test_a_model_is_described_attached_and_found_out_of_date(
+        self, omero_conn, finished_set, tmp_path
+    ):
+        """The record of a model names the set's images by the digests in its table."""
+        from omero_annotate_ai import TrainingSet, export_training_set
+        from omero_annotate_ai.omero import model_files
+        from omero_annotate_ai.processing.model_record import describe_model, outdated
+        from omero_annotate_ai.processing.scoring import Score
+
+        table_id, config = finished_set
+        export = tmp_path / "train"
+        export_training_set(table_id, export, omero_conn)
+        model = tmp_path / "model"
+        model.write_bytes(b"weights")
+        result = {
+            "trainer": "cellpose",
+            "package_version": "4.2.1.1",
+            "model_path": str(model),
+            "params": {"epochs": 1},
+            "extras": {},
+            "environment": {},
+        }
+        rows = table_rows(omero_conn, table_id)
+        test_id = rows.loc[rows["category"] == "test", "annotation_id"].iloc[0]
+        info = describe_model(
+            "organoids", config, export, result, {test_id: Score(1, 1, 0)}
+        )
+        assert info.trained_on == 2
+        model_files.attach(omero_conn, table_id, model, info)
+
+        ts = TrainingSet.open(table_id, omero_conn, home=tmp_path / "other_computer")
+        (listed,) = model_files.list_models(omero_conn, table_id)
+        model_files.fetch(omero_conn, table_id, listed, ts.bundle_dir / "models")
+        assert outdated(listed, ts.units()) == ""
+        corrected = ScriptedAnnotator(mask_for, review_fn=lambda image, mask: mask * 2)
+        assert ts.review(corrected, ids=[test_id]) == 1
+        assert "score is out of date" in outdated(listed, ts.units())
+
     def _train_kwargs(self):
         # Two iterations keep a real training run short enough for CPU.
         return dict(

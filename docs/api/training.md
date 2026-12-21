@@ -32,6 +32,10 @@
 
 ::: omero_annotate_ai.processing.model_record.ModelInfo
 
+::: omero_annotate_ai.processing.model_record.outdated
+
+::: omero_annotate_ai.processing.model_record.weakest_condition
+
 ## BioImage Archive export
 
 ::: omero_annotate_ai.processing.bia_data.prepare_bia_data_from_table
