@@ -18,12 +18,19 @@ does not store that column.
 """
 
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
 
 from ..errors import TableValueTooLongError, UnsupportedTableError
-from ._untyped import NSBULKANNOTATIONS, omero_grid, omero_model, omero_rtypes
+from ._untyped import (
+    NSBULKANNOTATIONS,
+    omero_grid,
+    omero_model,
+    omero_rtypes,
+    omero_sys,
+)
 
 rstring = omero_rtypes.rstring
 
@@ -449,3 +456,29 @@ def update_table_cells(
         fresh.rowNumbers = [rows[i] for i in keep]
     table.update(fresh)
     return changed
+
+
+def find_tables(conn, limit: int = 200) -> list[tuple[int, str, str]]:
+    """Every tracking table the user can see in the current group, newest first.
+
+    Returns ``(table id, file name, created)`` with ``created`` an ISO time.
+    Read-only, one query: no container needs to be picked first.
+    """
+    params = omero_sys.ParametersI()
+    params.addString("ns", NSBULKANNOTATIONS)
+    params.addString("marker", f"%{TABLE_MARKER}%")
+    params.page(0, limit)
+    found = conn.getQueryService().findAllByQuery(
+        "select a from FileAnnotation a join fetch a.file "
+        "join fetch a.details.creationEvent "
+        "where a.ns = :ns and a.description like :marker "
+        "order by a.details.creationEvent.time desc",
+        params,
+        conn.SERVICE_OPTS,
+    )
+    tables = []
+    for ann in found:
+        millis = ann.details.creationEvent.time.val
+        created = datetime.fromtimestamp(millis / 1000, tz=UTC).isoformat()
+        tables.append((ann.id.val, ann.file.name.val, created))
+    return tables

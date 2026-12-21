@@ -1,0 +1,313 @@
+# pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
+"""The app's one window: pages in a stack, one message line at the bottom.
+
+Every call into the core and to OMERO runs on the window's IO worker, every model
+call on its compute worker (one thread each, from the napari plugin). Pages ask the
+window to go elsewhere (:meth:`MainWindow.open_set`, :meth:`MainWindow.go_home`, ...).
+"""
+
+from __future__ import annotations
+
+import logging
+import traceback
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from qtpy.QtCore import Qt, QTimer
+from qtpy.QtGui import QKeySequence, QShortcut
+from qtpy.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..bundle import home_dir
+from ..errors import ConnectionFailed, OmeroAnnotateAIError
+from ..napari_plugin._workers import Worker
+from . import theme
+from .models import ModelError, ModelWorkers
+
+logger = logging.getLogger(__name__)
+
+APP_NAME = "OMERO Annotate"
+Ref = int | Path
+"""A training set as the core opens it: a tracking-table ID or a set folder."""
+
+
+def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
+    """What to tell the user about ``exc`` (one or two sentences) and the details
+    for *Copy details*."""
+    details = "".join(traceback.format_exception(exc))
+    if isinstance(exc, ModelError):
+        return str(exc), exc.details or details
+    if isinstance(exc, ConnectionFailed):
+        return (
+            str(exc).splitlines()[0]
+            or "The connection to OMERO failed. Check the network and log in again.",
+            details,
+        )
+    if isinstance(exc, OmeroAnnotateAIError | ValueError):
+        text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+        return text or f"Could not {doing}.", details
+    return (
+        f"Could not {doing}. Copy the details and send them to whoever looks after "
+        "the app.",
+        details,
+    )
+
+
+class MessageLine(QFrame):
+    """One line at the bottom of the window; *Copy details* when there are any."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setProperty("role", "bar-bottom")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 4, 8, 4)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.copy = QPushButton("Copy details")
+        self.copy.setProperty("role", "link")
+        self.copy.clicked.connect(self._copy)
+        hide = QPushButton("Close")
+        hide.setProperty("role", "link")
+        hide.clicked.connect(self.clear)
+        layout.addWidget(self.text, 1)
+        layout.addWidget(self.copy)
+        layout.addWidget(hide)
+        self.details = ""
+        self.clear()
+
+    def show_text(self, text: str, details: str = "") -> None:
+        self.text.setText(text)
+        self.details = details
+        self.copy.setVisible(bool(details))
+        self.setVisible(bool(text))
+
+    def clear(self) -> None:
+        self.show_text("")
+
+    def _copy(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.details)
+        self.copy.setText("Copied")
+        QTimer.singleShot(1500, lambda: self.copy.setText("Copy details"))
+
+
+class MainWindow(QMainWindow):
+    """The app window. ``home`` is the folder of the training sets (default:
+    ``$OMERO_ANNOTATE_AI_HOME``, else ``~/omero_annotate_ai``)."""
+
+    def __init__(
+        self, home: Path | None = None, models: ModelWorkers | None = None
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.home = home_dir(home)
+        self.io = Worker("oai-io")
+        self.compute = Worker("oai-compute")
+        self.models = models if models is not None else ModelWorkers()
+        self.conn: Any = None
+        self.server = ""  # "user @ host" of the connection
+        self._closing = False
+        self._closed = False
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.pages = QStackedWidget()
+        self.message = MessageLine()
+        layout.addWidget(self.pages, 1)
+        layout.addWidget(self.message)
+        self.setCentralWidget(central)
+        self.resize(1240, 800)
+        QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=self.toggle_theme)
+
+    # --- pages ------------------------------------------------------------------
+
+    def show_page(self, page: QWidget) -> None:
+        """Show ``page``; the page shown before is closed and removed."""
+        old = self.pages.currentWidget()
+        if old is page:
+            return
+        self.pages.addWidget(page)
+        self.pages.setCurrentWidget(page)
+        if old is not None:
+            self._close_page(old)
+            self.pages.removeWidget(old)
+            old.deleteLater()
+        page.setFocus()
+
+    @property
+    def page(self) -> QWidget | None:
+        return self.pages.currentWidget()
+
+    def go_home(self) -> None:
+        from .sets_page import SetsPage
+
+        page = SetsPage(self)
+        self.show_page(page)
+        page.refresh()
+
+    def open_set(self, ref: Ref, *, review: bool = False, ids: Any = None) -> None:
+        """Open a set (repairing what an interrupted run left), then annotate it."""
+        if isinstance(ref, int) and self.conn is None:
+            self.log_in(lambda: self.open_set(ref, review=review, ids=ids))
+            return
+        from ..trainingset import TrainingSet
+
+        conn, home = self.conn, self.home
+        self.say("Opening the set, and repairing it if a run was interrupted")
+
+        def opened(ts: TrainingSet) -> None:
+            self.message.clear()
+            self.annotate(ts, review=review, ids=ids)
+
+        self.run_io(
+            lambda: TrainingSet.open(ref, conn, home=home),
+            opened,
+            "open the set",
+        )
+
+    def annotate(self, ts: Any, *, review: bool = False, ids: Any = None) -> None:
+        from .annotate_page import AnnotatePage
+
+        self.show_page(AnnotatePage(self, ts, review=review, ids=ids))
+
+    def new_set(self) -> None:
+        if self.conn is None:
+            self.log_in(self.new_set)
+            return
+        from .new_set import NewSetDialog
+
+        dialog = NewSetDialog(self)
+        dialog.created.connect(lambda ts: self.annotate(ts))
+        dialog.open()
+
+    def overview(self, ts: Any) -> None:
+        from .overview import OverviewPage
+
+        page = OverviewPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
+    # --- OMERO ------------------------------------------------------------------
+
+    def log_in(
+        self, then: Callable[[], None] | None = None, host: str | None = None
+    ) -> None:
+        """Ask for a login (to ``host`` if given); ``then`` runs once connected."""
+        from .login import LoginDialog
+
+        dialog = LoginDialog(self, host)
+        if then is not None:
+            dialog.connected.connect(lambda: then())
+        dialog.open()
+
+    def set_connection(self, conn: Any, server: str) -> None:
+        old, self.conn, self.server = self.conn, conn, server
+        if old is not None and old is not conn:
+            self.io.run(lambda: _close_quietly(old), lambda _: None, lambda _: None)
+        page = self.page
+        if page is not None and hasattr(page, "connection_changed"):
+            page.connection_changed()
+
+    # --- background work and messages --------------------------------------------
+
+    def run_io(
+        self,
+        fn: Callable[[], Any],
+        done: Callable[[Any], None],
+        doing: str,
+        failed: Callable[[BaseException], None] | None = None,
+    ) -> None:
+        """Run ``fn`` on the IO worker; an error is told in the message line."""
+
+        def on_error(exc: BaseException) -> None:
+            self.problem(exc, doing)
+            if failed is not None:
+                failed(exc)
+
+        self.io.run(fn, done, on_error)
+
+    def say(self, text: str, details: str = "") -> None:
+        """Tell the user something in the message line (empty text hides it)."""
+        if not self._closing:
+            self.message.show_text(text, details)
+
+    def problem(self, exc: BaseException, doing: str) -> None:
+        text, details = sentence(exc, doing)
+        logger.error("Could not %s", doing, exc_info=exc)
+        self.say(text, details)
+
+    def toggle_theme(self) -> None:
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            theme.apply(app, "light" if theme.chosen() == "dark" else "dark")
+            page = self.page
+            if page is not None and hasattr(page, "theme_changed"):
+                page.theme_changed()
+
+    # --- closing ----------------------------------------------------------------
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
+        if self._closed:
+            super().closeEvent(event)
+            return
+        page = self.page
+        busy = getattr(page, "busy_reason", lambda: "")()
+        if busy and not self._closing:
+            answer = QMessageBox.question(
+                self,
+                APP_NAME,
+                f"{busy} Close anyway?",
+                QMessageBox.StandardButton.Close | QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Close:
+                event.ignore()
+                return
+        self._closing = True
+        if page is not None:
+            self._close_page(page)
+        # The IO worker runs jobs in order: once the connection is closed, whatever
+        # the page queued (ending its session, releasing claims) has run too.
+        last = self.io.run(
+            lambda: _close_quietly(self.conn), lambda _: None, lambda _: None
+        )
+        try:
+            last.result(timeout=30)
+        except Exception:  # noqa: BLE001 - quitting; the next open repairs the set
+            logger.warning("Closing: the last OMERO calls did not finish in time")
+        self.io.shutdown()
+        self.compute.shutdown()
+        self.models.close()
+        self._closed = True
+        super().closeEvent(event)
+
+    def _close_page(self, page: QWidget) -> None:
+        close = getattr(page, "close_page", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - closing: logged, never blocks
+                logger.exception("Closing %s", type(page).__name__)
+
+
+def _close_quietly(conn: Any) -> None:
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001 - a dead connection may raise anything
+        logger.debug("Closing the connection", exc_info=True)

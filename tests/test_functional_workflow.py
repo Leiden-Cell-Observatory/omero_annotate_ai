@@ -279,6 +279,19 @@ class TestNewTrainingSet:
             download_label(omero_conn, rows["label_id"][0]), mask_for(plane)
         )
 
+    def test_new_set_is_found_without_its_container(
+        self, omero_conn, omero_seed, annotator, tmp_path
+    ):
+        from omero_annotate_ai.omero.tracking_table import find_tables
+
+        config = make_config(omero_seed, "found", train_n=1, validate_n=0, test_n=0)
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+        found = {
+            table: (name, created) for table, name, created in find_tables(omero_conn)
+        }
+        assert table_id in found
+        assert found[table_id][1][:4].isdigit()
+
     def test_table_id_stable_across_batches(
         self, omero_conn, omero_seed, annotator, tmp_path
     ):

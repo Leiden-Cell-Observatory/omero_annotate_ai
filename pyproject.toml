@@ -64,6 +64,13 @@ napari = [
     "micro-sam>=2.0,<2.1",
     "qtpy>=2.4",
 ]
+# The desktop app (``omero-annotate``). Models run in their own environments, made by
+# the installer, so the app itself needs no PyTorch.
+app = [
+    "napari[pyqt6]>=0.10,<0.11",
+    "qtpy>=2.4",
+    "appose>=0.12,<0.13",
+]
 # The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
 # dependencies given by URL. Install it from git next to this package; see the docs.
 dev = [
@@ -86,6 +93,9 @@ all = [
     "omero-annotate-ai[notebooks,microsam,zarr,provenance]",
 ]
 
+[project.gui-scripts]
+omero-annotate = "omero_annotate_ai.app.__main__:main"
+
 [project.entry-points."napari.manifest"]
 omero-annotate-ai = "omero_annotate_ai.napari_plugin:napari.yaml"
 
@@ -101,7 +111,7 @@ where = ["src"]
 include = ["omero_annotate_ai*"]
 
 [tool.setuptools.package-data]
-omero_annotate_ai = ["py.typed", "napari_plugin/napari.yaml"]
+omero_annotate_ai = ["py.typed", "napari_plugin/napari.yaml", "app/assets/*"]
 
 [tool.ruff]
 line-length = 88

@@ -253,11 +253,11 @@ For micro-SAM, in the worker: `v2.util.get_sam2_model(model_type=...)`, `get_sam
   `SimpleOMEROConnection`. A set in a folder opens without login.
 - `tools/app_screenshots.py [--out DIR]`: every page in both themes with made-up data.
 
-- [ ] Tests: sets are listed with "2 of 3 images"; a wrong password gives one sentence and keeps the user
+- [x] Tests: sets are listed with "2 of 3 images"; a wrong password gives one sentence and keeps the user
   name; the password is in no file under the home folder; the theme survives a restart; a failing OMERO
   listing still shows local sets; importing `omero_annotate_ai.app.window` loads neither `torch` nor
   `micro_sam` (run in a subprocess).
-- [ ] Implement, pass, look at the screenshots, commit.
+- [x] Implement, pass, look at the screenshots, commit.
 
 ### Task 6: Canvas
 
