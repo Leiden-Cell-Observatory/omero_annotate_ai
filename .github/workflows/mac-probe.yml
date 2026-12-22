@@ -1,0 +1,26 @@
+# Temporary: finds out why Cellpose 4 finds nothing on a Mac's GPU. Removed afterwards.
+name: Mac GPU probe
+
+on:
+  push:
+    paths: [".github/probe/**", ".github/workflows/mac-probe.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        torch: ["2.14.1", "2.10.0", "2.8.0"]
+        include:
+          - { os: macos-15, torch: "2.14.1" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install uv
+      - run: uv venv --python 3.12 env && uv pip install --python env "torch==${{ matrix.torch }}" torchvision "cellpose==4.2.1.1"
+      - run: env/bin/python -I .github/probe/mac_gpu.py
