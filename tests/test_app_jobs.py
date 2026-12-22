@@ -168,7 +168,10 @@ class TestCancel:
         assert not r.job.running
 
         def gone(process) -> bool:
-            return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+            try:
+                return process.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
 
         qtbot.waitUntil(lambda: gone(child) and gone(parent), timeout=5000)
         assert "Cancelled" in r.log.read_text()

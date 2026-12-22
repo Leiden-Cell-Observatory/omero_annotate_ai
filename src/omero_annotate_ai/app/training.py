@@ -167,7 +167,7 @@ def _refusal(
     ts: Any, rows: Sequence[Row], learn: int, check: int
 ) -> tuple[str, tuple[str, ...]]:
     config = ts.config
-    if ts.read_only:
+    if not ts.may_write:
         return "You can look at this set, but not keep a model with it on OMERO.", ()
     if config.sampling.volumetric:
         return "This set has outlines in 3D. The app trains on single planes only.", ()

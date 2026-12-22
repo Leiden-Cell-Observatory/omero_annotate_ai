@@ -24,10 +24,32 @@ Newest first. The full list of pull requests per version is on
   OMERO next to the set's table, with a record of the images it learned from (and their
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get
   it on another computer, and `delete_training_set` deletes it with the set.
+- **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
+  claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.
+
+- **Images of one well are no longer both trained on and tested on when that can be
+  avoided.** Images of one well look alike, so such a test makes a model look better than
+  it is. With `split.unit: image` (the default) each well of a plate now goes either to
+  training or to validation and test, as far as there are enough wells; the numbers per
+  split and per condition stay as asked. `TrainingSet.extend` does the same and looks at
+  the wells the set already holds.
+  **What this changes for a seed:** a seed gives another selection than in 0.6.1 only
+  where the old one had a well on both sides. Sets of datasets, projects or whole wells
+  (`split.unit: well`), and draws that already kept the wells apart, are the same. Sets
+  that exist keep their images: they are read from their table and never planned again.
+- **Images without the timepoints or z-slices asked for are left out and replaced**, as
+  images lacking a channel already were, with a warning that names them. Before, such an
+  image was chosen and gave nothing to annotate, down to a set without a single unit; now
+  a set of nothing is refused (`SelectionError`). In such a container a seed can give
+  another selection than in 0.6.1.
+- **Context channels with the same name are all shown.** Of two channels called `Fluo`
+  only one was; the second is now `Fluo (2)`, also in sets that exist.
+- **Container pickers** drop a late answer for a type or group that is no longer chosen,
+  and the seed field names what is wrong with it instead of raising.
 
 ## 0.6.1
 

@@ -67,6 +67,7 @@ a new file per feature.
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
+| `app/explore_*.py` | `test_app_explore.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 

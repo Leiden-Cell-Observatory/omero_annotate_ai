@@ -76,6 +76,8 @@ class TestNewSetForm:
         ("form", "message"),
         [
             (NewSetForm(seed="abc"), "Seed"),
+            (NewSetForm(seed="\N{SUPERSCRIPT TWO}"), "Seed must be a whole number"),
+            (NewSetForm(seed="-5"), "Seed must be a whole number"),
             (NewSetForm(timepoints=Planes("specific", "3-1")), "Timepoints"),
             (NewSetForm(channels=channel_rows(["a"], label=5)), "at least one"),
         ],

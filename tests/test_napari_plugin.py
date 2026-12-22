@@ -1008,6 +1008,88 @@ class TestWizard:
         assert widget.browser.group.currentText() == "other lab"
         assert widget.browser.owner.currentText() == "All members"
 
+    def test_a_superscript_is_not_an_id(self, wizard):
+        """A digit to Python, but int() refuses it."""
+        browser = wizard[0].browser
+        browser.search.setText("\N{SUPERSCRIPT TWO}")
+        assert not browser.find.isEnabled()
+
+    @pytest.fixture
+    def slow_browser(self, qtbot, monkeypatch):
+        """A browser whose OMERO calls answer when the test says so."""
+        from unittest.mock import MagicMock
+
+        from omero_annotate_ai.napari_plugin import _wizard
+
+        lists = {"dataset": [("nuclei", 1)], "plate": [("screen A", 1)]}
+        monkeypatch.setattr(_wizard, "list_groups", lambda conn: [("lab", 1)])
+        monkeypatch.setattr(
+            _wizard, "list_group_members", lambda conn, gid: [("Bob", 9)]
+        )
+        monkeypatch.setattr(
+            _wizard,
+            "list_containers",
+            lambda conn, kind, owner=None: [
+                (f"{name} of {owner}", cid) for name, cid in lists[kind]
+            ],
+        )
+        waiting = []
+        browser = _wizard.ContainerBrowser(lambda fn, done: waiting.append((fn, done)))
+        qtbot.addWidget(browser)
+        conn = MagicMock()
+        conn.getEventContext.return_value.groupId = 1
+        conn.getUserId.return_value = 2
+
+        def answer(n=1):
+            for _ in range(n):
+                fn, done = waiting.pop(0)
+                done(fn())
+
+        def switch(kind):
+            browser.container_type.setCurrentText(kind)
+            browser._on_type()
+
+        def listed():
+            return [browser.list.item(i).text() for i in range(browser.list.count())]
+
+        browser.set_connection(conn)
+        return browser, waiting, answer, switch, listed
+
+    def test_an_answer_for_the_previous_type_is_dropped(self, slow_browser):
+        """Its containers would be picked as plates: another image with the same ID."""
+        browser, waiting, answer, switch, listed = slow_browser
+        answer()
+        browser._load()
+        switch("plate")
+        answer()
+        assert listed() == []
+        answer()
+        assert listed() == ["screen A of 2 (ID 1)"] and not waiting
+
+    def test_the_type_changed_before_the_groups_were_there(self, slow_browser):
+        browser, waiting, answer, switch, listed = slow_browser
+        switch("plate")
+        answer(len(waiting))
+        while waiting:
+            answer()
+        assert browser.group.currentText() == "lab"
+        assert browser.owner.currentText() == "Me"
+        assert listed() == ["screen A of 2 (ID 1)"]
+
+    def test_the_type_changed_while_an_id_is_looked_up(self, slow_browser, monkeypatch):
+        from omero_annotate_ai.napari_plugin import _wizard
+
+        browser, waiting, answer, switch, listed = slow_browser
+        answer()
+        monkeypatch.setattr(_wizard, "find_container", lambda *a: 1)
+        browser.search.setText("1")
+        browser._find()
+        switch("plate")
+        while waiting:
+            answer()
+        assert browser.selected == []  # dataset 1 is not plate 1
+        assert "screen A" in listed()[0]
+
     def test_channel_table_follows_the_annotated_channel(self, wizard, qtbot):
         widget, _, _, _ = wizard
         widget.browser.list.item(0).setSelected(True)

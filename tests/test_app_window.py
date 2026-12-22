@@ -2,11 +2,14 @@
 
 import subprocess
 import sys
+import threading
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("qtpy")
+
+from qtpy.QtWidgets import QWidget  # noqa: E402
 
 from omero_annotate_ai.app import sets_page, theme  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
@@ -131,6 +134,31 @@ class TestSetsPage:
         qtbot.waitUntil(lambda: rows(page)[1].progress.text() != "", timeout=5000)
         assert [r.name.text() for r in rows(page)] == ["organoids", "shared"]
         assert rows(page)[1].progress.text() == "14 of 60 images"
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_listing_that_ends_after_leaving_is_ignored(
+        self, qtbot, window, monkeypatch, fails
+    ):
+        asked, answer = threading.Event(), threading.Event()
+
+        def slow(conn, known):
+            asked.set()
+            answer.wait(5)
+            if fails:
+                raise ConnectionFailed("Connection lost")
+            return [SetEntry(42, "shared", "OMERO omero.example.org")]
+
+        monkeypatch.setattr(sets_page, "omero_sets", slow)
+        window.conn = Mock(host="omero.example.org")
+        window.go_home()
+        qtbot.waitUntil(asked.is_set, timeout=5000)
+        window.show_page(QWidget())
+        qtbot.wait(20)  # the page is deleted
+        with qtbot.capture_exceptions() as errors:
+            answer.set()
+            window.io.run(lambda: None, lambda _: None, print).result(5)
+            qtbot.wait(20)
+        assert errors == []
 
     def test_no_sets_says_what_to_do(self, qtbot, window):
         window.go_home()

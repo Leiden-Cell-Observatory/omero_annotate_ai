@@ -23,6 +23,7 @@ os.environ.setdefault("OMERO_ANNOTATE_AI_HOME", tempfile.mkdtemp(prefix="oai-sho
 
 sys.path.insert(0, str(Path(__file__).parents[1]))  # the tests' in-memory OMERO
 
+import numpy as np  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -150,7 +151,6 @@ def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
     user = "ben" if look_only else "maria"
     ts.conn = omero.conn(user)
     ts.access = omero.access(ts.conn, ts.table_id, None)
-    window.explore = lambda ts: None
     return ts
 
 
@@ -178,7 +178,6 @@ class MadeUpStacks:
 
     def read_plane(self, image: int, *, t: int, c: int, z: int, region=None):
         import cv2
-        import numpy as np
 
         rng = np.random.default_rng(image)
         bright = np.full((900, 1200), 9000, np.float32)
@@ -247,15 +246,15 @@ def new_set_more(window: MainWindow) -> QWidget:
     return dialog
 
 
-def _made_up_image(row: Any, *, with_mask: bool) -> Any:
+def _made_up_image(row: Any) -> tuple[Any, Any]:
     """Organoids, and the outlines somebody drew of them."""
     import cv2
     import numpy as np
 
     pixels = MadeUpStacks().read_plane(row.image_id, t=0, c=0, z=8)
     dark = cv2.GaussianBlur(pixels.astype(np.float32), (0, 0), 4) < 8300
-    count, mask = cv2.connectedComponents(dark.astype(np.uint8))
-    return Mock(pixels=pixels, initial_mask=mask.astype(np.uint16), count=count)
+    _, mask = cv2.connectedComponents(dark.astype(np.uint8))
+    return pixels, mask.astype(np.uint16)
 
 
 def _trained(name: str, score: tuple[int, int, int], **changes: Any) -> Any:
@@ -299,18 +298,22 @@ def train(
     """The training page as it is for a set of Maria's; ``changes`` to its facts."""
     from dataclasses import replace
 
-    from omero_annotate_ai.app import training
+    from omero_annotate_ai.app import mistakes, training
 
     ts = _made_up_set(window)
     window.run_model = lambda ts: None  # type: ignore[attr-defined]
-    ts.prepare_item = _made_up_image
     page = TrainPage(window, ts)
     page._read = lambda do, then: then(do())  # noqa: SLF001 - without the IO worker
     facts = training.Facts(ts.units(), 20, 5, 5, "", "", (), True, "", True, models=())
     page.facts = replace(facts, models=models, **changes)
     page.shown = models[0].info.digest if models else ""
     page.name.setText(f"{ts.name} {len(models) + 1}")
-    page._show()  # noqa: SLF001 - without the IO worker
+    with patch.multiple(
+        mistakes,
+        read_pixels=lambda ts, row: _made_up_image(row)[0],
+        read_mask=lambda ts, row: _made_up_image(row)[1],
+    ):
+        page._show()  # noqa: SLF001 - without the IO worker
     window.show_page(page)
     return window
 
@@ -369,7 +372,7 @@ def train_result(window: MainWindow, **changes: Any) -> QWidget:
     for image, row, (missed, extra) in zip(
         second.record["images"], rows, wrong, strict=False
     ):
-        mask = _made_up_image(row, with_mask=True).initial_mask
+        _, mask = _made_up_image(row)
         image["annotation_id"] = row.annotation_id
         image["mask_digest"] = pixel_digest(mask)
         image["mistakes"] = {"missed": missed, "not_there": [extra] if extra else []}
@@ -417,6 +420,220 @@ def models(window: MainWindow) -> QWidget:
     return dialog
 
 
+def cells(rng: Any, n: int, size: float, side: int) -> tuple[Any, Any]:
+    """A made-up field of ``n`` cells, about ``size`` pixels in radius, touching and
+    uneven: ``(image, mask)``."""
+    ramp = np.arange(side, dtype=np.float32) / side * rng.uniform(1, 3)
+    image = np.tile(300 + 120 * np.sin(ramp + rng.uniform(0, 6)), (side, 1))
+    mask = np.zeros((side, side), np.uint16)
+    placed = 0
+    for _ in range(n * 6):
+        if placed == n:
+            break
+        cy, cx = rng.uniform(0, side, 2)
+        r = size * rng.uniform(0.65, 1.35)
+        box = tuple(
+            slice(max(0, int(c - 2 * r)), min(side, int(c + 2 * r))) for c in (cy, cx)
+        )
+        y, x = np.mgrid[box]
+        angle = np.arctan2(y - cy, x - cx)
+        wobble = 1 + sum(
+            rng.uniform(0, 0.16 / k) * np.cos(k * angle + rng.uniform(0, 6))
+            for k in range(2, 6)
+        )
+        far = np.hypot(y - cy, (x - cx) * rng.uniform(0.75, 1.25)) / (r * wobble)
+        inside = (far < 1) & (mask[box] == 0)
+        if inside.sum() < 0.8 * np.pi * r * r:
+            continue
+        placed += 1
+        mask[box][inside] = placed
+        body = rng.uniform(900, 2600) * np.clip(1.15 - far**2, 0, 1) ** 0.6
+        body[np.hypot(y - cy - r * 0.15, x - cx + r * 0.1) < r * 0.38] *= 1.35
+        image[box][inside] = np.maximum(image[box], body)[inside]
+    image += rng.normal(0, 90, image.shape)
+    return np.clip(image, 0, 65535).astype(np.uint16), mask
+
+
+def drug_screen(home: Path, n: int = 60, side: int = 512) -> Any:
+    """A local set of ``n`` images from a drug screen, outlined by three people. Some
+    mistakes are planted: a forgotten speck, two cells in one outline, a loose piece."""
+    from datetime import datetime, timedelta
+
+    import tifffile
+
+    from omero_annotate_ai.bundle import (
+        input_path,
+        local_bundle,
+        mask_path,
+        pixel_digest,
+    )
+    from omero_annotate_ai.core.annotation_config import (
+        SessionRecord,
+        create_default_config,
+    )
+    from omero_annotate_ai.rows import Row
+    from omero_annotate_ai.trainingset import TrainingSet
+
+    rng = np.random.default_rng(7)
+    start = datetime.now() - timedelta(days=20)
+    config = create_default_config()
+    config.name, config.storage = "Organoids, drug screen", "local"
+    config.identity.local_uuid = "screen"
+    config.split.stratify_by = ["Drug"]
+    people = ("maria", "jonas", "wei")
+    config.sessions = [
+        SessionRecord(id=i, started=start, user=who, note=note)
+        for i, (who, note) in enumerate(
+            zip(people, ("", "Out of focus ones left out", ""), strict=True), 1
+        )
+    ]
+    bundle = local_bundle(home, "screen", config.name)
+    # Per drug: how many cells an image has, and how large they are.
+    drugs = {"DMSO": (26, 34), "Olaparib": (14, 48), "Taxol": (38, 22)}
+    rows = []
+    for i in range(n):
+        drug = list(drugs)[i * len(drugs) // n]
+        usual, size = drugs[drug]
+        count = int(rng.normal(usual, usual * 0.15))
+        if i % 41 == 7:
+            count = 3
+        image, mask = cells(rng, count, size * side / 512, side)
+        if i % 13 == 5:
+            mask[6:9, 6:8] = mask.max() + 1
+        elif i % 13 == 8:
+            y, x = np.argwhere(mask == 1).mean(axis=0)
+            _, dy, dx = min(
+                (np.hypot(*away), *away)
+                for k in range(2, mask.max() + 1)
+                for away in [np.argwhere(mask == k).mean(axis=0) - (y, x)]
+            )
+            near = mask[int(y + dy), int(x + dx)]
+            mask[mask == near] = 1
+        elif i % 26 == 11:
+            y, x = np.argwhere(mask == 2)[0]
+            mask[max(0, y - 8) : max(3, y - 5), x : x + 4] = 2
+        row = Row(
+            image_name=f"screen_{i + 1:03}.tif",
+            image_uri=f"omero:image:{i + 1}",
+            annotation_id=f"u{i + 1:04}",
+            well=f"{'ABCDEFGH'[i // 12 % 8]}{i % 12 + 1}",
+            field=str(i // 96),
+            well_metadata={"Drug": drug, "Dose": f"{(1, 5, 10)[i % 3]} nM"},
+            category=("training", "training", "training", "validation", "test")[i % 5],
+        )
+        for path, pixels in (
+            (input_path(bundle, row.annotation_id), image),
+            (mask_path(bundle, row.annotation_id), mask),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tifffile.imwrite(path, pixels, compression="zlib")
+        if i % 23 == 11:
+            row.mark_excluded(1 + i % 3)
+        elif i % 9 != 4:
+            row.mark_processed()
+            row.session = 1 + i % 3
+            row.n_objects = np.count_nonzero(np.unique(mask))
+            row.mask_digest = pixel_digest(mask)
+            if i % 4 == 1:
+                row.segmented_with = "cellpose4:cpsam diameter=60"
+        when = (start + timedelta(hours=i * 480 / n)).isoformat()
+        row.annotation_updated_at = when if row.processed else None
+        rows.append(row)
+    ts = TrainingSet(config, None, rows=rows, home=home, bundle=bundle)
+    ts.save_config()
+    ts.save_local_table()
+    return ts
+
+
+def explore(window: MainWindow, *, objects: bool = False) -> QWidget:
+    window.explore(drug_screen(window.home))
+    window.show()
+    page = window.page
+    _until(lambda: page.entries and not page.reader.pending)
+    if objects:
+        page.show_view(objects=True)
+        _until(lambda: not page.to_measure)
+        _settle(page)
+    else:
+        page.image_wall.go(2)
+        page.image_wall.go(4, extend=True)
+    return window
+
+
+def explore_filtered(window: MainWindow) -> QWidget:
+    page = explore(window).page
+    page._choose("well:Drug", "Taxol", True)  # noqa: SLF001
+    page._choose("Person", "jonas", True)  # noqa: SLF001
+    _settle(page)
+    return window
+
+
+def explore_preview(window: MainWindow) -> QWidget:
+    page = explore(window).page
+    page.image_wall.go(1)
+    page.toggle_preview()
+    _settle(page)
+    return window
+
+
+def explore_odd(window: MainWindow) -> QWidget:
+    page = explore(window).page
+    page.odd.setChecked(True)
+    _settle(page)
+    return window
+
+
+def explore_menu(window: MainWindow) -> QWidget:
+    page = explore_filtered(window).page
+    menu = page.filters["Condition"].menu()
+    menu.popup(window.mapToGlobal(window.rect().center()))
+    return menu
+
+
+def objects_chosen(window: MainWindow) -> QWidget:
+    """A range dragged over the solidity (outlines with a dent), some put aside."""
+    page = explore(window, objects=True).page
+    page._activate("solidity")  # noqa: SLF001
+    edges = page.population.edges("solidity")
+    page._brushed("solidity", (float(edges[0]), float(edges[22])))  # noqa: SLF001
+    wall = page.object_wall
+    wall.go(1)
+    wall.go(3, extend=True)
+    _settle(page)
+    return window
+
+
+def objects_people(window: MainWindow) -> QWidget:
+    page = explore(window, objects=True).page
+    page._set_group("Person")  # noqa: SLF001
+    page._pick_group("jonas")  # noqa: SLF001
+    _settle(page)
+    return window
+
+
+def objects_preview(window: MainWindow) -> QWidget:
+    page = explore(window, objects=True).page
+    page.object_wall.go(4)
+    page.toggle_preview()
+    _settle(page)
+    return window
+
+
+def _settle(page: Any) -> None:
+    """Until all that is on screen was read."""
+    page.wall.viewport().repaint()  # asks for what it lacks
+    _until(lambda: not page.reader.pending)
+
+
+def _until(ready: Callable[[], object]) -> None:
+    for _ in range(6000):
+        QApplication.processEvents()
+        if ready():
+            return
+        QTest.qWait(10)
+    raise TimeoutError("The page did not finish")
+
+
 SHOTS: dict[str, Shot] = {
     "sets": sets,
     "login": login,
@@ -432,6 +649,15 @@ SHOTS: dict[str, Shot] = {
     "train-failed": train_failed,
     "train-result": train_result,
     "train-broken": train_broken,
+    "explore": explore,
+    "explore-filtered": explore_filtered,
+    "explore-preview": explore_preview,
+    "explore-odd": explore_odd,
+    "explore-menu": explore_menu,
+    "objects": lambda window: explore(window, objects=True),
+    "objects-chosen": objects_chosen,
+    "objects-people": objects_people,
+    "objects-preview": objects_preview,
     "new-set": new_set,
     "new-set-more": new_set_more,
 }

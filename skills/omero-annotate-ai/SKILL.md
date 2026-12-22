@@ -156,7 +156,8 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 - **Seed:** `split.seed` (generated and stored at `create` if empty) drives the split,
   random timepoints/z-slices and patch positions. Same seed + same image list = same
   selection. Counts are split units (images, or wells with `split.unit: well`); too few
-  raises `SelectionError`. `extend` only raises counts and adds nothing with
+  raises `SelectionError`. With `split.unit: image` a well is still kept on one side
+  (training, or validation and test) while there are enough wells. `extend` only raises counts and adds nothing with
   `segment_all: true`.
 - **micro-SAM needs a display and wants a GPU.** napari opens a desktop window (on remote
   machines use a remote desktop, not SSH/JupyterHub). Embeddings are computed per batch

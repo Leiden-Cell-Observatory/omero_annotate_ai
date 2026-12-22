@@ -63,7 +63,8 @@ class ConnectionFailed(OmeroAnnotateAIError):
 
 
 class NoWriteAccess(OmeroAnnotateAIError):
-    """The OMERO user may look at the training set but not change it."""
+    """The training set can only be looked at: its OMERO user may not change it, or it
+    was opened with ``read_only=True``."""
 
 
 class InvalidTrainingData(OmeroAnnotateAIError, ValueError):

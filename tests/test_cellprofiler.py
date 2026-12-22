@@ -9,7 +9,7 @@ from bioimage_annotation_schema import datamodel as bas
 
 from omero_annotate_ai.annotators import ScriptedAnnotator
 from omero_annotate_ai.errors import IntegrityError
-from omero_annotate_ai.processing.cellprofiler import save_for_cellprofiler
+from omero_annotate_ai.processing.cellprofiler import _tile, save_for_cellprofiler
 from omero_annotate_ai.trainingset import TrainingSet
 from tests.fakes import FakeImage, FakeImageSource, create_set, omero_set
 
@@ -214,8 +214,147 @@ class TestFolder:
         )
         assert seen == [(1, 3), (2, 3), (3, 3)]
 
+    def test_a_microgram_does_not_become_a_gram(self, tmp_path):
+        """Both characters for micro: the sign and the Greek letter."""
+        wells = {
+            1: (
+                "B2",
+                {
+                    "Dose [\N{MICRO SIGN}M]": "5",
+                    "Fc [\N{GREEK SMALL LETTER MU}g/ml]": "2",
+                },
+            )
+        }
+        ts, _, _ = make(tmp_path, n_images=1, wells=wells)
+        annotate(ts)
+        table = read(save_for_cellprofiler(ts, tmp_path / "out"))
+        assert list(table.columns)[-2:] == ["Metadata_Dose_uM", "Metadata_Fc_ug_ml"]
+
+
+class TestPlaces:
+    """Rows of one image say which timepoint, slice or part they are."""
+
+    def save(self, tmp_path, stack, change, wells=None):
+        config, _, omero = omero_set(tmp_path, n_images=1)
+        change(config)
+        source = Source({1: stack}, ["GFP"])
+        ts = create_set(config, source, omero, tmp_path / "home")
+        for row in ts.rows:
+            row.well_metadata = wells or {}
+        annotate(ts, mask=lambda pixels: np.ones(pixels.shape, np.uint16))
+        return read(save_for_cellprofiler(ts, tmp_path / "out"))
+
+    def test_timepoints(self, tmp_path):
+        def change(config):
+            config.sampling.timepoints.mode = "all"
+
+        stack = np.zeros((3, 1, 1, 16, 16), np.uint16)
+        stack[:, 0, 0] += np.arange(1, 4, dtype=np.uint16)[:, None, None]
+        table = self.save(tmp_path, stack, change, wells={"Timepoint": "24 h"})
+        pixels = {
+            t: int(tifffile.imread(tmp_path / "out" / name).max())
+            for t, name in zip(
+                table["Metadata_Timepoint"], table["Image_FileName_GFP"], strict=True
+            )
+        }
+        assert pixels == {"0": 1, "1": 2, "2": 3}
+        assert set(table["Metadata_Timepoint_2"]) == {"24 h"}  # the well's own key
+        assert "Metadata_ZSlice" not in table and "Metadata_PatchX" not in table
+
+    def test_slices(self, tmp_path):
+        def change(config):
+            config.sampling.z_slices.mode = "all"
+
+        table = self.save(tmp_path, np.ones((1, 1, 2, 16, 16), np.uint16), change)
+        assert list(table["Metadata_ZSlice"]) == ["0", "1"]
+
+    def test_parts(self, tmp_path):
+        def change(config):
+            config.sampling.patches = bas.Patches(
+                width=8, height=8, per_image=2, random=False
+            )
+
+        table = self.save(tmp_path, np.ones((1, 1, 1, 16, 16), np.uint16), change)
+        places = set(
+            zip(table["Metadata_PatchX"], table["Metadata_PatchY"], strict=True)
+        )
+        assert len(places) == 2 and ("0", "0") in places
+
+
+class TestChannelOrder:
+    def save(self, tmp_path, names, projection=None):
+        """Images whose channels are called ``names[image_id]``; DAPI holds 100, GFP
+        200, and in a stack the second slice one more."""
+        value = {"DAPI": 100, "GFP": 200}
+        arrays = {}
+        for i, channels in names.items():
+            stack = np.zeros((1, len(channels), 2, 16, 16), np.uint16)
+            for c, name in enumerate(channels):
+                stack[0, c, 0] = value.get(name, 50)
+                stack[0, c, 1] = value.get(name, 50) + 1
+            arrays[i] = stack
+
+        class Named(Source):
+            def get_image(self, image_id):
+                image = super().get_image(image_id)
+                image._channels = names[image.image_id]
+                return image
+
+        config, _, omero = omero_set(tmp_path, n_images=len(names))
+        config.projection = projection
+        ts = create_set(config, Named(arrays, []), omero, tmp_path / "home")
+        annotate(ts)
+        return read(save_for_cellprofiler(ts, tmp_path / "out"))
+
+    @pytest.mark.parametrize(
+        ("projection", "values"), [(None, (100, 200)), ("min", (100, 201))]
+    )
+    def test_a_file_named_after_a_channel_holds_that_channel(
+        self, tmp_path, projection, values
+    ):
+        """In every image, projected in the same way."""
+        names = {1: ["DAPI", "GFP"], 2: ["GFP", "DAPI"]}
+        table = self.save(tmp_path, names, projection)
+        for column, value in zip(("DAPI", "GFP"), values, strict=True):
+            for name in table[f"Image_FileName_{column}"]:
+                assert (tifffile.imread(tmp_path / "out" / name) == value).all()
+        methods = (tmp_path / "out" / "methods.txt").read_text()
+        assert "drawn on DAPI in 1 image and on GFP in 1 image" in methods
+
+    def test_other_names_are_not_guessed(self, tmp_path):
+        names = {1: ["DAPI", "GFP"], 2: ["DAPI", "GFP"], 3: ["Hoechst", "GFP"]}
+        with pytest.raises(ValueError, match="img3 .*Hoechst, GFP.* img1 .*DAPI, GFP"):
+            self.save(tmp_path, names)
+        assert not (tmp_path / "out" / "load_data.csv").exists()
+
+    def test_equal_names_in_one_image_stay_in_their_order(self, tmp_path):
+        table = self.save(tmp_path, {1: ["GFP", "GFP"], 2: ["GFP", "GFP"]})
+        assert "Image_FileName_GFP_2" in table
+        names = {1: ["GFP", "GFP", "DAPI"], 2: ["DAPI", "GFP", "GFP"]}
+        with pytest.raises(ValueError, match="img2"):
+            self.save(tmp_path / "other", names)
+
 
 class TestOutlineSheets:
+    @pytest.mark.parametrize("dtype", [np.float32, np.uint16, bool])
+    def test_an_image_is_bright_enough_to_judge_whatever_its_values(self, dtype):
+        """Floats between 0 and 0.2 were nearly black."""
+        noise = np.random.default_rng(0).random((64, 64)) * 0.2
+        pixels = {
+            np.float32: noise.astype(np.float32),
+            np.uint16: (noise * 1000).astype(np.uint16),
+            bool: noise > 0.1,
+        }[dtype]
+        tile = np.asarray(_tile(pixels, np.zeros((64, 64), np.uint16), ""))
+        assert tile.max() > 240 and tile[:320].min() < 15
+
+    def test_an_image_without_contrast_or_with_missing_values(self):
+        labels = np.zeros((8, 8), np.uint16)
+        assert np.asarray(_tile(np.full((8, 8), 7, np.uint16), labels, "")).max() == 0
+        pixels = np.linspace(0, 1, 64, dtype=np.float32).reshape(8, 8)
+        pixels[0, 0] = np.nan
+        assert np.asarray(_tile(pixels, labels, "")).max() > 240
+
     def test_every_image_is_on_a_page_with_its_outlines_in_pink(self, tmp_path):
         ts, _, _ = make(tmp_path, n_images=31)
         annotate(ts)

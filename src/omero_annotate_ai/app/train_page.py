@@ -326,11 +326,11 @@ class TrainPage(QWidget):
         self.changed.setVisible(bool(model.outdated))
         lost = not model.on_omero and not self.ts.is_local
         self.only_here.setVisible(lost)
-        self.attach.setVisible(lost and not self.ts.read_only)
+        self.attach.setVisible(lost and self.ts.may_write)
         can_run = hasattr(self.window_, "run_model")
         self.run_all.setVisible(can_run)
         self.more.setText(advice.outline_words)
-        self.more.setVisible(bool(advice.outline) and not self.ts.read_only)
+        self.more.setVisible(bool(advice.outline) and self.ts.may_write)
         self.again.setVisible(
             not facts.problem and not self._again and self._waiting() is None
         )
@@ -696,8 +696,7 @@ class TrainPage(QWidget):
             self._annotate(self.facts.outline)
 
     def _annotate(self, ids: tuple[str, ...]) -> None:
-        window: Any = self.window_
-        ts = self.ts
+        window, ts = self.window_, self.ts
         window.annotate(ts, ids=list(ids), back=lambda: window.train(ts))
 
     def _read(self, do: Callable[[], Any], then: Callable[[Any], None]) -> None:
@@ -708,8 +707,7 @@ class TrainPage(QWidget):
         self.window_.io.run(do, done, done)
 
     def _look_closer(self, annotation_id: str, at: tuple[int, int]) -> None:
-        window: Any = self.window_
-        ts = self.ts
+        window, ts = self.window_, self.ts
         window.annotate(
             ts,
             review=True,
@@ -923,7 +921,7 @@ class _Models(QFrame):
                 actions.append(("Show", page.show_model))
             if not model.here:
                 actions.append(("Download", page.download))
-            if not page.ts.read_only:
+            if page.ts.may_write:
                 actions.append(("Delete", page.delete))
             buttons = QWidget()
             buttons.setProperty("role", "panel")

@@ -17,6 +17,7 @@ from omero_annotate_ai.rows import (
     by_person,
     keep_local_values,
     last_visit,
+    natural,
     new_table_frame,
     progress_summary,
     rows_from_frame,
@@ -314,6 +315,18 @@ class TestApart:
     def test_too_few_images_say_nothing(self):
         rows = [_unit(i, 1) for i in range(3)] + [_unit(4, 2, "drug")]
         assert apart(rows, self.sessions, "compound") == []
+
+    def test_two_people_without_a_condition_in_common(self):
+        rows = [_unit(i, 1) for i in range(3)]
+        rows += [_unit(i, 2, "drug") for i in range(3, 6)]
+        both = {"key": "compound", "people": True}
+        assert apart(rows, self.sessions, **both) == [("anna", "ben")]
+        assert apart([*rows, _unit(7, 1, "drug")], self.sessions, **both) == []
+
+    def test_names_in_the_order_of_their_numbers(self):
+        assert sorted(["B10", "10 nM", "B2", "0.5 nM"], key=natural) == [
+            "0.5 nM", "10 nM", "B2", "B10",
+        ]  # fmt: skip
 
 
 @pytest.mark.unit

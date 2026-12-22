@@ -806,16 +806,15 @@ def disc(shape, *centres, radius=6):
 @pytest.fixture
 def omero_training_set(omero_conn, omero_seed, tmp_path):
     """An outlined set of its own images on the Docker OMERO, removed afterwards."""
+    from omero.gateway import DatasetWrapper
+    from omero.model import DatasetI
+    from omero.rtypes import rstring
+
     from omero_annotate_ai.annotators import ScriptedAnnotator
     from omero_annotate_ai.core.annotation_config import create_default_config
     from omero_annotate_ai.omero.omero_functions import delete_training_set
     from omero_annotate_ai.trainingset import TrainingSet
     from tests.omero_seed import _create_images
-
-    project = omero_conn.getObject("Project", omero_seed.project_id)
-    from omero.gateway import DatasetWrapper
-    from omero.model import DatasetI
-    from omero.rtypes import rstring
 
     dataset = DatasetWrapper(omero_conn, DatasetI())
     dataset._obj.name = rstring("oai_train_page")
@@ -831,7 +830,6 @@ def omero_training_set(omero_conn, omero_seed, tmp_path):
     ts.annotate(
         ScriptedAnnotator(lambda p: disc(np.shape(p), (16, 16), (40, 40), (40, 64)))
     )
-    assert project is not None
     try:
         yield ts
     finally:

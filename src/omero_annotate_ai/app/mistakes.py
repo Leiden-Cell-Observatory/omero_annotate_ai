@@ -23,6 +23,7 @@ from ..bundle import pixel_digest
 from ..processing.model_record import ModelInfo
 from ..rows import Row
 from . import theme
+from .explore_cache import read_mask, read_pixels
 from .sample import blend, for_screen, to_qimage
 from .training import Mistakes, mistakes_of
 
@@ -47,13 +48,10 @@ class Drawing:
 def draw(ts: Any, row: Row, mistakes: Mistakes) -> Drawing | None:
     """Read one image of the set (on the IO worker); None when its outlines are not
     the ones the model was tested against any more."""
-    ts.ensure_connected()
-    # A copy: preparing an image notes things in its row, and this only looks.
-    item = ts.prepare_item(row.model_copy(), with_mask=True)
-    mask = item.initial_mask
+    mask = read_mask(ts, row)
     if mask is None or pixel_digest(mask) != mistakes.mask_digest:
         return None
-    grey = for_screen(np.asarray(item.pixels))
+    grey = for_screen(read_pixels(ts, row))
     found: list[np.ndarray] = []
     missed: list[np.ndarray] = []
     for value in np.unique(mask[mask != 0]):

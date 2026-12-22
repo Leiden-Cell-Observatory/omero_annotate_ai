@@ -9,6 +9,7 @@ their progress fills in one by one. Last used first, progress in words.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -121,11 +122,17 @@ class SetRow(QWidget):
         self.place = QLabel(entry.place)
         self.place.setProperty("role", "muted")
         self.progress = QLabel(entry.progress)
-        self.progress.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.progress.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         layout.addWidget(self.name)
         layout.addWidget(self.place)
         layout.addStretch(1)
         layout.addWidget(self.progress)
+        self.explore = QPushButton("Explore")
+        self.explore.setProperty("role", "link")
+        self.explore.setAccessibleName(f"Explore {entry.name}")
+        layout.addWidget(self.explore)
 
 
 class SetsPage(QWidget):
@@ -226,7 +233,8 @@ class SetsPage(QWidget):
                 self._fill_progress(conn, entry, generation)
 
         def failed(_: BaseException) -> None:
-            self.status.setText("The sets on OMERO could not be listed.")
+            if generation == self._generation:
+                self.status.setText("The sets on OMERO could not be listed.")
 
         self.window_.run_io(
             lambda: omero_sets(conn, known), listed, "list the sets on OMERO", failed
@@ -255,6 +263,9 @@ class SetsPage(QWidget):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, entry)
             row = SetRow(entry)
+            row.explore.clicked.connect(
+                lambda _, e=entry: self._open(e, self.window_.explore_set)
+            )
             item.setSizeHint(row.sizeHint() + QSize(0, 1))  # the line below it
             self.list.addItem(item)
             self.list.setItemWidget(item, row)
@@ -287,16 +298,19 @@ class SetsPage(QWidget):
 
     def _activated(self, item: QListWidgetItem) -> None:
         entry = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(entry, SetEntry):
-            return
+        if isinstance(entry, SetEntry):
+            self._open(entry, self.open_set.emit)
+
+    def _open(self, entry: SetEntry, how: Callable[[Any], None]) -> None:
+        """Open ``entry`` with ``how``, after a login if it is on another server."""
         window = self.window_
         on_omero = isinstance(entry.ref, int)
         if on_omero and entry.host and not _same_host(window.conn, entry.host):
             if window.conn is not None:
                 window.say(f"{entry.name} is on {entry.host}. Log in there to open it.")
-            window.log_in(lambda: self.open_set.emit(entry.ref), entry.host)
+            window.log_in(lambda: how(entry.ref), entry.host)
             return
-        self.open_set.emit(entry.ref)
+        how(entry.ref)
 
     # --- window hooks --------------------------------------------------------------
 
@@ -309,3 +323,4 @@ class SetsPage(QWidget):
 
     def close_page(self) -> None:
         self._closed = True
+        self._generation += 1  # answers still on their way are for no one
