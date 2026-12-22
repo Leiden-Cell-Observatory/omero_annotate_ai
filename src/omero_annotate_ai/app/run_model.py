@@ -36,13 +36,14 @@ from PIL import Image
 from scipy.stats import binomtest
 
 from ..annotators import Batch
-from ..bundle import atomic_write, input_path, pixel_digest
+from ..bundle import atomic_write, bundles_of, input_path, pixel_digest
 from ..core.annotation_config import (
     OWN_EXTENSION,
     AnnotationConfig,
     Identity,
     TrainingConfig,
 )
+from ..errors import ConfigError
 from ..history import by_time
 from ..omero import model_files
 from ..planning import rng_for
@@ -189,10 +190,18 @@ def open_first(target: TrainingSet) -> TrainingSet:
     first = outlined_in(target.config)
     if isinstance(first, int):
         return open_like(target, first)
-    folders = sorted((target.home / "local").glob(f"{first}_*"))
+    return open_like(target, _local_folder(target, first))
+
+
+def _local_folder(ts: TrainingSet, first: Any) -> Path:
+    """The folder of the set ``first``, which is only on the computer it was made on."""
+    folders = bundles_of(ts.home / "local", first)
     if not folders:
-        raise FileNotFoundError(f"The set {first} is not on this computer")
-    return open_like(target, folders[0])
+        raise ConfigError(
+            "The set with the hand outlines and the models is not on this computer: "
+            f"there is no folder {first}_... in {ts.home / 'local'}."
+        )
+    return folders[0]
 
 
 # --- The model ----------------------------------------------------------------------
@@ -204,7 +213,7 @@ def models_of(ts: TrainingSet) -> list[ModelInfo]:
     first = outlined_in(ts.config) or set_id(ts.config)
     if isinstance(first, int):
         return model_files.list_models(ts.conn, first)
-    folders = sorted((ts.home / "local").glob(f"{first}_*"))
+    folders = bundles_of(ts.home / "local", str(first))
     return model_files.local_models(folders[0] / "models") if folders else []
 
 
@@ -215,12 +224,11 @@ def fetch_model(
     first = outlined_in(ts.config) or set_id(ts.config)
     if isinstance(first, int):
         folders = [ts.bundle_dir] if not outlined_in(ts.config) else []
-        folders += sorted(ts.bundle_dir.parent.glob(f"{first}_*"))
+        folders += bundles_of(ts.bundle_dir.parent, first)
         # The first set may never have been opened here: then next to its outlines.
         folder = (folders or [ts.bundle_dir])[0] / "models"
         return model_files.fetch(ts.conn, first, info, folder, progress=progress)
-    folder = sorted((ts.home / "local").glob(f"{first}_*"))[0]
-    return folder / "models" / info.file_name
+    return _local_folder(ts, first) / "models" / info.file_name
 
 
 def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:

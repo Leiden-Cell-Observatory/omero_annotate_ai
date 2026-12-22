@@ -779,7 +779,7 @@ def export_training_set(
     Returns:
         The export result: the created folders and ``stats``.
     """
-    from ..bundle import home_dir
+    from ..bundle import bundles_of, home_dir
     from ..trainingset import read_set_config  # the core imports this module
 
     config = read_set_config(ref, conn).model_copy(deep=True)
@@ -809,10 +809,10 @@ def export_training_set(
             "An OMERO export trains on one channel; pick one training channel "
             f"(got {config.training_channels()})"
         )
-    root = home_dir(home)
-    for folder in root.glob(f"*/{ref}_*"):  # the set's local folder, on any server
-        if folder.is_dir() and folder.parent.name not in ("local", "exports"):
-            assert_output_dir_is_separate(Path(output_dir), folder)
+    for server in home_dir(home).glob("*"):  # the set's local folder, on any server
+        if server.name not in ("local", "exports"):
+            for folder in bundles_of(server, ref):
+                assert_output_dir_is_separate(Path(output_dir), folder)
     return prepare_training_data_from_table(
         conn,
         ref,

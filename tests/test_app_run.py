@@ -30,7 +30,7 @@ from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # no
 from omero_annotate_ai.app.run_page import RunPage, interrupted  # noqa: E402
 from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
-from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
+from omero_annotate_ai.errors import ConfigError, ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.processing.model_record import (  # noqa: E402
     ModelInfo,
@@ -516,6 +516,20 @@ class TestChecking:
         lab.omero.hooks["replace_config"] = theirs.finish
         ours.finish()
         assert set(left[:4]) <= lab.omero.checked(run.target.table_id)
+
+
+class TestTheFirstSet:
+    def test_what_was_deleted_is_said(self, lab, workers):
+        lab = lab()
+        target = planned(lab)
+        lab.ts.bundle_dir.rename(lab.ts.home / "gone")
+        assert run_model.models_of(target) == []
+        for ask in (
+            lambda: run_model.open_first(target),
+            lambda: run_model.fetch_model(target, lab.info, lambda *_: None),
+        ):
+            with pytest.raises(ConfigError, match="is not on this computer"):
+                ask()
 
 
 class TestLookFirst:

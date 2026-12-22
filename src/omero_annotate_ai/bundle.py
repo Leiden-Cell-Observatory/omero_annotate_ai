@@ -76,6 +76,12 @@ def local_bundle(home: Path, local_id: str, name: str) -> Path:
     return home / "local" / f"{local_id}_{slug(name)}"
 
 
+def bundles_of(server: Path, ref: int | str) -> list[Path]:
+    """The folders of set ``ref`` (a table or local ID) under ``server``, whatever the
+    set is called; several when it was renamed in between."""
+    return sorted(p for p in server.glob(f"{ref}_*") if p.is_dir())
+
+
 def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
     """Write ``path`` via ``write(temp_path)``, then swap it in, so readers never see
     a partial file."""

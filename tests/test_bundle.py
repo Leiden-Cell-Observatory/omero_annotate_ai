@@ -9,6 +9,7 @@ import tifffile
 from omero_annotate_ai.bundle import (
     HOME_ENV,
     atomic_write,
+    bundles_of,
     collect_masks,
     fresh_scratch,
     home_dir,
@@ -63,6 +64,14 @@ class TestFolderNames:
         second = local_bundle(tmp_path, new_local_id(), "run")
         assert first.parent == tmp_path / "local"
         assert first.name.endswith("_run") and first != second
+
+    def test_a_set_is_found_by_its_id_whatever_its_name(self, tmp_path):
+        server = tmp_path / "local"
+        assert bundles_of(server, 12) == []
+        for name in ("12_new", "12_old", "123_other"):
+            (server / name).mkdir(parents=True)
+        (server / "12_file").touch()
+        assert [f.name for f in bundles_of(server, 12)] == ["12_new", "12_old"]
 
     def test_mask_path(self, tmp_path):
         assert (

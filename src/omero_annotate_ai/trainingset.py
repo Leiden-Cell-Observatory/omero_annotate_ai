@@ -31,6 +31,7 @@ from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
     atomic_write,
+    bundles_of,
     home_dir,
     input_path,
     local_bundle,
@@ -1629,8 +1630,9 @@ class TrainingSet:
                 str(getattr(conn, "host", None) or "omero"), getattr(conn, "port", None)
             )
             local = [
-                (path.parent, AnnotationConfig.from_yaml(path))
-                for path in sorted((root / server).glob(f"{ref}_*/config.yaml"))
+                (folder, AnnotationConfig.from_yaml(folder / "config.yaml"))
+                for folder in bundles_of(root / server, ref)
+                if (folder / "config.yaml").exists()
             ]
             # Not those of a server that was at this address before.
             local = [x for x in local if on_server(x[1], conn) is not False]
