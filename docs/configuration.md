@@ -198,6 +198,7 @@ When `methodology.tools` is empty, the exports describe the tool from this secti
 | `context_channels` | `[]` | Extra channels shown in napari for orientation only; never used for training. Must differ from the label channel. |
 | `context_channel_names` | – | Display names for the context channels (same length). A name given twice is shown with a number: `Fluo`, `Fluo (2)`. |
 | `context_channel_colormaps` | – | napari colormaps for the context channels, e.g. `[magenta, green]`. |
+| `blind` | `false` | Label blind: images are handed out in random order, the same on every computer. The desktop app also hides their condition, well and name while they are labelled; the napari plugin and the notebooks do not. |
 
 ### `workflow`: how the run behaves
 

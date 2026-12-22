@@ -9,7 +9,8 @@ Newest first. The full list of pull requests per version is on
 [installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It is napari
 with one panel, needs no Python, and picks the build that fits the graphics card, or none.
 
-1. **Images:** choose a dataset or plate, the channel, and how many images to label.
+1. **Images:** choose a dataset or plate, the channel, and how many images to label. *More
+   options* has the division, parts of large images, other channels, and blind labelling.
 2. **Label** with napari's tools, a click with micro-SAM, or Cellpose or StarDist to correct.
 3. **Train** Cellpose on the labels. The model is tested against the one before training, and the
    app says when it does worse under one condition, which can look like an effect of a treatment.

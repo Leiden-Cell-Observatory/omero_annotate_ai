@@ -50,6 +50,7 @@ from ..errors import ConnectionFailed, SessionEnded
 from ..session import NEEDS_REVIEW
 from ..words import count
 from .account import enter_group_of
+from .image_list import blind_names
 from .messages import sentence
 
 if TYPE_CHECKING:
@@ -82,7 +83,7 @@ ones are read again when they are clicked on."""
 @dataclass(frozen=True, slots=True)
 class Shown:
     """An image to label. ``labels``: a copy of those to start from; None when there are
-    none. ``name``: its well, or the image's own name."""
+    none. ``name``: its well, or the image's own name; a number when labelling blind."""
 
     annotation_id: str
     name: str
@@ -656,6 +657,8 @@ class AnnotateLoop(QObject):
         if item.unit is not None:
             identity = item.unit.identity
             name = identity.well or identity.image_name
+        if blind := blind_names(self._ts.rows, self._ts.config):
+            name = blind[item.annotation_id]
         return _Image(
             id=item.annotation_id,
             name=name,

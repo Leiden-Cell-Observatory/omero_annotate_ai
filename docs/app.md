@@ -42,6 +42,15 @@ The images are picked at random. For a plate there are some of each condition, s
 drug, if OMERO has these with the wells. About one in six is set apart to test the model: it is
 not trained with those, so they show how it does on images it has not seen.
 
+*More options* has what most labs can leave as it is:
+
+| Option | What it does |
+|---|---|
+| *To train with*, *To check training*, *To test with* | Divide the images yourself |
+| *Label parts of large images* | Label one or more squares of each image, at random places, instead of the whole image. In steps 2 and 3 each part counts as an image; step 4 runs on whole images |
+| *Other channels to look at* | Which channels you can switch on in napari while labelling. The model is not trained with them |
+| *Blind* | Step 2 calls the images *Image 1*, *Image 2* and so on, in random order, without their condition, well or name. Steps 3 to 5 show these. It is recorded with the training set |
+
 ## 2 Label
 
 ![Step 2: some nuclei have a label](images/app_label.webp)

@@ -70,7 +70,8 @@ method you call picks the tool), `framework_version` null, `model_name` "",
 
 `display`: `label_colormap` `gray` (napari colormap of the annotated channel),
 `context_channels` [] (shown in napari only; must not include the label
-channel), `context_channel_names`, `context_channel_colormaps` (same length).
+channel), `context_channel_names`, `context_channel_colormaps` (same length), `blind`
+false (random order; the desktop app also hides condition, well and name in step 2).
 
 `workflow`: `batch_size` 0 (= all units in one window), `claim_hours` 6.
 

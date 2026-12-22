@@ -40,6 +40,7 @@ class TestNewSetForm:
             projection="focus",
             stratify_by=["Treatment", "CellLine"],
             criteria=" Every nucleus. ",
+            blind=True,
         ).to_config()
 
         assert config.name == "nuclei"
@@ -50,6 +51,7 @@ class TestNewSetForm:
         assert config.training_channels() == [0, 1]
         assert config.display.specs() == [(2, "Actin", "red")]
         assert config.display.label_colormap == "gray"  # the annotated row's default
+        assert config.display.blind
         assert config.sampling.timepoints.mode == "random"
         assert config.sampling.z_slices.values == [2, 5, 6]
         assert config.sampling.patches.width == 256

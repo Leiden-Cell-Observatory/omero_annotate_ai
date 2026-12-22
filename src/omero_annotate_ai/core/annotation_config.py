@@ -88,6 +88,11 @@ class DisplayConfig(_Section):
         description="Napari colormaps for context_channels (same length). "
         "Defaults to cycle ['blue', 'magenta', 'green', 'yellow', 'cyan'].",
     )
+    blind: bool = Field(
+        default=False,
+        description="Label blind: images are handed out in random order, and the "
+        "desktop app hides their condition, well and name while they are labelled",
+    )
 
     @model_validator(mode="after")
     def _lengths_match(self) -> "DisplayConfig":
