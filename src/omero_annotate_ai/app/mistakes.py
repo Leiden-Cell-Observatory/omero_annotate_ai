@@ -110,7 +110,7 @@ class Picture(QToolButton):
         else:
             self._paint(painter, area, self.drawing)
         if self.hasFocus():
-            painter.setPen(QPen(QColor(colors.object), 2))
+            painter.setPen(QPen(QColor(colors.focus), 2))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 4, 4)
 
     def _paint(self, painter: QPainter, area: QRectF, drawing: Drawing) -> None:

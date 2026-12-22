@@ -395,5 +395,5 @@ class Tile(QAbstractButton):
             self.fontMetrics().elidedText(words, cut, caption.width()),
         )
         if self.hasFocus():
-            painter.setPen(QPen(QColor(p.object), 2))
+            painter.setPen(QPen(QColor(p.focus), 2))
             painter.drawRect(area)

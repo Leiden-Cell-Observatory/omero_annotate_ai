@@ -22,6 +22,7 @@ from omero_annotate_ai.app import (  # noqa: E402
     run_model,
     run_page,
     save_cellprofiler,
+    theme,
 )
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
 from omero_annotate_ai.app.glance import GlancePage  # noqa: E402
@@ -1182,6 +1183,20 @@ class TestGlance:
         )
         assert run_model.marked(target) == []
         assert overview.known(target).unchecked == 19
+
+    def test_the_image_with_the_keyboard_has_the_focus_colour(
+        self, qapp, window, glance
+    ):
+        tile = glance(n=8).tiles[0]
+        theme.apply(qapp, "light")
+        try:
+            assert tile.hasFocus()
+            picture = tile.grab().toImage()
+            colours = {picture.pixelColor(5, y).name() for y in range(5, 60)}
+            colours |= {picture.pixelColor(x, 30).name() for x in range(5)}
+            assert theme.LIGHT.focus in colours
+        finally:
+            theme.apply(qapp, "dark")
 
     def test_a_marked_image_needs_correcting(self, qtbot, window, glance, monkeypatch):
         """Not "Correct: DMSO, img2", which reads as "is correct"."""
