@@ -31,6 +31,7 @@ from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
     atomic_write,
+    drop_old_embeddings,
     home_dir,
     input_path,
     local_bundle,
@@ -2420,6 +2421,7 @@ class TrainingSet:
                 changed = True
         if changed:
             self.save_config()
+            drop_old_embeddings(self.bundle_dir)
 
     def _release_own_claims(self) -> None:
         """Release the claims an earlier run of this user on this computer left."""

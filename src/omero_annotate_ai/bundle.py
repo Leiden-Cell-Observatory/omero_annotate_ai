@@ -17,6 +17,7 @@ never leaves half a file.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 import os
@@ -159,6 +160,16 @@ def fresh_scratch(bundle: Path, session: int, batch: int) -> Path:
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True)
     return scratch
+
+
+def drop_old_embeddings(bundle: Path) -> None:
+    """Remove the embeddings that sessions which ended in a crash left in the scratch
+    folder: several MB per image. Masks in it stay."""
+    for scratch in (bundle / ".scratch").glob("s*-*"):
+        for old in (*scratch.glob("*.zarr"), scratch / "embeddings"):
+            shutil.rmtree(old, ignore_errors=True)
+        with contextlib.suppress(OSError):  # not empty
+            scratch.rmdir()
 
 
 def collect_masks(mask_dir: Path, annotation_ids: Sequence[str]) -> dict[str, Path]:
