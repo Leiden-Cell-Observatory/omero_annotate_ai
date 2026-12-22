@@ -197,7 +197,9 @@ def public_rows(
 def public_table(rows: Iterable[Row], config: AnnotationConfig | None = None) -> str:
     """A ``tracking_table.csv`` for others."""
     frame: pd.DataFrame = rows_to_frame(public_rows(rows, config), local=True)
-    return frame.drop(columns=["claimed_by", "claimed_at", "error"]).to_csv(index=False)
+    return frame.drop(columns=["claimed_by", "claimed_at", "error"]).to_csv(
+        index=False, lineterminator="\n"
+    )
 
 
 def public_history(events: Iterable[Event], config: AnnotationConfig) -> list[Event]:
@@ -321,7 +323,7 @@ def copying(
             public_candidates(candidates, config)
         )
     old = {name: folder / name for name in texts}
-    if any(p.exists() and p.read_text("utf-8") != texts[n] for n, p in old.items()):
+    if any(p.exists() and p.read_bytes() != texts[n].encode() for n, p in old.items()):
         # A description of the set as it was could still name a person who changed
         # their mind since.
         for name in DESCRIPTIONS:
@@ -329,7 +331,7 @@ def copying(
     for name, text in texts.items():
         atomic_write(
             folder / name,
-            lambda tmp, text=text: tmp.write_text(text, encoding="utf-8"),
+            lambda tmp, text=text: tmp.write_bytes(text.encode()),  # same on Windows
         )
     return models
 

@@ -26,6 +26,7 @@ from omero_annotate_ai.sharing import (
     public_uris,
     without_paths,
 )
+from omero_annotate_ai.sources.uri import normalize_zarr_uri
 from tests.fakes import annotate, create_set, omero_set, reopen
 
 pytestmark = pytest.mark.unit
@@ -63,7 +64,8 @@ def test_paths_lose_their_folders(text, public):
 def test_two_stores_of_one_name_are_told_apart():
     config = create_default_config().model_copy(update={"source": "zarr"})
     config.zarr.uris = ["/a/p.zarr", "/b/p.zarr", "https://example.org/p.zarr"]
-    assert public_uris(config) == {"/a/p.zarr": "p.zarr", "/b/p.zarr": "2-p.zarr"}
+    first, second = (normalize_zarr_uri(uri) for uri in config.zarr.uris[:2])
+    assert public_uris(config) == {first: "p.zarr", second: "2-p.zarr"}
 
 
 class TestNames:
@@ -194,6 +196,8 @@ class TestSharedFolder:
         crate = json.loads((folder / "ro-crate-metadata.json").read_text("utf-8"))
         person = next(e for e in crate["@graph"] if e.get("name") == "Ada Example")
         assert person["identifier"] == ORCID
+        for name in ("tracking_table.csv", "history.csv", "candidates.csv"):
+            assert b"\r" not in (folder / name).read_bytes()  # also on Windows
         (folder / "croissant.json").write_text('"Ada Example"')  # an earlier export
         ts.write_ro_crate()
         assert (folder / "croissant.json").exists()  # nothing changed

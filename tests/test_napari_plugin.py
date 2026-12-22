@@ -1249,7 +1249,10 @@ class TestDockOnOmero:
         for row in reviewed.units():
             old = rows[row.annotation_id]
             assert row.label_id != old.label_id and row.roi_id != old.roi_id
-            assert omero_conn.getObject("FileAnnotation", old.label_id) is None
+            image = omero_conn.getObject("Image", row.image_id)
+            assert old.label_id not in [a.getId() for a in image.listAnnotations()]
+            earlier = reviewed.history.mask(row.annotation_id, old.mask_digest)
+            assert earlier is not None and earlier.max() == 1  # it hangs on the set
             assert omero_conn.getObject("Roi", old.roi_id) is None
         kinds = [(s.kind, s.n_annotated, s.note) for s in reviewed.config.sessions]
         assert kinds == [("annotate", 2, "first pass"), ("review", 2, "review pass")]
