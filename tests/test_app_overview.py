@@ -16,9 +16,7 @@ from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import overview  # noqa: E402
 from omero_annotate_ai.app.labels import NameLabel  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm, Planes  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
@@ -39,13 +37,10 @@ pytestmark = pytest.mark.napari
 
 
 @pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    win.asked = []
-    win.annotate = lambda ts, **kwargs: win.asked.append(kwargs)
-    yield win
-    win.close()
+def window(window):
+    window.asked = []
+    window.annotate = lambda ts, **kwargs: window.asked.append(kwargs)
+    return window
 
 
 def draw(ts, keys):

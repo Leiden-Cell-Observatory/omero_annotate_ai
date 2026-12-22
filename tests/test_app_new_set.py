@@ -14,7 +14,6 @@ from qtpy.QtGui import QColor  # noqa: E402
 from qtpy.QtWidgets import QLabel  # noqa: E402
 
 from omero_annotate_ai.app import new_set, sample  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.new_set import (  # noqa: E402
     Found,
     NewSetDialog,
@@ -23,7 +22,6 @@ from omero_annotate_ai.app.new_set import (  # noqa: E402
     starting_projection,
 )
 from omero_annotate_ai.app.pick import pick_images  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm  # noqa: E402
 from omero_annotate_ai.napari_plugin import _wizard  # noqa: E402
@@ -136,14 +134,6 @@ def mixed(sizes, channels=("Brightfield", "GFP")) -> tuple[Found, dict]:
         for i, (c, z, t) in enumerate(sizes, start=1)
     }
     return found, arrays
-
-
-@pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    yield win
-    win.close()
 
 
 @pytest.fixture

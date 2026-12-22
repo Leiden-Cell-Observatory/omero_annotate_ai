@@ -10,21 +10,11 @@ pytest.importorskip("qtpy")
 from bioimage_annotation_schema import datamodel as bas  # noqa: E402
 
 from omero_annotate_ai.app import publish  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.publish import PublishDialog  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from tests.fakes import annotate, create_set, omero_set, reopen  # noqa: E402
-from tests.layouts import SIZES, cut_off, letters  # noqa: E402
+from tests.layouts import SIZES, cut_off, letters, wait_end  # noqa: E402
 
 pytestmark = pytest.mark.napari
-
-
-@pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    yield win
-    win.close()
 
 
 @pytest.fixture
@@ -127,10 +117,6 @@ def make_copy(qtbot, window, ts):
     dialog.copy.click()
     qtbot.waitUntil(lambda: window.job is not None, timeout=5000)
     return ts.shared_dir()
-
-
-def wait_end(qtbot, window):
-    qtbot.waitUntil(lambda: window.job is None, timeout=10_000)
 
 
 class TestCopyForOthers:

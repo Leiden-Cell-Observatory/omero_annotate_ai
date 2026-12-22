@@ -45,6 +45,7 @@ from tests.fakes import (  # noqa: E402
     plate_uris,
     reopen,
 )
+from tests.layouts import wait_end  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -590,12 +591,14 @@ class TestWords:
 
 
 @pytest.fixture
-def window(qtbot, workers, lab, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=workers)
-    qtbot.addWidget(win)
-    win.show()
-    yield win
-    win.close()
+def models(workers):
+    return workers
+
+
+@pytest.fixture
+def window(window):
+    window.show()
+    return window
 
 
 def ready(qtbot, window, ts):
@@ -616,10 +619,6 @@ def opens_from(lab, monkeypatch):
         return real(ref, conn, **{"image_source": lab.source, **kwargs})
 
     monkeypatch.setattr(TrainingSet, "open", open_it)
-
-
-def wait_end(qtbot, window):
-    qtbot.waitUntil(lambda: window.job is None, timeout=30_000)
 
 
 def table(widget) -> list[list[str]]:

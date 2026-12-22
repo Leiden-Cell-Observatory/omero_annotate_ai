@@ -9,9 +9,7 @@ pytest.importorskip("qtpy")
 from qtpy.QtWidgets import QMessageBox  # noqa: E402
 
 from omero_annotate_ai.app import envs, models_dialog  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.models_dialog import ModelsDialog, state_words  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -57,14 +55,6 @@ def status(writable: bool = True, **installed):
             for model in envs.MODELS
         ],
     }
-
-
-@pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    yield win
-    win.close()
 
 
 @pytest.fixture

@@ -100,6 +100,30 @@ def temp_work_dir():
 
 
 # =============================================================================
+# The desktop app
+# =============================================================================
+
+
+@pytest.fixture
+def models():
+    """The models the app's window has: none is installed."""
+    from omero_annotate_ai.app.models import ModelWorkers
+
+    return ModelWorkers(prefix=lambda _: None)
+
+
+@pytest.fixture
+def window(qtbot, tmp_path, models):
+    """The app's window, not shown and without a page, closed at the end."""
+    from omero_annotate_ai.app.window import MainWindow
+
+    window = MainWindow(home=tmp_path / "home", models=models)
+    qtbot.addWidget(window)
+    yield window
+    window.close()
+
+
+# =============================================================================
 # Simple Test Helper Functions
 # =============================================================================
 

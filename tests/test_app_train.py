@@ -20,7 +20,6 @@ from qtpy.QtWidgets import QFileDialog, QLabel, QMessageBox  # noqa: E402
 from omero_annotate_ai.app import envs, training  # noqa: E402
 from omero_annotate_ai.app.background import Awake  # noqa: E402
 from omero_annotate_ai.app.models_dialog import ModelsDialog  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.processing.model_record import ModelInfo  # noqa: E402
@@ -94,8 +93,12 @@ class Models:
 
 
 @pytest.fixture
-def window(qtbot, tmp_path, monkeypatch):
-    monkeypatch.setenv("OMERO_ANNOTATE_AI_HOME", str(tmp_path / "home"))
+def models():
+    return Models()
+
+
+@pytest.fixture
+def window(window, monkeypatch):
     monkeypatch.setattr(envs, "has_nvidia", lambda: True)
     monkeypatch.setattr(envs, "processor_only", lambda model: False)
     monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
@@ -103,12 +106,9 @@ def window(qtbot, tmp_path, monkeypatch):
     # A test that fails while training must not leave a question on the screen.
     close = QMessageBox.StandardButton.Close
     monkeypatch.setattr(QMessageBox, "question", lambda *a: close)
-    win = MainWindow(home=tmp_path / "home", models=Models())
-    qtbot.addWidget(win)
-    win.asked = []
-    win.annotate = lambda ts, **kwargs: win.asked.append(kwargs)
-    yield win
-    win.close()
+    window.asked = []
+    window.annotate = lambda ts, **kwargs: window.asked.append(kwargs)
+    return window
 
 
 @pytest.fixture

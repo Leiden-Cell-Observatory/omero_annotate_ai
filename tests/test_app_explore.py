@@ -58,11 +58,9 @@ from omero_annotate_ai.app.explore_data import (  # noqa: E402
 )
 from omero_annotate_ai.app.explore_images import Layout, Skyline, second_line  # noqa: E402
 from omero_annotate_ai.app.explore_reader import Reader  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import Facts, read  # noqa: E402
 from omero_annotate_ai.app.population import NotMeasurable  # noqa: E402
 from omero_annotate_ai.app.run_model import far_more  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
 from omero_annotate_ai.core.annotation_config import (  # noqa: E402
@@ -90,13 +88,10 @@ pytestmark = pytest.mark.napari
 
 
 @pytest.fixture
-def window(qtbot, qapp, tmp_path):
+def window(window, qapp):
     theme.apply(qapp, "dark")
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    win.show()
-    yield win
-    win.close()
+    window.show()
+    return window
 
 
 def session(number, user="maria", **fields):

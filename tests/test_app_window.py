@@ -24,10 +24,9 @@ from qtpy.QtWidgets import QLabel, QPushButton, QWidget  # noqa: E402
 from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
 from omero_annotate_ai.app import window as window_module  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow, sentence  # noqa: E402
+from omero_annotate_ai.app.window import sentence  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero import certificates  # noqa: E402
 from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
@@ -42,14 +41,6 @@ from tests.fakes import annotate, create_set, omero_set  # noqa: E402
 pytestmark = pytest.mark.napari
 
 PASSWORD = "pa55-only-in-memory"
-
-
-@pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    yield win
-    win.close()
 
 
 def local_set(tmp_path, done: int, name: str = "organoids"):

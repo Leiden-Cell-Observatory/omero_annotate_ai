@@ -1,4 +1,5 @@
-"""Lay the app's pages out at small sizes and large letters, and find what is cut off."""
+"""The app's pages in tests: laid out at small sizes and with large letters, to find what
+is cut off; and waiting for the work in the background."""
 
 from contextlib import contextmanager
 
@@ -59,3 +60,8 @@ def cut_off(window) -> list[str]:
                 break
             at = parent
     return found
+
+
+def wait_end(qtbot, window) -> None:
+    """Until what runs in the background of ``window`` is done."""
+    qtbot.waitUntil(lambda: window.job is None, timeout=30_000)
