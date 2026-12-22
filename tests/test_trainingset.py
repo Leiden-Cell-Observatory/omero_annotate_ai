@@ -276,13 +276,14 @@ class TestAddUnits:
             [ts.rows[0].image_id], timepoints=[2], whole_plane=True, reason="more"
         )
         annotate(ts)
+        ts.describe(license="CC0-1.0")
         ts.write_ro_crate()
 
-        described = read_set(ts.bundle_dir)
+        described = read_set(ts.shared_dir())
         assert described.extensions["omero_annotate_ai"]["added_units"][0][
             "reason"
         ] == ("more")
-        records = read_records(ts.bundle_dir)
+        records = read_records(ts.shared_dir())
         added = [r for r in records if r.timepoint == 2]
         assert len(added) == 1 and added[0].patch_width is None
         assert all(r.patch_width == 8 for r in records if r.timepoint == 0)

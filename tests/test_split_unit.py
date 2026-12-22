@@ -40,6 +40,9 @@ class FakeImageSource:
             omero_uri(image.image_id), image.name, 1, 1, 1, 16, 16, "uint16"
         )
 
+    def channel_names(self, image):
+        return []
+
 
 _SPLIT_KEYS = {
     "split_unit": "unit",
@@ -329,6 +332,7 @@ def test_mifa_method_text_states_split_unit():
     config = create_default_config()
     config.split.unit = "well"
     config.split.rationale = "Wells are the experimental unit."
+    config.license = "CC0-1.0"
     rows = [_ann(1, "B2", "training"), _ann(2, "B3", "test")]
     for row in rows:
         row.processed = True

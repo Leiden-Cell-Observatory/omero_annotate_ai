@@ -96,6 +96,11 @@ def config_file_name(table_id: int) -> str:
     return f"annotation_config_table_{int(table_id)}.yaml"
 
 
+def candidates_file_name(table_id: int) -> str:
+    """File name of the list of images a training set was chosen from."""
+    return f"candidates_table_{int(table_id)}.csv"
+
+
 # -----------------------------------------------------------------------------
 # Columns
 # -----------------------------------------------------------------------------

@@ -80,7 +80,6 @@ class TestAnnotationConfig:
             "config_version",
             "name",
             "created",
-            "license",
             "authors",
             "keywords",
             "links",
@@ -778,3 +777,34 @@ class TestProjection:
             AnnotationConfig.from_dict(
                 {"name": "x", "projection": "max", "sampling": {"volumetric": True}}
             )
+
+
+class TestLicense:
+    """A licence is there when a person chose one, and only then."""
+
+    def test_nobody_chose_one(self):
+        config = create_default_config()
+        assert config.license is None
+        assert "license" not in config.to_yaml()
+        template = yaml.safe_load(get_config_template())
+        assert "license" not in template
+
+    def test_a_chosen_one_survives_in_a_set(self):
+        config = create_default_config()
+        config.identity.table_id = 5
+        config.license = "CC-BY-4.0"
+        assert AnnotationConfig.from_yaml(config.to_yaml()).license == "CC-BY-4.0"
+
+    def test_the_default_of_0_6_counts_as_none(self):
+        config = create_default_config()
+        data = {**config.to_dict(), "identity": {"table_id": 5}, "license": "CC-BY-4.0"}
+        assert AnnotationConfig.from_dict(data).license is None
+
+    def test_one_taken_back_stays_away_after_0_6_saved_the_set(self):
+        config = create_default_config()
+        config.identity.table_id = 5
+        config.license = "CC-BY-4.0"
+        config = AnnotationConfig.from_yaml(config.to_yaml())
+        config.license = None
+        saved_by_0_6 = {**config.to_dict(), "license": "CC-BY-4.0"}
+        assert AnnotationConfig.from_dict(saved_by_0_6).license is None

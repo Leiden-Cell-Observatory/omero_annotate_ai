@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from tifffile import imwrite
+
+from ..bundle import write_tiff
+from ..sources.base import UNKNOWN_SIZE, PixelSize
 
 CATEGORIES = ("training", "validation", "test")
 
@@ -173,17 +175,22 @@ class ArraySource:
 
     The loader is called lazily, at write time, so preparing a large dataset does
     not hold every plane in memory at once. file_mode is meaningless here: there
-    is no file on disk to link to.
+    is no file on disk to link to. ``pixel_size`` is asked for then too.
     """
 
-    def __init__(self, loader: Callable[[], np.ndarray]):
+    def __init__(
+        self,
+        loader: Callable[[], np.ndarray],
+        pixel_size: Callable[[], PixelSize] = lambda: UNKNOWN_SIZE,
+    ):
         self.loader = loader
+        self.pixel_size = pixel_size
 
     def exists(self) -> bool:
         return True
 
     def write_to(self, dst: Path, file_mode: str = "copy", logger=None) -> str:
-        imwrite(str(dst), self.loader())
+        write_tiff(dst, self.loader(), self.pixel_size())
         return "write"
 
 

@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
@@ -442,6 +443,11 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
             )
         )
     return rows
+
+
+def read_rows(path: Path) -> list[Row]:
+    """The rows of a ``tracking_table.csv``."""
+    return rows_from_frame(pd.read_csv(path, keep_default_na=False))
 
 
 def keep_local_values(row: Row, local: Row | None) -> None:

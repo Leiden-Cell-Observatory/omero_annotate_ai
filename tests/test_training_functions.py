@@ -538,6 +538,36 @@ class TestReorganizeOntoRecords:
 class TestPrepareFromTableRecords:
     """The OMERO producer pairs images and labels by annotation_id."""
 
+    @pytest.fixture(autouse=True)
+    def _pixel_size(self, monkeypatch):
+        from omero_annotate_ai.processing import training_functions as tf
+
+        monkeypatch.setattr(
+            tf.OmeroImageSource,
+            "metadata",
+            lambda self, image: Mock(pixel_size=(None, 0.5, 0.5)),
+        )
+
+    def test_images_carry_their_pixel_size(self, tmp_path):
+        from omero_annotate_ai.bundle import read_pixel_size
+
+        result = self._run(tmp_path, self._table())
+        assert read_pixel_size(result["train_input"] / "0.tif") == (None, 0.5, 0.5)
+
+    def test_the_folder_says_nothing_about_people_or_this_computer(self, tmp_path):
+        table = self._table()
+        table["claimed_by"] = "s1:aexample@0a1b2c"
+        table["segmented_with"] = "cellpose:/home/aexample/models/nuclei diameter=30"
+        result = self._run(tmp_path, table)
+        texts = [
+            p.read_text(encoding="utf-8")
+            for p in result["base_dir"].iterdir()
+            if p.is_file()
+        ]
+        assert len(texts) == 2  # the table and the log
+        assert "cellpose:nuclei diameter=30" in "".join(texts)
+        assert not any("aexample" in t or str(tmp_path) in t for t in texts)
+
     def _table(self):
         rows = []
         for i in (0, 1):
