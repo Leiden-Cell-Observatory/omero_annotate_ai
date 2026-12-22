@@ -21,6 +21,8 @@ Newest first. The full list of pull requests per version is on
   OMERO next to the set's table, with a record of the images it learned from (and their
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get
   it on another computer, and `delete_training_set` deletes it with the set.
+- **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
+  claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on

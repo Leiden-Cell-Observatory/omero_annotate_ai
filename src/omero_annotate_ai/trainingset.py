@@ -284,6 +284,7 @@ class TrainingSet:
         self._batches_run = 0
         # What this user may do with the set on OMERO; known once it is opened.
         self.access: SetAccess | None = None
+        self._only_look = False  # opened with read_only=True
         # Notes set here on sessions of other computers, kept over their copy on
         # OMERO until published (see _merge_remote_config).
         self._note_edits: dict[int, str] = {}
@@ -325,9 +326,32 @@ class TrainingSet:
         return self._config.storage == "local"
 
     @property
+    def may_write(self) -> bool:
+        """Whether this user may change the set (perhaps after opening it again)."""
+        return self.access is None or self.access.write
+
+    @property
     def read_only(self) -> bool:
-        """Whether this OMERO user may only look at the set."""
-        return self.access is not None and not self.access.write
+        """Whether nothing is written: the set was opened only to look at (see
+        :meth:`open`), or this OMERO user may not change it."""
+        return self._only_look or not self.may_write
+
+    def _writing(self) -> None:
+        """Called before anything is written.
+
+        Raises:
+            NoWriteAccess: The set is :attr:`read_only`.
+        """
+        if not self.may_write:
+            raise NoWriteAccess(
+                f"You can look at {self.name}, but not outline in it: OMERO does not "
+                "let you change it"
+            )
+        if self._only_look:
+            raise NoWriteAccess(
+                f"{self.name} was opened only to look at. Open it again without "
+                "read_only=True to change it"
+            )
 
     @property
     def annotation_type(self) -> str:
@@ -385,6 +409,10 @@ class TrainingSet:
 
     def save_config(self) -> None:
         """Write the config into the set's folder, atomically."""
+        self._writing()
+        self._write_config()
+
+    def _write_config(self) -> None:
         yaml_text = self._config.to_yaml()
         atomic_write(
             self._config_path(), lambda tmp: tmp.write_text(yaml_text, encoding="utf-8")
@@ -1028,6 +1056,16 @@ class TrainingSet:
 
         Unlike the OMERO table it also keeps each unit's last upload error.
         """
+        self._writing()
+        self._write_local_table()
+
+    def _write_files(self) -> None:
+        """Table and config next to an export, also of a :attr:`read_only` set: the
+        user asked for files."""
+        self._write_local_table()
+        self._write_config()
+
+    def _write_local_table(self) -> None:
         if not self.rows:
             return
         frame = rows_to_frame(self.rows, local=True)
@@ -1059,6 +1097,7 @@ class TrainingSet:
         Raises:
             TableWriteError: The update failed (chained to the OMERO error).
         """
+        self._writing()
         table_id = self.table_id
         assert table_id is not None, "local sets have no tracking table"
         try:
@@ -1114,6 +1153,7 @@ class TrainingSet:
         change: Callable[[dict[str, Any]], dict[str, Any] | None],
     ) -> list[str]:
         """Change cells of the table rows for ``keys``, mirrored into ``rows``."""
+        self._writing()
         assert self.table_id is not None, "local sets have no tracking table"
         changes: dict[str, dict[str, Any]] = {}
 
@@ -1186,6 +1226,7 @@ class TrainingSet:
         What other computers published meanwhile is merged in first (see
         :meth:`_merge_remote_config`).
         """
+        self._writing()
         if self.table_id is None:
             return None
         self._merge_remote_config()
@@ -1279,13 +1320,18 @@ class TrainingSet:
         events: EventSink | None = None,
         cancel: Callable[[], bool] | None = None,
         prune_duplicates: bool = False,
+        read_only: bool = False,
     ) -> TrainingSet:
         """An existing training set, by tracking-table ID or by its folder.
 
         For OMERO sets the rows come from the tracking table and the set is
         repaired (:meth:`reconcile`) before it is returned. Sessions an earlier
-        run left open are closed as ``interrupted``. A set this user may only look
-        at opens as it is (:attr:`read_only`).
+        run left open are closed as ``interrupted``.
+
+        With ``read_only``, or when this user may not change the set, none of that
+        happens and nothing is written (:attr:`read_only`). So a set can be looked at
+        while an interrupted session waits for repair; open it again without to work
+        on it.
 
         Raises:
             ConfigError: The set has no config (on OMERO or in its folder), or its
@@ -1330,18 +1376,26 @@ class TrainingSet:
             cancel=cancel,
             bundle=bundle,
         )
+        ts._only_look = read_only
         if ts.is_local:
             ts.rows = list((ts.read_local_table() or {}).values())
             ts._check_projection(ts.rows)
+            if ts.read_only:
+                return ts
         else:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
             ts.rows = ts._read_table_rows(ts.table_id)
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
-            if ts.read_only:  # nothing here may be written: no repair, no claims
-                return ts
             local_rows = ts.read_local_table()  # before releasing claims rewrites it
+            if ts.read_only:  # nothing here may be written: no repair, no claims
+                for row in ts.rows:
+                    local = (local_rows or {}).get(row.annotation_id)
+                    keep_local_values(row, local)
+                    if local is not None and not row.processed:
+                        row.error = local.error  # an upload that failed here
+                return ts
             ts._release_own_claims()
             reconcile(ts, local_rows, prune_duplicates=prune_duplicates, cancel=cancel)
             ts._report_claims()
@@ -1655,13 +1709,9 @@ class TrainingSet:
         See :mod:`..session`; ``ids`` limits a session to those units.
 
         Raises:
-            NoWriteAccess: The user may only look at the set.
+            NoWriteAccess: The set is :attr:`read_only`.
         """
-        if self.read_only:
-            raise NoWriteAccess(
-                f"You can look at {self.name}, but not outline in it: OMERO does not "
-                "let you change it"
-            )
+        self._writing()
         self.ensure_connected()
         if not self.rows:
             raise ValueError("The training set has no units")
@@ -1980,8 +2030,7 @@ class TrainingSet:
         """
         from .schema_export import write_ro_crate
 
-        self.save_local_table()
-        self.save_config()
+        self._write_files()
         return write_ro_crate(self._config, self.rows, self.bundle_dir)
 
     def write_croissant(self) -> Path:
@@ -1994,8 +2043,7 @@ class TrainingSet:
         """
         from .schema_export import write_croissant
 
-        self.save_local_table()
-        self.save_config()
+        self._write_files()
         return write_croissant(self._config, self.rows, self.bundle_dir)
 
     def write_bioimageio_dataset(self) -> Path:
@@ -2008,8 +2056,7 @@ class TrainingSet:
         """
         from .schema_export import write_bioimageio_dataset
 
-        self.save_local_table()
-        self.save_config()
+        self._write_files()
         return write_bioimageio_dataset(self._config, self.rows, self.bundle_dir)
 
     def next_batch_index(self) -> int:
@@ -2028,6 +2075,7 @@ class TrainingSet:
         ``annotation_output/`` only ever holds accepted masks, so drafts in
         ``external_output/`` are never uploaded by the repair on open.
         """
+        self._writing()
         self.ensure_connected()
         pending = [r for r in self.rows if not r.processed]
         self._save_images_for_external(pending)

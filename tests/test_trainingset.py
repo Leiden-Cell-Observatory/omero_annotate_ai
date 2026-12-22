@@ -699,6 +699,15 @@ class TestReadOnly:
         assert [s.user for s in ben.config.sessions] == ["tester"]
         assert not (tmp_path / "b").exists()
 
+    def test_an_export_that_was_asked_for_is_written(self, tmp_path):
+        ts, ben, omero = self.opened_by_ben(tmp_path)
+        annotate(ts)
+        ben.refresh(sessions=True)
+        before = omero.tables[ts.table_id].to_csv()
+        path = ben.write_ro_crate()
+        assert path.is_relative_to(tmp_path / "b") and path.exists()
+        assert omero.tables[ts.table_id].to_csv() == before
+
 
 class TestProjectionIsFixed:
     """A set's projection is chosen when it is created; its rows and config agree."""
@@ -817,3 +826,58 @@ class TestFocus:
         )
         assert again.collect_masks(tool="Cellpose 4") == 1
         assert list(omero.tables[ts.table_id]["z_slice"]) == [1]
+
+
+class TestOpenedToLook:
+    def test_repairs_and_writes_nothing(self, tmp_path):
+        ts, source, omero = new(tmp_path)
+        session = ts.start_session()
+        session.next_batch()  # claims, then dies here
+        table = omero.tables[ts.table_id].to_csv()
+        config = omero.config_text[ts.table_id]
+        files = {p: p.read_bytes() for p in ts.bundle_dir.rglob("*") if p.is_file()}
+
+        seen = reopen(ts, source, omero, read_only=True)
+
+        assert seen.read_only and seen.may_write
+        assert [r.claimed_by for r in seen.rows] == [r.claimed_by for r in ts.rows]
+        assert seen.config.sessions[-1].status == "open"
+        for change in (
+            seen.start_session,
+            seen.prepare_external,
+            seen.publish_config,
+            seen.save_local_table,
+            lambda: seen.describe(version="2"),
+            lambda: seen.write_table(seen.rows),
+            lambda: seen.update_cells([seen.rows[0].annotation_id], dict),
+        ):
+            with pytest.raises(NoWriteAccess, match="only to look at"):
+                change()
+        seen.refresh(sessions=True)
+        assert omero.tables[ts.table_id].to_csv() == table
+        assert omero.config_text[ts.table_id] == config
+        after = {p: p.read_bytes() for p in ts.bundle_dir.rglob("*") if p.is_file()}
+        assert after == files
+
+    def test_a_local_set_keeps_its_open_session(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        config.storage = "local"
+        ts = create_set(config, source, omero, tmp_path)
+        ts.start_session().next_batch()
+        seen = TrainingSet.open(ts.bundle_dir, read_only=True, image_source=source)
+        assert seen.config.sessions[-1].status == "open"
+        assert len(seen.rows) == len(ts.rows)
+        TrainingSet.open(ts.bundle_dir, image_source=source)
+        again = TrainingSet.open(ts.bundle_dir, read_only=True, image_source=source)
+        assert again.config.sessions[-1].status == "interrupted"
+
+    def test_what_only_this_computer_knows_is_shown(self, tmp_path):
+        """Object counts and failed uploads are in the folder, not in the table."""
+        ts, source, omero = new(tmp_path)
+        omero.fail["label"] = 2
+        annotate(ts)
+        seen = reopen(ts, source, omero, read_only=True)
+        saved = [r for r in seen.rows if r.processed]
+        assert [r.n_objects for r in saved] == [1] * len(saved)
+        (failed,) = [r for r in seen.rows if not r.processed]
+        assert "simulated label failure" in failed.error

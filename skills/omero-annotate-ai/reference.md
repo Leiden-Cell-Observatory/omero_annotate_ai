@@ -153,7 +153,7 @@ workflow: {batch_size: 4}
 | call | does |
 |---|---|
 | `TrainingSet.create(config, conn=None, *, home=None, images=None, events=None)` | plan units from the seed, create table (OMERO) or local ID, write folder, publish config; `config` untouched |
-| `TrainingSet.open(table_id or folder, conn=None, *, home=None, prune_duplicates=False)` | rows from table (OMERO) or CSV (local), repair, close own open sessions |
+| `TrainingSet.open(table_id or folder, conn=None, *, home=None, prune_duplicates=False, read_only=False)` | rows from table (OMERO) or CSV (local), repair, close own open sessions; `read_only=True` only reads, and refuses changes (`NoWriteAccess`) |
 | `ts.annotate(annotator=None, *, batch_size=None, model=None, note=None)` | pending units, batch by batch; default `MicroSamAnnotator()`; returns units saved |
 | `ts.review(annotator=None, *, ids=None, batch_size=None, model=None, note=None)` | annotated units with their saved mask (downloaded if missing); returns units changed |
 | `ts.extend(train_n=, validate_n=, test_n=)` | raise counts in split units (lower raises `ConfigError`), add images; new wells whole, wells in the set keep their split, `stratify_by` respected; unmet requests warn; returns images added |
