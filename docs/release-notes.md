@@ -25,6 +25,17 @@ Newest first. The full list of pull requests per version is on
 - **Run a trained model on all images in the desktop app**
   ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
   it was, and the page says what to look at first.
+- **A set keeps the history of every outline** ([how](concepts.md#who-drew-what-and-earlier-outlines)):
+  who drew, corrected, checked or left it out, when, and with which model. Correcting an
+  outline no longer deletes the earlier one: `ts.history` finds it and `ts.restore()` brings
+  it back. On OMERO the earlier label files move from the image to the set's table.
+- **Outlines say exactly which model took part**: `segmented_with` also has the package
+  version, the weights file's checksum, the device and the number type. A session names a
+  model only when one was used.
+- **Times are saved with their time zone.** Times without one, from older versions, are
+  still read.
+- **A model's score can be counted again**: its record says how objects were compared, and
+  the outlines it found on the test images are kept with it.
 - **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
   shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
   outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.

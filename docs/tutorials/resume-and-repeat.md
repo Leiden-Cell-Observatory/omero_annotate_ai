@@ -56,8 +56,9 @@ A session that stopped without finishing (napari closed, kernel died) is marked
 
 `ts.review()` (or *Review annotated* in the widget) opens annotated units with their saved
 masks so you can correct them; a changed mask replaces the upload on OMERO. Replacing is
-crash-safe too: the new label file and ROI are uploaded before the old ones are deleted,
-and opening the set finishes a replacement a crash interrupted. See the
+crash-safe too: the new label file and ROI are uploaded before the old ones are taken away,
+and opening the set finishes a replacement a crash interrupted. The earlier outlines are
+[kept with the set](../concepts.md#who-drew-what-and-earlier-outlines). See the
 [micro-SAM tutorial](microsam-annotation-pipeline.md#correct-earlier-annotations).
 
 ### Several computers, one set

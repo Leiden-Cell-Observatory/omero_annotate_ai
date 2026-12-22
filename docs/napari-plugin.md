@@ -87,7 +87,7 @@ so napari stays responsive.
     back one by one with their saved objects already committed (going back with
     **Prev** shows the saved mask again, not unaccepted edits). Correct them and
     press **Accept**: a changed mask replaces the label file and ROI on OMERO (the new
-    ones are uploaded before the old ones are deleted); an image accepted unchanged
+    ones are uploaded before the old ones are taken away, and the set keeps the old outlines); an image accepted unchanged
     keeps its upload. The progress line counts the revised images.
 5. **Finish.** Add a short note about the session (for example *"nuclei only, skipped
    small debris"*) and click *Finish session*. The note is stored with the session.

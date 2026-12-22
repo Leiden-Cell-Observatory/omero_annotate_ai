@@ -179,6 +179,8 @@ server slug e.g. `omero.example.org-4064`, websocket hosts keep host and path.
 ```
 config.yaml                    config + identity + sessions; source for resume
 tracking_table.csv             rows, plus local-only column `error`
+history.csv, history/          one line per event (drawn, changed, checked, excluded, returned: who,
+                               when, with what, mask checksum); masks a correction replaced
 annotation.log                 per session: batches, saved units, failed uploads, reconnects (timed)
 annotation_input/{id}.tif      image as annotated (native dtype)
 model_input/{id}.tif           training channel(s), only if input_channels != label_channel
@@ -201,6 +203,7 @@ written atomically.
 | tracking table (title = `name`, ns bulk annotations, description marker `omero-annotate-ai table v3`) | primary container, linked to all `container_ids` | `create`; rows updated in place per batch / `extend` |
 | config `annotation_config_table_<id>.yaml`, ns `openmicroscopy.org/omero/annotate/config` | primary container | `create`, session start/end, `describe`, notes; newest replaces older |
 | label TIFF `<name>_<id>_mask.tif` (zlib), ns `openmicroscopy.org/omero/annotate/labels` | image | per unit at commit |
+| history table `history_table_<id>` and replaced label TIFFs | the tracking table's own annotation (not the images) | per save / correction; events are only appended |
 | polygon ROI `<name>_ROIs` (z/t/c, patch offset applied) | image | per unit, after the label |
 
 Label and ROI descriptions carry `omero-annotate-ai:<table_id>:<annotation_id>`.
@@ -232,10 +235,14 @@ that no longer exists.
 
 `ts.review()` reopens annotated (not excluded) units with their masks; unchanged masks
 (also same labels in a wider dtype) keep their upload; a changed one is uploaded first,
-then the old label and ROI deleted. Exclude: napari plugin button, or
+then the old label moves to the set's table and the old ROI is deleted. Exclude: napari plugin button, or
 `session.exclude(batch, ids)` (not in review sessions). An excluded unit has
 `processed` true, `annotation_type: excluded`, no mask or uploads, is never shown again
 and is left out of all exports; committing a mask for it in the same session undoes it.
+
+Who did what: `ts.history.of(annotation_id)` lists its events (`time`, `who`, `session`,
+`action`, `mask`, `made_with`, `tool`); `ts.history.mask(annotation_id, event.mask)` gives
+earlier outlines and `ts.restore(annotation_id, event.mask)` makes them current again.
 
 ## External tools (Cellpose, Fiji, QuPath, scripts)
 
