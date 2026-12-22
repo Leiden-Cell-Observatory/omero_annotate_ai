@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -71,6 +72,8 @@ class Worker:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
         self._delivery = _Delivery()
         self._jobs: set[Future[Any]] = set()  # queued or running
+        self.busy_since: float | None = None
+        """When the running job started (``time.monotonic``); None between jobs."""
 
     def run(
         self,
@@ -81,12 +84,15 @@ class Worker:
         """Run ``fn`` on the worker thread; ``on_done``/``on_error`` run on the main thread."""
 
         def job() -> T:
+            self.busy_since = time.monotonic()
             try:
                 value = fn()
             except BaseException as exc:
                 logger.exception("Background job failed")
                 self._delivery.ready.emit(on_error, exc)
                 raise
+            finally:
+                self.busy_since = None
             self._delivery.ready.emit(on_done, value)
             return value
 

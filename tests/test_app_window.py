@@ -19,6 +19,7 @@ from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QWidget  # noqa: E402
 
 from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
+from omero_annotate_ai.app import window as window_module  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
@@ -762,6 +763,46 @@ class TestLateAnswers:
         assert "went wrong" in said and "a bug" not in said
         assert "RuntimeError: a bug" in details
         assert PASSWORD not in out.stdout + out.stderr
+
+
+class TestWaitingForOmero:
+    @pytest.fixture
+    def soon(self, monkeypatch):
+        monkeypatch.setattr(window_module, "SLOW_SECONDS", 0.1)
+        monkeypatch.setattr(window_module, "LOOK_MS", 20)
+
+    def test_a_call_that_hangs_is_told_until_it_ends(self, qtbot, soon, window):
+        window.conn = Mock()
+        go_on = threading.Event()
+        window.io.run(lambda: go_on.wait(5), lambda _: None, print)
+        text = window.message.text.text
+        qtbot.waitUntil(lambda: "Still waiting for OMERO" in text(), timeout=5000)
+        go_on.set()
+        qtbot.waitUntil(lambda: text() == "", timeout=5000)
+
+    def test_it_does_not_replace_an_error_or_what_comes_after(
+        self, qtbot, soon, window
+    ):
+        window.conn = Mock()
+        go_on = threading.Event()
+        window.io.run(lambda: go_on.wait(5), lambda _: None, print)
+        text = window.message.text.text
+        qtbot.waitUntil(lambda: "Still waiting" in text(), timeout=5000)
+        window.say("The set could not be read", "details")
+        qtbot.wait(150)
+        assert text() == "The set could not be read"
+        go_on.set()
+        qtbot.wait(100)
+        assert text() == "The set could not be read"
+
+    def test_short_calls_and_work_without_omero_say_nothing(self, qtbot, soon, window):
+        window.io.run(lambda: time.sleep(0.3), lambda _: None, print)
+        qtbot.wait(400)
+        window.conn = Mock()
+        for _ in range(20):
+            window.io.run(lambda: time.sleep(0.02), lambda _: None, print)
+        qtbot.wait(500)
+        assert window.message.text.text() == ""
 
 
 class TestClosing:

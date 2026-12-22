@@ -46,6 +46,13 @@ APP_NAME = "OMERO Annotate"
 CLOSE_SECONDS = 15
 """How long a closed (hidden) window waits for what OMERO is still saving. An upload
 takes a second or two; one cut off here is repaired when the set is opened again."""
+SLOW_SECONDS = 10
+"""When a call to OMERO that still runs is mentioned: one that hangs never fails."""
+LOOK_MS = 1000
+WAITING = (
+    f"Still waiting for OMERO, for more than {SLOW_SECONDS} seconds now. If this goes "
+    "on, check the network."
+)
 Ref = int | Path
 """A training set as the core opens it: a tracking-table ID or a set folder."""
 
@@ -161,6 +168,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.message)
         self.setCentralWidget(central)
         self.resize(1240, 800)
+        self._look = QTimer(self)
+        self._look.setInterval(LOOK_MS)
+        self._look.timeout.connect(self._say_if_slow)
+        self._look.start()
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=self.toggle_theme)
 
     # --- pages ------------------------------------------------------------------
@@ -363,6 +374,16 @@ class MainWindow(QMainWindow):
         """Tell the user something in the message line (empty text hides it)."""
         if not self._closing:
             self.message.show_text(text, details)
+
+    def _say_if_slow(self) -> None:
+        since = self.io.busy_since
+        slow = since is not None and time.monotonic() - since > SLOW_SECONDS
+        told = self.message.text.text() == WAITING
+        if slow and self.conn is not None and not self.message.details:
+            if not told:
+                self.say(WAITING)
+        elif told:
+            self.message.clear()
 
     def problem(self, exc: BaseException, doing: str) -> None:
         text, details = sentence(exc, doing)
