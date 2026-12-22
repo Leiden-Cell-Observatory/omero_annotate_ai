@@ -74,6 +74,7 @@ a new file per feature.
 | `app/annotate_*.py`, `app/outlining.py`, `app/places.py`, `app/rule.py`, `app/history_panel.py` | `test_app_annotate.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
+| whole job in the app, by two people, on Docker OMERO | `test_app_whole_job.py` (its people and plate: `tests/app_lab.py`) |
 
 Group tests in classes (`class TestFeatureName`, `def test_specific_behavior`) and mark them:
 `unit`, `integration`, `omero`, `docker`, `napari`, `slow` (see `[tool.pytest.ini_options]`).
