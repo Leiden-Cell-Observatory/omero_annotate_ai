@@ -19,6 +19,7 @@ from ..processing.model_record import weakest_kept
 from ..rows import unchecked
 from . import theme
 from .background import Background
+from .run_model import looked_at, marked
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -41,7 +42,7 @@ class SaveJob(Background):
         self._free = 0
 
     def begin(self) -> None:
-        self._steps = saving(self.ts, self.folder)
+        self._steps = saving(self.ts, self.folder, marked(self.ts))
         self.io(self._step, self._stepped, self.failed)
 
     def _step(self) -> tuple[int, int] | Path:
@@ -125,7 +126,10 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
         )
     if not config.training.segment_all:
         said.append(f"{PART_OF_ALL} Run on all images outlines the others.")
-    open_ = unchecked(rows, config, ts.history.checked())
+    open_ = unchecked(rows, config, looked_at(ts))
+    if wrong := marked(ts):
+        need = "needs" if len(wrong) == 1 else "need"
+        said.append(f"{len(wrong)} you marked still {need} correcting.")
     if open_:
         said.append(
             f"Nobody has checked the outlines of {len(open_)} of them: there "

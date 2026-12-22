@@ -881,7 +881,7 @@ class RunPage(QWidget):
             self._show_running(job)
         elif plan is not None:
             may = not target.read_only
-            open_ = unchecked(rows, target.config, target.history.checked())
+            open_ = unchecked(rows, target.config, run_model.looked_at(target))
             self.check.setText(f"Check at a glance ({len(open_)})")
             for button in (self.check, self.one):
                 button.setVisible(may and not planned and bool(open_))
@@ -961,7 +961,7 @@ class RunPage(QWidget):
         checked its outlines there: it can pass for an effect of the condition."""
         weakest = weakest_kept(target.config)
         concerns = weakest.concerns(
-            unchecked(rows, target.config, target.history.checked())
+            unchecked(rows, target.config, run_model.looked_at(target))
         )
         self.weak.say(weakest.words if concerns else "", muted=False)
 
@@ -1095,7 +1095,7 @@ class RunPage(QWidget):
     def _show_conditions(self, target: TrainingSet) -> None:
         """During and after: what was found in each condition, and what is checked."""
         key = self.key.currentText()
-        checked = checked_by_person(target.config, target.history.checked())
+        checked = checked_by_person(target.config, run_model.looked_at(target))
         table = self.conditions
         table.clear()
         table.add(
@@ -1145,7 +1145,7 @@ class RunPage(QWidget):
         self.groups.clear()
         open_ = {
             r.annotation_id
-            for r in unchecked(target.rows, target.config, target.history.checked())
+            for r in unchecked(target.rows, target.config, run_model.looked_at(target))
         }
         for group in groups:
             left = [i for i in group.ids if i in open_]
@@ -1239,7 +1239,7 @@ class RunPage(QWidget):
         """What needs a human eye most first, then condition by condition."""
         target, key = self._target(), self.key.currentText()
         weak = self.plan.weakest.condition if self.plan is not None else None
-        rows = unchecked(target.rows, target.config, target.history.checked())
+        rows = unchecked(target.rows, target.config, run_model.looked_at(target))
         rows.sort(
             key=lambda r: (condition(r, key) if key else "", _in_order(r.image_name))
         )

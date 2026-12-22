@@ -17,7 +17,7 @@ from __future__ import annotations
 import csv
 import re
 from collections import Counter
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,7 +70,9 @@ def save_for_cellprofiler(
             progress(done, total)
 
 
-def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Path]:
+def saving(
+    ts: TrainingSet, folder: Path, wrong: Collection[str] = ()
+) -> Generator[tuple[int, int], None, Path]:
     """Save for CellProfiler one image at a time, so that whoever runs it can do
     other work in between, or stop: yields ``(done, total)``, returns the CSV.
 
@@ -79,7 +81,8 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     channels by their maximum. A file named after a channel holds that channel, also
     where an image has its channels in another order. Sets of several timepoints,
     slices or patches get columns for them. ``Metadata_Checked`` is ``yes`` when a person drew,
-    corrected or accepted the outlines, ``no`` when only a model did. Files of the
+    corrected or accepted the outlines, ``no`` when only a model did, or for the ids in
+    ``wrong``, which a person found to need correcting. Files of the
     same name are replaced; the CSV is written last.
 
     Raises:
@@ -131,7 +134,7 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     places = _places(rows)
     used = {"image", "plate", "well", "checked", *(name.lower() for name in places)}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
-    checked = checked_by_person(config, ts.history.checked())
+    checked = checked_by_person(config, ts.history.checked().difference(wrong))
     drawn = {config.label_channel(), *config.training_channels()}
 
     folder = Path(folder).expanduser().resolve()

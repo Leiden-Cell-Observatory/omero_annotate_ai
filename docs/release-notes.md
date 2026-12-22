@@ -59,8 +59,8 @@ Newest first. The full list of pull requests per version is on
   macOS only you can open the folder with saved logins.
 - **Run a trained model on all images in the desktop app**
   ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
-  it was, and the page says what to look at first. Images marked at a glance stay marked until
-  they are corrected.
+  it was, and the page says what to look at first. Images marked at a glance stay marked, and
+  count as not checked, until they are corrected.
 - **A set keeps the history of every outline** ([how](concepts.md#who-drew-what-and-earlier-outlines)):
   who drew, corrected, checked or left it out, when, and with which model. Correcting an
   outline no longer deletes the earlier one: `ts.history` finds it and `ts.restore()` brings

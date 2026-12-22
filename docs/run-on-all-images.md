@@ -55,8 +55,9 @@ and stays open; after three failures in a row the run stops.
 *Check at a glance* shows eight images at a time. Mark the ones that need correcting (click or
 ++enter++), see one larger with ++space++, and save the others as checked (++ctrl+enter++). *Back*
 returns to the sheet before. The marks stay on this computer until those images are corrected or
-accepted: the page says how many there are, and *Correct* opens them. *One by one* opens each image
-at full size instead.
+accepted there at full size: the page says how many there are, and *Correct* opens them. Until then
+they count as not checked in the app on this computer and in *Save for CellProfiler*, also when you
+saved them as checked before. *One by one* opens each image at full size instead.
 
 ## What "checked" means
 

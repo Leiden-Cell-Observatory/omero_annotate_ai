@@ -43,11 +43,19 @@ from ..core.annotation_config import (
     Identity,
     TrainingConfig,
 )
+from ..history import by_time
 from ..omero import model_files
 from ..planning import rng_for
 from ..processing.cellprofiler import outlined
 from ..processing.model_record import ModelInfo, weakest_condition
-from ..rows import EXTERNAL_TOOL, Row, checked_by_person, condition, unchecked
+from ..rows import (
+    EXTERNAL_TOOL,
+    Row,
+    as_moment,
+    checked_by_person,
+    condition,
+    unchecked,
+)
 from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
@@ -400,20 +408,47 @@ def _marks_path(ts: TrainingSet) -> Path:
 
 def marked(ts: TrainingSet) -> list[str]:
     """The images somebody marked on this computer as needing correcting, and that
-    nobody has corrected or accepted since."""
+    nobody has corrected, left out or accepted at full size since. Saved as checked from
+    the small picture does not count: a mark wins over that, also when it came first."""
+    return list(_marks(ts))
+
+
+def _marks(ts: TrainingSet) -> dict[str, list[str]]:
+    """Per marked image its outlines (their digest) and the time of the mark."""
     try:
         kept = json.loads(_marks_path(ts).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    open_ = {
-        r.annotation_id for r in unchecked(ts.rows, ts.config, ts.history.checked())
+        return {}
+    now = {r.annotation_id: r.mask_digest for r in ts.rows if not r.excluded}
+
+    def accepted(key: str, time: str) -> bool:
+        """In a session, where the outlines are seen at full size."""
+        since = as_moment(time)
+        return since is not None and any(
+            e.action == "checked"
+            and e.session >= 0
+            and by_time(e) > (True, since.timestamp())
+            for e in ts.history.of(key)
+        )
+
+    return {
+        key: [mask, time]
+        for key, (mask, time) in kept.items()
+        if now.get(key) == mask and not accepted(key, time)
     }
-    return [key for key in kept if key in open_]
 
 
 def keep_marked(ts: TrainingSet, ids: Sequence[str]) -> None:
-    text = json.dumps(list(ids))
+    """Remember these marks, and no others."""
+    earlier, masks = _marks(ts), {r.annotation_id: r.mask_digest for r in ts.rows}
+    time = datetime.now().astimezone().isoformat()
+    text = json.dumps({key: earlier.get(key, [masks[key], time]) for key in ids})
     atomic_write(_marks_path(ts), lambda p: p.write_text(text, encoding="utf-8"))
+
+
+def looked_at(ts: TrainingSet) -> set[str]:
+    """The images whose outlines a person accepted, without those marked as wrong."""
+    return ts.history.checked().difference(marked(ts))
 
 
 def kept_picture(ts: TrainingSet, row: Row) -> bytes:
@@ -780,7 +815,7 @@ def random_sample(ts: TrainingSet) -> Sample | None:
     people = {s.id for s in config.sessions if s.tool is None}
     return Sample(
         tuple(r.annotation_id for r in chosen),
-        tuple(r.annotation_id for r in unchecked(chosen, config, ts.history.checked())),
+        tuple(r.annotation_id for r in unchecked(chosen, config, looked_at(ts))),
         sum(r.session in people for r in chosen),
     )
 

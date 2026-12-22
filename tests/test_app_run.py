@@ -18,6 +18,7 @@ from qtpy.QtWidgets import QFileDialog, QMessageBox, QWidget  # noqa: E402
 from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import (  # noqa: E402
+    overview,
     run_model,
     run_page,
     save_cellprofiler,
@@ -1137,8 +1138,50 @@ class TestGlance:
             ids=ids[:1],
         )
         assert run_model.marked(target) == ids[1:]
-        target.save_checked(ids[1:])
+        target.save_checked(ids[1:])  # from the small picture: the mark wins
+        assert run_model.marked(target) == ids[1:]
+        target.review(
+            ScriptedAnnotator(np.zeros_like, review_fn=lambda p, m: m), ids=ids[1:]
+        )
         assert run_model.marked(target) == []
+
+    def test_a_mark_wins_over_saved_as_checked(
+        self, qtbot, window, glance, tmp_path, monkeypatch
+    ):
+        page = glance()
+        wrong = page.ids[0]
+        page.good.click()
+        qtbot.waitUntil(page.good.isEnabled, timeout=10_000)
+        page.good.click()
+        assert self.recorded(window, page) == 8
+        page.go_back()
+        page.go_back()
+        page.tiles[0].click()
+        window.run_model(page.ts)
+        page = window.page
+        qtbot.waitUntil(lambda: page.correct.isVisible(), timeout=10_000)
+        assert page.correct.text() == "Correct 1 marked image"
+        assert page.check.text() == "Check at a glance (20)"  # 27 less the other 7
+        target = page.plan.target
+        assert overview.known(target).unchecked == 20
+
+        monkeypatch.setattr(
+            QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "out")
+        )
+        window.save_for_cellprofiler(target)
+        wait_end(qtbot, window)
+        assert "1 you marked still needs correcting." in window.message.text.text()
+        (table,) = (tmp_path / "out").glob("*/load_data.csv")
+        assert pd.read_csv(table)["Metadata_Checked"].tolist().count("no") == 20
+
+        target.review(
+            ScriptedAnnotator(
+                np.zeros_like, review_fn=lambda p, m: np.eye(*m.shape, dtype=m.dtype)
+            ),
+            ids=[wrong],
+        )
+        assert run_model.marked(target) == []
+        assert overview.known(target).unchecked == 19
 
     def test_a_marked_image_needs_correcting(self, qtbot, window, glance, monkeypatch):
         """Not "Correct: DMSO, img2", which reads as "is correct"."""
