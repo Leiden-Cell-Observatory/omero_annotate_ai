@@ -496,9 +496,9 @@ micro-SAM and Cellpose 4.
 
 ### Task 16: Finish
 
-- [ ] `docs/app.md` (one page, with screenshots), README section, `docs/architecture.md`, release notes,
+- [x] `docs/app.md` (one page, with screenshots), README section, `docs/architecture.md`, release notes,
   `skills/omero-annotate-ai/`.
-- [ ] One test through the whole job against the Docker OMERO with fake models: new set, outline, train, run,
+- [x] One test through the whole job against the Docker OMERO with fake models: new set, outline, train, run,
   check, save.
 - [ ] **[user]** One biologist does the whole job on their own screen while the user watches and says nothing.
 - [ ] Remove `docs/superpowers/` from the branch before merging.

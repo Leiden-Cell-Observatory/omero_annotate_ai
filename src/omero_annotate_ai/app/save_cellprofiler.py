@@ -129,8 +129,8 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
     open_ = unchecked(rows, config, ts.history.checked())
     if open_:
         said.append(
-            f"Nobody has corrected or checked the labels of {len(open_):,} of them: "
-            "there Metadata_Checked is no."
+            f"Nobody has corrected or checked the labels of {len(open_):,} of them; "
+            'the table says "no" there in the column Metadata_Checked.'
         )
     weakest = weakest_kept(config)
     if weakest.concerns(open_):

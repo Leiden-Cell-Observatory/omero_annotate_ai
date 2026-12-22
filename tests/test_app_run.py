@@ -877,7 +877,7 @@ class TestSaveForCellprofiler:
         said = panel.message.text.text()
         assert said.startswith("Saved 8 images with labels for CellProfiler in ")
         assert "2 images are not labelled, so not in it." in said
-        assert "checked the labels of 5 of them: there Metadata_Checked is no." in said
+        assert "checked the labels of 5 of them; the table says" in said
         assert "drug is Nutlin: it found 16 of 40 objects" in said
         (csv,) = (tmp_path / "out").glob("*/load_data.csv")
         checked = pd.read_csv(csv)["Metadata_Checked"].tolist()
