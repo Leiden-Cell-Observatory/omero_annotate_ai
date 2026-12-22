@@ -1,8 +1,6 @@
 """A training set's folder on disk (bundle.py)."""
 
 import errno
-import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -221,12 +219,11 @@ class TestTakeFolder:
         assert take_folder(tmp_path, "one") == ""
         assert take_folder(tmp_path, "two") == "one"
         give_back_folder(tmp_path)
-        code = "import sys; from tests.fakes import *; from pathlib import Path\n"
-        code += "with another_program(Path(sys.argv[1])): pass"
-        run = [sys.executable, "-c", code, str(tmp_path)]
-        assert subprocess.run(run, capture_output=True).returncode != 0  # still taken
+        with pytest.raises(AssertionError), another_program(tmp_path):  # still taken
+            pass
         give_back_folder(tmp_path)
-        assert subprocess.run(run, capture_output=True).returncode == 0
+        with another_program(tmp_path):
+            pass
 
     def test_a_drive_that_cannot_lock_keeps_nobody_out(
         self, tmp_path, monkeypatch, caplog
