@@ -64,9 +64,13 @@ from omero_annotate_ai.app.population import NotMeasurable  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
-from omero_annotate_ai.core.annotation_config import SessionRecord  # noqa: E402
+from omero_annotate_ai.core.annotation_config import (  # noqa: E402
+    AnnotationConfig,
+    SessionRecord,
+)
 from omero_annotate_ai.errors import ConnectionFailed, IntegrityError  # noqa: E402
 from omero_annotate_ai.rows import Row  # noqa: E402
+from omero_annotate_ai.sources.base import UNKNOWN_SIZE  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import (  # noqa: E402
     FakeImageSource,
@@ -145,6 +149,7 @@ def cell_set(tmp_path, n_images=6, annotated=None, *, cut=False):
             plane[:6, :6] = 2000
         arrays[i] = plane[None, None, None]
     source = FakeImageSource(arrays)
+    source.pixel_size = UNKNOWN_SIZE
     ts = create_set(config, source, omero, tmp_path / "home")
     annotate_rest(ts, annotated)
     return ts, source, omero
@@ -473,7 +478,7 @@ class TestCache:
         again = load_objects(ts, ts.rows[0])
         assert len(source.reads) == reads
         np.testing.assert_array_equal(again.table, first.table)
-        assert again.pixel_size is None and again.shape == (16, 16)
+        assert again.pixel_size == 0.325 and again.shape == (16, 16)
 
     def test_changed_outlines_are_measured_again_and_the_old_ones_dropped(self, shared):
         ts, _, _ = shared
@@ -515,16 +520,33 @@ class TestCache:
     )
     def test_pixel_size(self, shared, x, y, expected, monkeypatch):
         ts, source, _ = shared
-
-        def size(value):
-            length = None if value is None else SimpleNamespace(getValue=lambda: value)
-            return lambda units: length
-
-        image = SimpleNamespace(
-            image_id=1, name="i", getPixelSizeX=size(x), getPixelSizeY=size(y)
-        )
-        monkeypatch.setattr(source, "get_image", lambda uri: image)
+        monkeypatch.setattr(source, "pixel_size", (None, y, x))
         assert load_objects(ts, ts.rows[0]).pixel_size == expected
+
+    def test_pixel_size_of_ome_zarr_also_when_the_store_is_out_of_reach(self, tmp_path):
+        zarr = pytest.importorskip("zarr")
+        from ome_zarr.writer import write_image
+
+        store = tmp_path / "a.zarr"
+        write_image(
+            np.ones((16, 16), np.uint16),
+            zarr.open_group(str(store), mode="w"),
+            axes=[{"name": n, "type": "space", "unit": "nanometer"} for n in "yx"],
+            scale_factors=(),
+            coordinate_transformations=[[{"type": "scale", "scale": [325, 325]}]],
+        )
+        config = AnnotationConfig(
+            name="z", source="zarr", storage="local", zarr={"uris": [store.as_posix()]}
+        )
+        config.training.train_n, config.training.validate_n = 1, 0
+        home = tmp_path / "home"
+        ts = TrainingSet.create(config, None, home=home)
+        annotate(ts)
+        assert load_objects(ts, ts.rows[0]).pixel_size == 0.325
+        shutil.rmtree(store)
+        shutil.rmtree(objects_path(ts, ts.rows[0]).parent)
+        away = TrainingSet.open(ts.bundle_dir, home=home)
+        assert load_objects(away, away.rows[0]).pixel_size == pytest.approx(0.325)
 
     def test_missing_outlines_are_named(self, shared):
         ts, _, omero = shared
