@@ -1909,13 +1909,19 @@ class TrainingSet:
             record.note = note
         self.save_config()
         self.publish_config()
-        if record.kind == "review" and self.table_id is not None:
-            # Two computers publishing at the same moment can overwrite each other.
-            for _ in range(5):
-                remote = self.omero_writes.read_config(self.conn, self.table_id)
-                if remote is None or _checked(self._config) <= _checked(remote):
-                    break
-                self.publish_config()
+        if record.kind == "review":
+            self._share_checked()
+
+    def _share_checked(self) -> None:
+        """Publish until OMERO has what was checked here: two computers publishing at
+        the same moment can overwrite each other."""
+        if self.table_id is None:
+            return
+        for _ in range(5):
+            remote = self.omero_writes.read_config(self.conn, self.table_id)
+            if remote is None or _checked(self._config) <= _checked(remote):
+                break
+            self.publish_config()
 
     def mark_checked(self, keys: Collection[str]) -> None:
         """Record that a person looked at the outlines of these units and left them as
@@ -1923,6 +1929,15 @@ class TrainingSet:
         if keys:
             own = self._config.extensions.setdefault(OWN_EXTENSION, {})
             own["checked"] = sorted({*own.get("checked", ()), *keys})
+
+    def save_checked(self, keys: Collection[str]) -> None:
+        """:meth:`mark_checked`, kept in the folder and shared on OMERO at once."""
+        self.mark_checked(keys)
+        self.save_config()
+        if not self.is_local:
+            self.ensure_connected()
+        self.publish_config()
+        self._share_checked()
 
     def set_session_note(self, session_id: int, note: str) -> None:
         """Set (or replace) a session's note, locally and on OMERO.

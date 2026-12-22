@@ -10,6 +10,7 @@ says which outlines need a human eye first, and which nobody has looked at.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import statistics
 from collections import deque
@@ -436,6 +437,7 @@ class RunPage(QWidget):
         self.run = _button("", self.start_run)
         self.stop = _button("Stop", self.stop_run)
         self.check = _button("", self.check_all)
+        self.one = _button("One by one", self.check_one_by_one)
         self.save = _button("Save for CellProfiler", self._save)
         self.over = _button("Overview", self._overview)
         self.again = _button("Try again", self._try)
@@ -446,6 +448,7 @@ class RunPage(QWidget):
             self.again,
             self.stop,
             self.check,
+            self.one,
             self.save,
             self.over,
         ):
@@ -836,8 +839,9 @@ class RunPage(QWidget):
         elif plan is not None:
             may = not target.read_only
             open_ = unchecked(rows, target.config)
-            self.check.setText(f"Check outlines ({len(open_)})")
-            self.check.setVisible(may and not planned and bool(open_))
+            self.check.setText(f"Check at a glance ({len(open_)})")
+            for button in (self.check, self.one):
+                button.setVisible(may and not planned and bool(open_))
             self.run.setVisible(may and bool(left) and plan.info is not None)
             self.run.setEnabled(not plan.trying)
             if planned:
@@ -1059,7 +1063,9 @@ class RunPage(QWidget):
         open_ = {r.annotation_id for r in unchecked(target.rows, target.config)}
         for group in groups:
             left = [i for i in group.ids if i in open_]
-            button = _button("Check", lambda ids=left: self._check(ids))
+            button = _button(
+                "Check", lambda ids=left, why=group.why: self._glance(ids, why)
+            )
             button.setAccessibleName(f"Check: {group.why}")
             button.setVisible(bool(left) and not target.read_only)
             self.groups.add(
@@ -1103,22 +1109,50 @@ class RunPage(QWidget):
     # --- going on -----------------------------------------------------------------------------
 
     def check_all(self) -> None:
-        """Check what nobody has checked, what needs it most first."""
-        target = self.ts if self.plan is None else self.plan.target
-        self._check([r.annotation_id for r in unchecked(target.rows, target.config)])
+        """Check what nobody has checked, many side by side."""
+        self._glance(self._unchecked(), "Outlines nobody has checked")
 
-    def _check(self, ids: Sequence[str]) -> None:
-        target = self.job.target if self.job is not None else None
-        if target is None and self.plan is not None:
-            target = self.plan.target
-        if target is not None and ids:
-            window = self.window_
-            window.annotate(
-                target,
-                review=True,
-                ids=list(ids),
-                back=lambda: window.run_model(target),
-            )
+    def check_one_by_one(self) -> None:
+        target, window = self._target(), self.window_
+        window.annotate(
+            target,
+            review=True,
+            ids=self._unchecked(),
+            back=lambda: window.run_model(target),
+        )
+
+    def _target(self) -> TrainingSet:
+        """The set over all images."""
+        if self.job is not None:
+            return self.job.target
+        return self.ts if self.plan is None else self.plan.target
+
+    def _unchecked(self) -> list[str]:
+        """What needs a human eye most first, then condition by condition."""
+        target, key = self._target(), self.key.currentText()
+        weak = self.plan.weak if self.plan is not None else None
+        rows = unchecked(target.rows, target.config)
+        rows.sort(
+            key=lambda r: (condition(r, key) if key else "", _in_order(r.image_name))
+        )
+        ids = [r.annotation_id for r in rows]
+        groups = run_model.look_first(target.units(), target.config, key, weak)
+        first = [i for g in groups for i in g.ids if i in ids]
+        return list(dict.fromkeys([*first, *ids]))
+
+    def _glance(self, ids: Sequence[str], title: str) -> None:
+        from .glance import GlancePage
+
+        target, window = self._target(), self.window_
+        page = GlancePage(
+            window,
+            target,
+            ids,
+            title=title,
+            key=self.key.currentText(),
+            back=lambda: window.run_model(target),
+        )
+        window.show_page(page)
 
     def _save(self) -> None:
         if self.plan is not None:
@@ -1145,6 +1179,14 @@ TRYING = ("the first", "the second", "the third")
 
 def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def _in_order(name: str) -> list[tuple[int, str]]:
+    """Sorts names as people do: image 2 before image 11."""
+    return [
+        (int(part), "") if part.isdecimal() else (-1, part)
+        for part in re.split(r"(\d+)", name)
+    ]
 
 
 def _score_words(info: ModelInfo) -> str:

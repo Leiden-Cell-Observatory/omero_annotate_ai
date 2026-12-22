@@ -378,8 +378,24 @@ def picture(pixels: np.ndarray, labels: np.ndarray) -> bytes:
     return out.getvalue()
 
 
-def picture_path(ts: TrainingSet, annotation_id: str) -> Path:
-    return ts.bundle_dir / ".scratch" / "pictures" / f"{annotation_id}.jpg"
+def picture_path(ts: TrainingSet, row: Row) -> Path:
+    """Named after the outlines too: once they are corrected, it is not used again."""
+    name = f"{row.annotation_id}-{(row.mask_digest or '')[:12]}.jpg"
+    return ts.bundle_dir / ".scratch" / "pictures" / name
+
+
+def kept_picture(ts: TrainingSet, row: Row) -> bytes:
+    """The picture kept of a unit, drawn now if another computer outlined it (IO
+    thread)."""
+    path = picture_path(ts, row)
+    if not path.exists():
+        labels = ts.saved_mask(row)
+        if labels is None:
+            raise FileNotFoundError(f"No outlines of {row.image_name}")
+        channel = ts.config.own_extension()["run"]["channel"]
+        drawn = picture(read_unit(ts.image_source, row, channel), labels)
+        atomic_write(path, lambda p: p.write_bytes(drawn))
+    return path.read_bytes()
 
 
 def mask_bytes(labels: np.ndarray) -> bytes:
@@ -564,7 +580,8 @@ class Run:
         if outcome == "conflict":  # saved on another computer meanwhile
             return
         atomic_write(
-            picture_path(self.target, item.id), lambda p: p.write_bytes(item.picture)
+            picture_path(self.target, self._row(item.id)),
+            lambda p: p.write_bytes(item.picture),
         )
         if not self.target.is_local:  # it is on OMERO; hundreds would fill the disk
             drop_image(self.target, item.id)

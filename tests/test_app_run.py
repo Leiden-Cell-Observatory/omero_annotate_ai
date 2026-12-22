@@ -12,15 +12,18 @@ import tifffile
 pytest.importorskip("qtpy")
 pytest.importorskip("appose")
 
+from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
 
 from omero_annotate_ai import claims  # noqa: E402
+from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import (  # noqa: E402
     run_model,
     run_page,
     save_cellprofiler,
 )
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
+from omero_annotate_ai.app.glance import GlancePage  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # noqa: E402
 from omero_annotate_ai.app.run_page import interrupted  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
@@ -601,7 +604,7 @@ class TestRunPage:
         wait_end(qtbot, window)
         qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
         assert page.summary.text() == "10 of 10 images done"
-        assert page.check.text() == "Check outlines (7)"
+        assert page.check.text() == "Check at a glance (7)"
         assert len(calls(lab)) == 7  # the images tried are not outlined again
         assert table(page.groups)[0][:3] == [
             "No objects found",
@@ -627,7 +630,7 @@ class TestRunPage:
         monkeypatch.setattr(
             window, "annotate", lambda ts, **kw: asked.update(kw, ts=ts)
         )
-        page.check.click()
+        page.one.click()
         target = asked["ts"]
         assert asked["review"] and len(asked["ids"]) == 7
         assert set(asked["ids"]) == {
@@ -638,7 +641,7 @@ class TestRunPage:
         asked["back"]()
         page = window.page
         qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
-        assert page.check.text() == "Check outlines (5)"
+        assert page.check.text() == "Check at a glance (5)"
 
     def test_awake_while_it_runs_and_not_after(self, qtbot, window, lab, monkeypatch):
         told = []
@@ -800,6 +803,150 @@ class TestRunPage:
         )
         window.job.stop()
         wait_end(qtbot, window)
+
+
+def outlined_set(lab, workers) -> TrainingSet:
+    """The set over all images, after a run."""
+    run = make_run(lab, workers)
+    run_all(run)
+    return run.target
+
+
+class TestGlance:
+    def test_names_are_sorted_as_people_do(self):
+        names = ["img11", "img2", "a 10 b 3", "a 10 b 12", "a 9"]
+        assert sorted(names, key=run_page._in_order) == [
+            "a 9",
+            "a 10 b 3",
+            "a 10 b 12",
+            "img2",
+            "img11",
+        ]
+
+    @pytest.fixture
+    def glance(self, qtbot, window, lab, workers, monkeypatch):
+        """Opens the page on a set of 30 images, 27 of them outlined by the model."""
+        left = []
+
+        def open_it(storage="local", n=30, values=None, before=lambda target: None):
+            target = outlined_set(lab(storage, n=n, values=values), workers)
+            before(target)
+            ids = [r.annotation_id for r in unchecked(target.rows, target.config)]
+            page = GlancePage(
+                window,
+                target,
+                ids,
+                title="Outlines nobody has checked",
+                key="drug",
+                back=lambda: left.append(True),
+            )
+            window.show_page(page)
+            qtbot.waitUntil(page.good.isEnabled, timeout=10_000)
+            return page
+
+        self.left = left
+        return open_it
+
+    def recorded(self, window, page) -> int:
+        window.io.run(lambda: None, lambda _: None, lambda _: None).result(10)
+        return len(page.ts.config.own_extension().get("checked", ()))
+
+    def test_the_others_are_recorded_one_sheet_later(self, qtbot, window, glance):
+        page = glance()
+        assert page.heading.text().endswith("1 to 8 of 27")
+        assert page.good.text() == "All 8 are good"
+        qtbot.keyClick(page.tiles[0], Qt.Key.Key_Right)
+        assert page.tiles[1].hasFocus()
+        qtbot.keyClick(page.tiles[1], Qt.Key.Key_Return)
+        assert page.good.text() == "The other 7 are good"
+        marked = page.ids[1]
+        page.good.click()
+        assert self.recorded(window, page) == 0
+        qtbot.waitUntil(page.good.isEnabled, timeout=10_000)
+        page.good.click()
+        assert self.recorded(window, page) == 7
+        assert marked not in page.ts.config.own_extension()["checked"]
+
+    def test_back_takes_a_sheet_back(self, qtbot, window, glance):
+        page = glance()
+        page.good.click()
+        page.before.click()
+        page.tiles[0].click()
+        window.go_home()
+        assert self.recorded(window, page) == 0
+
+    def test_leaving_records_what_was_said_to_be_good(self, window, glance):
+        page = glance()
+        page.good.click()
+        window.go_home()
+        assert self.recorded(window, page) == 8
+
+    def test_the_marked_ones_are_corrected_at_the_end(
+        self, qtbot, window, glance, monkeypatch
+    ):
+        asked = {}
+        monkeypatch.setattr(window, "annotate", lambda ts, **kw: asked.update(kw))
+        page = glance(n=8)
+        page.tiles[2].click()
+        assert page.correct.text() == "Correct 1 marked image"
+        page.good.click()
+        assert asked["ids"] == [page.ids[2]] and asked["review"]
+        asked["back"]()
+        assert self.left == [True]
+
+    def test_an_image_that_cannot_be_shown_is_not_good(self, qtbot, window, glance):
+        def lose_one(target):
+            row = unchecked(target.rows, target.config)[0]
+            run_model.picture_path(target, row).unlink()
+            next(
+                target.bundle_dir.glob(f"annotation_output/{row.annotation_id}*")
+            ).unlink()
+
+        page = glance(n=8, before=lose_one)
+        assert page.good.text() == "All 4 are good"
+        page.good.click()
+        assert self.left == [True]
+        window.go_home()
+        assert self.recorded(window, page) == 4
+        assert page.ids[0] not in page.ts.config.own_extension()["checked"]
+
+    def test_another_computer_draws_the_pictures(self, window, glance):
+        def other_computer(target):
+            for path in (target.bundle_dir / ".scratch" / "pictures").iterdir():
+                path.unlink()
+            for path in (target.bundle_dir / "annotation_output").glob("*.tif"):
+                path.unlink()
+
+        page = glance("omero", n=8, before=other_computer)
+        assert page.good.text() == "All 5 are good"
+        page.good.click()
+        window.go_home()
+        assert self.recorded(window, page) == 5
+        published = page.ts.omero_writes.read_config(None, page.ts.table_id)
+        assert len(published.own_extension()["checked"]) == 5
+
+    def test_corrected_outlines_get_a_new_picture(self, lab, workers):
+        target = outlined_set(lab(), workers)
+        row = unchecked(target.rows, target.config)[0]
+        old = run_model.kept_picture(target, row)
+        target.review(
+            ScriptedAnnotator(
+                np.zeros_like, review_fn=lambda p, m: np.eye(*m.shape, dtype=m.dtype)
+            ),
+            ids=[row.annotation_id],
+        )
+        row = next(r for r in target.rows if r.annotation_id == row.annotation_id)
+        assert run_model.kept_picture(target, row) != old
+
+    def test_space_shows_one_image_larger(self, qtbot, window, glance):
+        page = glance(n=8)
+        qtbot.keyClick(page.tiles[0], Qt.Key.Key_Space)
+        assert page.sheet.currentWidget() is page.large
+        qtbot.keyClick(page.large, Qt.Key.Key_Right)
+        qtbot.keyClick(page.large, Qt.Key.Key_Return)
+        assert page.marked == [page.ids[1]]
+        qtbot.keyClick(page.large, Qt.Key.Key_Space)
+        assert page.tiles[1].isChecked() and page.tiles[1].hasFocus()
 
 
 class TestSaveForCellprofiler:

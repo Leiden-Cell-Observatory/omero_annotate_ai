@@ -415,6 +415,26 @@ def run_done(window: MainWindow) -> QWidget:
     return window
 
 
+def run_glance(window: MainWindow) -> QWidget:
+    run_done(window)
+    page: Any = window.page
+    page.check.click()
+    page = window.page
+    page.account.setText("maria @ omero.example.org, Organoid lab")
+    _until(page.good.isEnabled)
+    for i in (2, 5):
+        page.tiles[i].click()
+    page.tiles[5].setFocus()
+    return window
+
+
+def run_glance_large(window: MainWindow) -> QWidget:
+    run_glance(window)
+    page: Any = window.page
+    page.tiles[5].enlarge.emit()
+    return window
+
+
 def run_no_model(window: MainWindow) -> QWidget:
     ts, info = _plate(window)
     (ts.bundle_dir / "models" / info.file_name).unlink()
@@ -441,6 +461,8 @@ SHOTS: dict[str, Shot] = {
     "run-elsewhere": run_elsewhere,
     "run-stopped": run_stopped,
     "run-done": run_done,
+    "run-glance": run_glance,
+    "run-glance-large": run_glance_large,
     "run-no-model": run_no_model,
     "run-interrupted": run_interrupted,
     "sets": sets,
