@@ -1,5 +1,7 @@
 """The objects of one image and their undo history (no Qt)."""
 
+from functools import partial
+
 import numpy as np
 import pytest
 
@@ -252,3 +254,21 @@ class TestArraysFromElsewhere:
             with pytest.raises(ValueError, match="shape"):
                 objects.record_stroke(objects.labels, wrong)
         assert objects.count == 1
+
+
+class TestCount:
+    def test_the_count_follows_every_change(self):
+        rng = np.random.default_rng(1)
+        objects = Objects((40, 40), rng.integers(0, 4, (40, 40)))
+        for step in range(60):
+            y, x = rng.integers(0, 30, 2)
+            mask = np.zeros((40, 40), bool)
+            mask[y : y + 10, x : x + 10] = True
+            (
+                partial(objects.add, mask),
+                partial(objects.remove, int(rng.integers(1, 8))),
+                partial(objects.cut, int(rng.integers(1, 8)), mask),
+                objects.undo,
+                objects.redo,
+            )[step % 5]()
+            assert objects.count == np.count_nonzero(np.unique(objects.labels))

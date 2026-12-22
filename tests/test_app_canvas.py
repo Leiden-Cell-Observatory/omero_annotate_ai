@@ -173,6 +173,18 @@ class TestImage:
         assert napari.current_viewer() is None
         assert len(canvas._viewer.layers) == 1
 
+    def test_centres_on_a_place_and_tells_where_it_is(self, canvas):
+        canvas.show_image(image(), {}, {})
+        moved = []
+        canvas.view_changed.connect(lambda: moved.append(1))
+        canvas.center_on(60, 200, 10)
+        spot = canvas.to_widget(60, 200)
+        assert spot == widget_position(canvas, 60, 200) and moved
+        assert (spot.x(), spot.y()) == (canvas.width() / 2, canvas.height() / 2)
+        zoom = canvas._viewer.scene.camera.zoom
+        canvas.center_on(60, 100, 100)  # a large object: does not zoom out
+        assert canvas._viewer.scene.camera.zoom == zoom
+
     def test_switching_a_channel_keeps_objects_and_view(self, canvas, mouse):
         data = image()
         channel = np.zeros_like(data)

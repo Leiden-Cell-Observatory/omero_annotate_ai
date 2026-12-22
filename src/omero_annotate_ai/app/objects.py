@@ -8,8 +8,11 @@ indices, old and new values), not whole images.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
+import cv2
 import numpy as np
 from scipy import ndimage
 
@@ -36,6 +39,41 @@ def _as_labels(labels: np.ndarray, largest: int) -> np.ndarray:
     return np.array(labels, dtype=np.uint32, order="C")
 
 
+def holes_in(mask: np.ndarray) -> np.ndarray:
+    """What cannot be reached from outside ``mask`` (0 and 1)."""
+    padded = np.pad(mask, 1)
+    cv2.floodFill(padded, None, (0, 0), 1)
+    return padded[1:-1, 1:-1] == 0
+
+
+def one_object(
+    mask: np.ndarray,
+    at: tuple[int, int] | None = None,
+    labels: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """What of a model's outline would become an object: one piece, without holes and
+    outside the objects in ``labels``. The piece at pixel ``at``, else the largest; None
+    when there is none. A model leaves specks, which nobody would draw."""
+    whole = np.ascontiguousarray(mask).view(np.uint8)
+    x, y, width, height = cv2.boundingRect(whole)
+    if not width or (at is not None and not mask[at]):
+        return None
+    box = slice(y, y + height), slice(x, x + width)
+    free = np.ones((height, width), bool) if labels is None else labels[box] == 0
+    pieces = (mask[box] & free).view(np.uint8)
+    n, parts, stats, _ = cv2.connectedComponentsWithStats(pieces, connectivity=4)
+    if n < 2:
+        return None
+    if at is None:
+        part = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    elif not (part := int(parts[at[0] - y, at[1] - x])):
+        return None
+    piece = parts == part
+    one = np.zeros(mask.shape, bool)
+    one[box] = (piece | holes_in(piece.view(np.uint8))) & free
+    return one
+
+
 @dataclass(frozen=True, slots=True)
 class _Change:
     index: np.ndarray  # flat pixel indices
@@ -56,7 +94,11 @@ class Objects:
         self._undo: list[_Change] = []
         self._redo: list[_Change] = []
         self._next = int(self._labels.max()) + 1
-        self._count: int | None = None
+        # Pixels per object, kept up to date with every change: counting them again
+        # takes most of a second on a large image.
+        ids, sizes = np.unique(self._labels, return_counts=True)
+        self._sizes = dict(zip(ids.tolist(), sizes.tolist(), strict=True))
+        self._sizes.pop(0, None)
 
     @property
     def labels(self) -> np.ndarray:
@@ -72,9 +114,12 @@ class Objects:
     @property
     def count(self) -> int:
         """Number of objects (distinct non-zero labels)."""
-        if self._count is None:
-            self._count = int(np.count_nonzero(np.unique(self._labels)))
-        return self._count
+        return len(self._sizes)
+
+    @property
+    def sizes(self) -> Mapping[int, int]:
+        """The objects by ID, with how many pixels each has."""
+        return MappingProxyType(self._sizes)
 
     @property
     def can_undo(self) -> bool:
@@ -165,17 +210,15 @@ class Objects:
         if not self._undo:
             return
         change = self._undo.pop()
-        self._labels.ravel()[change.index] = change.old
+        self._write(change.index, change.new, change.old)
         self._redo.append(change)
-        self._count = None
 
     def redo(self) -> None:
         if not self._redo:
             return
         change = self._redo.pop()
-        self._labels.ravel()[change.index] = change.new
+        self._write(change.index, change.old, change.new)
         self._undo.append(change)
-        self._count = None
 
     # --- helpers ----------------------------------------------------------------
 
@@ -203,7 +246,16 @@ class Objects:
         index, new = index[keep], new[keep]
         if index.size == 0:
             return
-        self._undo.append(_Change(index, flat[index].copy(), new))
+        old = flat[index].copy()
+        self._undo.append(_Change(index, old, new))
         self._redo.clear()
-        flat[index] = new
-        self._count = None
+        self._write(index, old, new)
+
+    def _write(self, index: np.ndarray, old: np.ndarray, new: np.ndarray) -> None:
+        self._labels.ravel()[index] = new
+        for values, sign in ((old, -1), (new, 1)):
+            for value, n in zip(*np.unique(values, return_counts=True), strict=True):
+                if value:
+                    left = self._sizes.pop(int(value), 0) + sign * int(n)
+                    if left:
+                        self._sizes[int(value)] = left
