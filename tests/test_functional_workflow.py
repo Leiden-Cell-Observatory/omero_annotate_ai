@@ -95,11 +95,11 @@ class SpyWrites(OmeroWrites):
 
 
 class FlakyWrites(OmeroWrites):
-    """Fails the n-th label upload and/or the first table write."""
+    """Fails the n-th label upload and/or every table write."""
 
-    def __init__(self, fail_upload: int | None = None, fail_table_once: bool = False):
+    def __init__(self, fail_upload: int | None = None, fail_table: bool = False):
         self.fail_upload = fail_upload
-        self.fail_table_once = fail_table_once
+        self.fail_table = fail_table
         self.uploads = 0
 
     def upload_label(self, conn, image_id, label_img, **fields):
@@ -109,8 +109,7 @@ class FlakyWrites(OmeroWrites):
         return super().upload_label(conn, image_id, label_img, **fields)
 
     def write_rows(self, conn, table_id, rows):
-        if self.fail_table_once:
-            self.fail_table_once = False
+        if self.fail_table:
             raise ConnectionError("simulated table update failure")
         return super().write_rows(conn, table_id, rows)
 
@@ -585,7 +584,7 @@ class TestCrashes:
 
         config = make_config(omero_seed, "tablefail")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError) as raised:
             pipeline.run_full_micro_sam_workflow()
@@ -606,7 +605,7 @@ class TestCrashes:
 
         config = make_config(omero_seed, "tablefailresume")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError):
             pipeline.run_full_micro_sam_workflow()
@@ -626,7 +625,7 @@ class TestCrashes:
 
         config = make_config(omero_seed, "orphans")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError):
             pipeline.run_full_micro_sam_workflow()

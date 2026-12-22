@@ -12,7 +12,7 @@ pytest.importorskip("pytestqt")
 
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
-from qtpy.QtWidgets import QMessageBox  # noqa: E402
+from qtpy.QtWidgets import QLabel, QMessageBox  # noqa: E402
 
 from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.app import annotate_page as module  # noqa: E402
@@ -24,7 +24,12 @@ from omero_annotate_ai.app.second_look import Place  # noqa: E402
 from omero_annotate_ai.app.similar import Suggestion  # noqa: E402
 from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
-from omero_annotate_ai.bundle import mask_path, write_mask  # noqa: E402
+from omero_annotate_ai.bundle import (  # noqa: E402
+    Accepted,
+    beside,
+    mask_path,
+    write_mask,
+)
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import annotate as annotate_all  # noqa: E402
 from tests.fakes import create_set, omero_set, reopen  # noqa: E402
@@ -651,7 +656,7 @@ class TestWhatWasUsed:
         ts, _, _ = make_set(tmp_path, local=True)
         path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_mask(path, truth(1), CELLPOSE)
+        write_mask(path, truth(1), Accepted(1, made_with=CELLPOSE))
         me = start(ts=ts)
         me.wait_ready()
         me.right_click(31, 31)
@@ -710,6 +715,23 @@ class TestHistory:
             "changed",
             "changed",
         ]
+
+    def test_back_to_outlines_that_were_not_saved(self, start, tmp_path):
+        ts, _, _ = make_set(tmp_path, n_images=1)
+        annotate_all(ts)
+        row = ts.rows[0]
+        lost = ts.saved_mask(row).copy()
+        lost[lost == lost.max()] = 0
+        about = Accepted(1)
+        write_mask(
+            beside(ts.bundle_dir, "conflicts", row.annotation_id, about), lost, about
+        )
+        me = start(ts=ts, review=True)
+        panel = self.open(me)
+        assert "not saved" in panel.findChildren(QLabel)[1].text().lower()
+        panel.buttons[0].click()
+        me.until(lambda: "earlier outlines" in me.says)
+        assert np.array_equal(me.labels, lost)
 
     def test_names_are_shown_as_typed(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path, n_images=1)

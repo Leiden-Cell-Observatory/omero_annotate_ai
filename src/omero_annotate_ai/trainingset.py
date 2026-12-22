@@ -15,7 +15,13 @@ import logging
 import secrets
 import time
 import warnings
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -31,6 +37,7 @@ from . import candidates as candidate_list
 from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
+    Accepted,
     atomic_write,
     bundles_of,
     drop_old_embeddings,
@@ -104,7 +111,7 @@ from .rows import (
     unchecked,
     unit_noun,
 )
-from .session import AnnotationSession, commit_unit
+from .session import NEEDS_REVIEW, AnnotationSession, commit_unit
 from .sharing import named_people, write_shared_files
 from .sources import (
     ImageMeta,
@@ -1685,9 +1692,6 @@ class TrainingSet:
             ts._check_projection(ts.rows)
             if unknown:
                 ts._check_images_are_here()
-            if ts.read_only:
-                ts._catch_up_history()
-                return ts
         else:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
@@ -1696,31 +1700,43 @@ class TrainingSet:
                 ts._check_images_are_here()
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
-            local_rows = ts.read_local_table()  # before anything rewrites it
-            if ts.read_only:  # nothing here may be written: no repair, no claims
-                for row in ts.rows:
-                    local = (local_rows or {}).get(row.annotation_id)
-                    keep_local_values(row, local)
-                    if local is not None and not row.processed:
-                        row.error = local.error  # an upload that failed here
-                ts._catch_up_history()
-                return ts
-            reconcile(ts, local_rows, prune_duplicates=prune_duplicates, cancel=cancel)
-            ts._release_own_claims()  # after it: nobody draws what it uploads
-            ts._report_claims()
-        if ts._config.omero_server is None:  # a set made before it was recorded
-            ts._config.omero_server = ts._connected_server()
-            if ts._config.omero_server is not None:
-                ts.save_config()
-        ts._catch_up_history()
-        ts._close_open_sessions()
+        if not ts.read_only:
+            ts._repair(prune_duplicates)
+            return ts
+        if not ts.is_local:  # nothing may be written: no repair, no claims
+            local_rows = ts.read_local_table() or {}
+            for row in ts.rows:
+                local = local_rows.get(row.annotation_id)
+                keep_local_values(row, local)
+                if local is not None and not row.processed:
+                    row.error = local.error  # an upload that failed here
+        if ts.history.pull():
+            ts._catch_up_history()
         return ts
 
+    def _repair(self, prune_duplicates: bool) -> None:
+        """What opening a set does before anybody works on it."""
+        local_rows = self.read_local_table()  # before anything rewrites it
+        # First: it tells whether outlines found here were saved once. Without it
+        # nothing is noted that other computers may know better.
+        pulled = self.history.pull()
+        reconcile(
+            self, local_rows, prune_duplicates=prune_duplicates, cancel=self.cancel
+        )
+        if not self.is_local:
+            self._release_own_claims()  # after it: nobody draws what it uploads
+            self._report_claims()
+        if self._config.omero_server is None:  # a set made before it was recorded
+            self._config.omero_server = self._connected_server()
+            if self._config.omero_server is not None:
+                self.save_config()
+        if pulled:
+            self._catch_up_history()
+        self._close_open_sessions()
+
     def _catch_up_history(self) -> None:
-        """Take over the history of other computers, and write down what the rows tell
-        that is in no history: work an interrupted run or version 0.6 did."""
-        if not self.history.pull():
-            return
+        """Write down what the rows tell that is in no history: work an interrupted run
+        or version 0.6 did."""
         known = {s.id for s in self._config.sessions}
         if any(r.processed and r.session not in known for r in self.rows):
             self._merge_remote_config()  # other computers' sessions: who they belong to
@@ -2138,8 +2154,9 @@ class TrainingSet:
     def restore(self, annotation_id: str, digest: str) -> None:
         """Make earlier outlines of a unit the current ones again, as a review session.
 
-        ``digest`` is the ``mask`` of one of its events (``history.of()``). What the
-        unit has now is kept like after any correction.
+        ``digest`` is the ``mask`` of one of its events (``history.of()``), or of
+        outlines this computer has and the unit never got (``history.unsaved()``).
+        What the unit has now is kept like after any correction.
 
         Raises:
             LookupError: Nobody kept those outlines, the unit is excluded, or a
@@ -2148,9 +2165,8 @@ class TrainingSet:
         labels = self.history.mask(annotation_id, digest)
         if labels is None:
             raise LookupError(f"These outlines of {annotation_id} were not kept")
-        event = next(
-            (e for e in self.history.of(annotation_id) if e.mask == digest), None
-        )
+        events = (*self.history.of(annotation_id), *self.history.unsaved(annotation_id))
+        event = next((e for e in events if e.mask == digest), None)
         made_with = None if event is None else event.made_with
         session = self.start_session(review=True, ids=[annotation_id])
         try:
@@ -2319,6 +2335,7 @@ class TrainingSet:
     def save_checked(self, keys: Collection[str]) -> None:
         """Record that a person looked at the outlines of these units and left them as
         they are, and share it on OMERO."""
+        self._writing()
         self.history.check(keys)
         if not self.is_local:
             self.ensure_connected()
@@ -2474,9 +2491,8 @@ class TrainingSet:
 
     def reconcile(self, *, prune_duplicates: bool = False) -> bool:
         """Repair what an interrupted session left (see :mod:`..reconcile`)."""
-        self.ensure_connected()
-        if self.is_local:
-            return False
+        if not self.is_local:
+            self.ensure_connected()
         return reconcile(
             self,
             self.read_local_table(),
@@ -2633,10 +2649,18 @@ class TrainingSet:
             for f in files
             if f.stem.removesuffix("_mask") in by_id
             and not by_id[f.stem.removesuffix("_mask")].processed
+            # Somebody's outlines wait to be uploaded in the file it would get
+            and not (by_id[f.stem.removesuffix("_mask")].error or "").startswith(
+                NEEDS_REVIEW
+            )
         }
         if not todo:
             return 0
-        session_id = self.begin_session(model, None, tool=tool or EXTERNAL_TOOL)
+        return self._collect(todo, tool or EXTERNAL_TOOL, model)
+
+    def _collect(self, todo: dict[str, Path], tool: str, model: str | None) -> int:
+        by_id = {r.annotation_id: r for r in self.rows}
+        session_id = self.begin_session(model, None, tool=tool)
         token = claims.token(session_id, self._user())
         if not self.is_local:  # like a session: claim first, skip units held elsewhere
             todo = {
@@ -2646,7 +2670,7 @@ class TrainingSet:
         failed: list[str] = []
         for annotation_id, path in todo.items():
             row = by_id[annotation_id]
-            if commit_unit(self, row, path, session_id):
+            if commit_unit(self, row, path, Accepted(session_id)):
                 committed.append(row)
             else:
                 failed.append(annotation_id)

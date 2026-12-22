@@ -42,6 +42,12 @@ shows the next.
 Every accepted image is saved on this computer first and then on OMERO. If the connection is lost
 you can go on: the app keeps trying, and says how many images are not on OMERO yet.
 
+What you accepted is not lost, also when the app or the computer stops: it is uploaded, as your
+work, when the set is opened again on this computer. If a colleague changed the image in the
+meantime theirs stays, the app tells you, and yours is under *Who drew this, and earlier
+outlines*. Not safe are outlines you did not accept yet, and outlines not uploaded yet when the
+disk fails or the folder of the set is deleted.
+
 ## 3. With several people
 
 ![Overview of a set: progress by compound and by person](images/app_overview.webp)

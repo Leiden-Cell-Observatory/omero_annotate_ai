@@ -7,6 +7,8 @@ mode::
     tracking_table.csv
     annotation_input/{annotation_id}.tif
     annotation_output/{annotation_id}_mask.tif
+    annotation_output/unsaved/         accepted corrections until they are saved
+    annotation_output/conflicts/       outlines that lost to somebody else's
     .scratch/s{session}-b{batch}/      one batch at a time, removed afterwards
 
 Bundles live under a home folder: ``<home>/<server>/<table_id>_<name>/`` for sets
@@ -25,8 +27,10 @@ import re
 import shutil
 import uuid
 from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import tifffile
@@ -130,20 +134,37 @@ def write_tiff(
     )
 
 
-def write_mask(path: Path, labels: np.ndarray, made_with: str | None = None) -> None:
-    """Write accepted outlines, atomically, with the models that took part in them
-    (``Row.segmented_with``): the file can be all that is left after a crash."""
-    about = {"made_with": made_with} if made_with else {}
+@dataclass(frozen=True, slots=True)
+class Accepted:
+    """What accepting outlines meant, kept in their file: after a crash the file can be
+    all there is (see :mod:`..reconcile`)."""
+
+    session: int
+    """The session, and so the person, they were accepted in."""
+    replaces: str = ""
+    """``Row.mask_digest`` of the outlines the unit had then; empty: it had none."""
+    made_with: str | None = None
+    """The models that took part (``Row.segmented_with``)."""
+    time: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
+
+
+def write_mask(path: Path, labels: np.ndarray, accepted: Accepted) -> None:
+    """Write accepted outlines, atomically."""
+    about = asdict(accepted)
     atomic_write(
         path,
         lambda tmp: tifffile.imwrite(tmp, labels, compression="zlib", metadata=about),
     )
 
 
-def read_made_with(path: Path) -> str | None:
-    """The models :func:`write_mask` wrote into a file."""
+def read_accepted(path: Path) -> Accepted | None:
+    """What :func:`write_mask` wrote into a file; None for one of another program."""
     with tifffile.TiffFile(path) as tif:
-        return (tif.shaped_metadata or ({},))[0].get("made_with")
+        about = (tif.shaped_metadata or ({},))[0]
+    names = [f.name for f in fields(Accepted)]
+    return (
+        Accepted(**{n: about[n] for n in names}) if set(names) <= set(about) else None
+    )
 
 
 def read_pixel_size(path: Path) -> PixelSize:
@@ -206,14 +227,26 @@ def mask_path(bundle: Path, annotation_id: str) -> Path:
     return bundle / "annotation_output" / f"{annotation_id}_mask.tif"
 
 
-def conflict_path(bundle: Path, annotation_id: str, session: int) -> Path:
-    """Where a mask is kept that lost to another session's upload of the same unit."""
-    return (
-        bundle
-        / "annotation_output"
-        / "conflicts"
-        / f"{annotation_id}_session{session}.tif"
-    )
+Beside = Literal["unsaved", "conflicts"]
+"""Folders for accepted outlines that are not the unit's: ones that wait to be saved
+(the unit has others, or some that may be half on OMERO), and ones that lost to outlines
+another session saved first."""
+
+
+def beside(
+    bundle: Path, folder: Beside, annotation_id: str, accepted: Accepted
+) -> Path:
+    """The file for outlines in such a folder; no other outlines get the same one."""
+    stamp = re.sub(r"\D", "", accepted.time)
+    return bundle / "annotation_output" / folder / f"{annotation_id}@{stamp}.tif"
+
+
+def all_beside(bundle: Path, folder: Beside) -> dict[str, list[Path]]:
+    """The files in such a folder, by unit."""
+    found: dict[str, list[Path]] = {}
+    for path in sorted((bundle / "annotation_output" / folder).glob("*@*.tif")):
+        found.setdefault(path.name.partition("@")[0], []).append(path)
+    return found
 
 
 def pixel_digest(pixels: np.ndarray) -> str:

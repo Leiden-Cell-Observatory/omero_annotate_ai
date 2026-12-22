@@ -8,6 +8,7 @@ import tifffile
 
 from omero_annotate_ai.bundle import (
     HOME_ENV,
+    Accepted,
     atomic_write,
     bundles_of,
     collect_masks,
@@ -17,7 +18,7 @@ from omero_annotate_ai.bundle import (
     mask_path,
     new_local_id,
     omero_bundle,
-    read_made_with,
+    read_accepted,
     read_pixel_size,
     read_tiff,
     server_slug,
@@ -148,15 +149,16 @@ class TestReadTiff:
 @pytest.mark.unit
 class TestMask:
     @pytest.mark.parametrize("made_with", ["cellpose4:zellen_ä.pt; microsam:x", None])
-    def test_a_mask_says_which_models_took_part(self, tmp_path, made_with):
+    def test_a_mask_says_what_accepting_it_meant(self, tmp_path, made_with):
         labels = np.arange(12, dtype=np.uint32).reshape(3, 4)
-        write_mask(tmp_path / "a.tif", labels, made_with)
-        assert read_made_with(tmp_path / "a.tif") == made_with
+        accepted = Accepted(3, "ab12", made_with)
+        write_mask(tmp_path / "a.tif", labels, accepted)
+        assert read_accepted(tmp_path / "a.tif") == accepted
         assert np.array_equal(tifffile.imread(tmp_path / "a.tif"), labels)
 
     def test_a_mask_of_another_program_says_nothing(self, tmp_path):
         tifffile.imwrite(tmp_path / "a.tif", np.zeros((3, 4)), metadata=None)
-        assert read_made_with(tmp_path / "a.tif") is None
+        assert read_accepted(tmp_path / "a.tif") is None
 
 
 @pytest.mark.unit

@@ -167,7 +167,8 @@ class FakeOmero(OmeroWrites):
 
     ``fail`` / ``crash`` map a call name (``label``, ``label_after``, ``roi``,
     ``roi_after``, ``table``, ``read``, ``cells``, ``delete``) to the 1-based call
-    number that fails with a ``ConnectionError`` / dies with :class:`Crash`.
+    number that fails with a ``ConnectionError`` / dies with :class:`Crash` (and so
+    does every later one: a dead process does not try again).
     ``retire`` moves a replaced label off its image, ``history`` adds events to the
     history and ``read_history`` reads them.
     ``*_after`` fire once the object exists on the server, i.e. the upload happened
@@ -234,7 +235,7 @@ class FakeOmero(OmeroWrites):
 
     def _call(self, name: str) -> None:
         self.calls[name] = self.calls.get(name, 0) + 1
-        if self.crash.get(name) == self.calls[name]:
+        if self.crash.get(name, self.calls[name] + 1) <= self.calls[name]:
             raise Crash(name)
         if self.fail.get(name) == self.calls[name]:
             raise ConnectionError(f"simulated {name} failure")

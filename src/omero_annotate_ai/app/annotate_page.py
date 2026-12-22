@@ -312,14 +312,18 @@ class AnnotatePage(Outlining):
         if image is None:
             return
 
-        def read() -> tuple[Sequence[Event], dict[str, str]]:
-            events, names = ts.history.of(image.annotation_id), dict[str, str]()
+        def read() -> tuple[Sequence[Event], Sequence[Event], dict[str, str]]:
+            history, names = ts.history, dict[str, str]()
+            events = history.of(image.annotation_id)
+            unsaved = history.unsaved(image.annotation_id)
             if not ts.is_local:
                 with contextlib.suppress(Exception):  # else as they log in
-                    names = full_names(ts.conn, {e.who for e in events})
-            return events, names
+                    names = full_names(ts.conn, {e.who for e in (*events, *unsaved)})
+            return events, unsaved, names
 
-        def show(found: tuple[Sequence[Event], dict[str, str]]) -> None:
+        def show(
+            found: tuple[Sequence[Event], Sequence[Event], dict[str, str]],
+        ) -> None:
             if self.image is image:
                 panel = HistoryPanel(*found, self)
                 panel.chosen.connect(self._go_back_to)

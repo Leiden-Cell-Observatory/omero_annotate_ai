@@ -17,7 +17,15 @@ logger = logging.getLogger(__name__)
 
 Stage = Literal["load", "annotate", "upload", "reconcile"]
 RepairKind = Literal[
-    "adopted", "uploaded", "reset", "divergent", "duplicate", "pruned", "excluded"
+    "adopted",
+    "uploaded",
+    "reset",
+    "divergent",
+    "duplicate",
+    "pruned",
+    "excluded",
+    "kept",  # outlines accepted here lost to somebody else's: detail is their file
+    "damaged",  # a mask that cannot be read was put aside: detail is the file
 ]
 
 
@@ -160,6 +168,8 @@ def log_events(event: Event) -> None:
             "duplicate",
             "reset",
             "excluded",
+            "kept",
+            "damaged",
         ):
             logger.warning("%s: %s %s", annotation_id, action, detail)
         case Progress():

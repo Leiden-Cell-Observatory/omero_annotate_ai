@@ -33,7 +33,9 @@ from qtpy.QtWidgets import (
 from ..bundle import home_dir
 from ..core.annotation_config import AnnotationConfig
 from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
+from ..events import Event, ReconcileAction, log_events
 from ..napari_plugin._workers import Worker, is_gone
+from ..session import NEEDS_REVIEW
 from . import parts, theme
 from .background import Background, JobLine
 from .explore_data import View
@@ -84,6 +86,50 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
         "the app.",
         details,
     )
+
+
+def left_over(events: list[Event], ts: Any) -> tuple[str, str]:
+    """What the user should know of the repair of a set that was opened, and details."""
+    names = {r.annotation_id: r.image_name for r in ts.rows}
+    waiting = {
+        r.annotation_id for r in ts.rows if (r.error or "").startswith(NEEDS_REVIEW)
+    }
+    actions = [e for e in events if isinstance(e, ReconcileAction)]
+    said: list[str] = []
+    for ids, text in (
+        (
+            {e.annotation_id for e in actions if e.action == "kept"},
+            "Somebody else changed {} before your outlines were saved. Theirs are used; "
+            "the others are on this computer, and the history of the image offers them.",
+        ),
+        (
+            {e.annotation_id for e in actions if e.action == "damaged"},
+            "A file with outlines of {} cannot be read and was put aside.",
+        ),
+        (
+            {e.annotation_id for e in actions if e.action == "divergent"},
+            "The files of {} on this computer are not those on OMERO, which are used.",
+        ),
+        (
+            waiting,
+            "Outlines of {} still wait to be uploaded: open the set again later.",
+        ),
+    ):
+        if ids:
+            shown = sorted(names[i] for i in ids)
+            if len(shown) > 3:
+                shown[2:] = [f"{len(shown) - 2:,} more images"]
+            head = ", ".join(shown[:-1])
+            said.append(text.format(f"{head} and {shown[-1]}" if head else shown[0]))
+    details = [
+        f"{names[e.annotation_id]}: {e.action} {e.detail}"
+        for e in actions
+        if e.action in ("kept", "damaged", "divergent")
+    ]
+    details += [
+        f"{r.image_name}: {r.error}" for r in ts.rows if r.annotation_id in waiting
+    ]
+    return " ".join(said), "\n".join(details)
 
 
 def _no_answer(exc: BaseException | None) -> bool:
@@ -273,16 +319,22 @@ class MainWindow(QMainWindow):
         conn, home = self.conn, self.home
         self._opening = True
         self.say(words)
+        events: list[Event] = []
 
         def open_it() -> TrainingSet:
             enter_group_of(conn, ref)
-            return TrainingSet.open(ref, conn, home=home, read_only=read_only)
+            ts = TrainingSet.open(
+                ref, conn, home=home, read_only=read_only, events=events.append
+            )
+            ts.events = log_events
+            return ts
 
         def opened(ts: TrainingSet) -> None:
             self._opening = False
             self.message.clear()
             if self.conn is not conn and needs_omero(ts.config):
                 return  # logged out meanwhile: it could not read an image
+            self.say(*left_over(events, ts))
             then(ts)
 
         def failed(exc: BaseException) -> None:

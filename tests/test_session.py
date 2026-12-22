@@ -8,7 +8,7 @@ import yaml
 
 from omero_annotate_ai import provenance
 from omero_annotate_ai.annotators import ScriptedAnnotator
-from omero_annotate_ai.bundle import conflict_path, file_digest, mask_path
+from omero_annotate_ai.bundle import all_beside, file_digest, mask_path
 from omero_annotate_ai.errors import Cancelled, TableWriteError
 from omero_annotate_ai.events import (
     BatchReleased,
@@ -458,8 +458,52 @@ class TestSaveAgain:
         session.flush()
 
         assert table.loc[at, "label_id"] == 999
-        kept = conflict_path(ts.bundle_dir, unit, session.session)
+        (kept,) = all_beside(ts.bundle_dir, "conflicts")[unit]
         assert (tifffile.imread(kept) == 1).all()
+
+    def test_a_correction_while_the_table_file_is_locked(self, tmp_path, monkeypatch):
+        """Another program has tracking_table.csv open for a moment (Excel)."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.save(batch, unit, self.mask(tmp_path, 1))
+        real, locked = ts.save_local_table, [True]
+
+        def save():
+            if locked:
+                locked.pop()
+                raise PermissionError("used by another process")
+            real()
+
+        monkeypatch.setattr(ts, "save_local_table", save)
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "failed"
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "revised"
+        assert self.uploaded(omero, ts, unit) == 2
+
+    def test_saved_elsewhere_while_ours_was_uploading(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        real, table = omero.upload_label, omero.tables[ts.table_id]
+
+        def upload(*args, **fields):
+            at = table.index[table["annotation_id"] == unit][0]
+            table.loc[at, ["processed", "label_id", "session"]] = [True, 999, 7]
+            return real(*args, **fields)
+
+        omero.upload_label = upload
+        assert session.save(batch, unit, self.mask(tmp_path, 1)) == "conflict"
+
+        at = table.index[table["annotation_id"] == unit][0]
+        assert table.loc[at, "label_id"] == 999
+        assert omero.uploads_per_tag() == {}  # ours is not left beside theirs
+        (kept,) = all_beside(ts.bundle_dir, "conflicts")[unit]
+        assert (tifffile.imread(kept) == 1).all()
+        assert session.annotated == 0
+
+    def test_the_last_table_row_is_written_at_the_end(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.save(batch, unit, self.mask(tmp_path, 1))
+        session.finish()
+        assert self.uploaded(omero, ts, unit) == 1
 
     def test_kept_masks_are_uploaded_when_the_set_is_opened(self, tmp_path):
         config, source, omero = omero_set(tmp_path, n_images=2)
@@ -474,8 +518,8 @@ class TestSaveAgain:
 
         again = reopen(ts, source, omero)
 
-        assert self.uploaded(omero, ts, one) == 1  # a correction stays in its file
-        assert (tifffile.imread(correction) == 2).all()
+        assert self.uploaded(omero, ts, one) == 2
+        assert not correction.exists()
         assert self.uploaded(omero, ts, two) == 3
         row = next(r for r in again.rows if r.annotation_id == two)
         assert (row.session, row.segmented_with) == (session.session, "cellpose")
@@ -647,7 +691,7 @@ class TestExclude:
 
         assert row.excluded and row.label_id is None
         assert not mask_path(pipeline.bundle_dir, row.annotation_id).exists()
-        reported = [e for e in events if getattr(e, "action", "") == "excluded"]
+        reported = [e for e in events if getattr(e, "action", "") == "duplicate"]
         if delete_fails:
             assert len(omero.labels) == 1 and len(reported) == 1
         else:
@@ -880,8 +924,8 @@ class TestReview:
         assert (row.label_id, row.roi_id, row.mask_digest) == before
         assert np.array_equal(tifffile.imread(mask), saved)
         assert omero.uploads_per_tag() == {ts.upload_tag(row.annotation_id): (1, 1)}
-        kept = list((ts.bundle_dir / "annotation_output" / "conflicts").iterdir())
-        assert len(kept) == 1 and tifffile.imread(kept[0])[0, 0] == 0
+        (kept,) = all_beside(ts.bundle_dir, "unsaved")[row.annotation_id]
+        assert tifffile.imread(kept)[0, 0] == 0
         assert not list(mask.parent.glob("*.previous.tif"))
 
     def test_ids_limit_the_review(self, tmp_path):

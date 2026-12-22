@@ -9,6 +9,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -28,6 +29,7 @@ from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
 from omero_annotate_ai.app.page import Page  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
 from omero_annotate_ai.app.window import sentence  # noqa: E402
+from omero_annotate_ai.bundle import Accepted, beside, write_mask  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero import certificates  # noqa: E402
 from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
@@ -37,7 +39,11 @@ from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
 from omero_annotate_ai.omero.tokens import SavedLogin  # noqa: E402
 from omero_annotate_ai.rows import rows_from_frame  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
-from tests.fakes import annotate, create_set, omero_set  # noqa: E402
+from tests.fakes import (  # noqa: E402
+    annotate,
+    create_set,
+    omero_set,
+)
 
 pytestmark = pytest.mark.napari
 
@@ -501,6 +507,23 @@ class TestOpenSet:
         qtbot.waitUntil(lambda: isinstance(window.page, OverviewPage), timeout=5000)
         window.open_set(ts.bundle_dir, review=True)
         qtbot.waitUntil(lambda: len(servers.opened) == 2, timeout=5000)
+
+    def test_outlines_that_lost_to_a_colleagues_are_said(self, qtbot, window, servers):
+        ts = servers.make()
+        annotate(ts)
+        unit = ts.rows[0].annotation_id
+        lost = Accepted(1, "what it replaced is gone")
+        write_mask(
+            beside(ts.bundle_dir, "unsaved", unit, lost),
+            np.full((16, 16), 7, np.uint32),
+            lost,
+        )
+        servers.omero.tables[ts.table_id]["session"] = 9
+        window.conn = servers.conn("a.org")
+        window.open_set(ts.table_id)
+        qtbot.waitUntil(lambda: isinstance(window.page, OverviewPage), timeout=5000)
+        said = window.message.text.text()
+        assert f"else changed {ts.rows[0].image_name} before your outlines" in said
 
     def test_a_set_that_cannot_be_opened_can_be_tried_again(
         self, qtbot, window, tmp_path

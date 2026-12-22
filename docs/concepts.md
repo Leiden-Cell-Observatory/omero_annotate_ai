@@ -147,7 +147,7 @@ in `made_with` when no model was recorded.
 With `storage: omero` the OMERO table is the shared record, so a set can be opened on any
 computer. Before napari shows a batch, the session **claims** its units in the table;
 other sessions skip claimed units, and a unit someone else saved first is never uploaded
-again (your mask is kept in `annotation_output/conflicts/`). Claims from your own earlier
+again (your mask is kept in `annotation_output/conflicts/`, and you are told). Claims from your own earlier
 runs on the same computer (after a crash or a dropped connection) never block you; other
 computers' claims expire after `workflow.claim_hours` (default 6).
 
@@ -169,7 +169,8 @@ Each training set has one folder on your disk, with the same layout in every mod
     ├── history.csv, history/         who did what, and earlier outlines
     ├── annotation.log                what each session did, with times
     ├── annotation_input/             images as annotated: <unit id>.tif
-    ├── annotation_output/            accepted masks: <unit id>_mask.tif
+    ├── annotation_output/            accepted masks: <unit id>_mask.tif; in unsaved/ those
+    │                                 not saved yet, in conflicts/ those somebody else beat
     ├── external_output/              masks from Cellpose or other tools, until collected
     ├── model_input/                  training channel(s), if different from the annotated one
     ├── candidates.csv                every image the set was chosen from, and why it was left out
@@ -179,7 +180,8 @@ Each training set has one folder on your disk, with the same layout in every mod
 Choose another home folder with the `OMERO_ANNOTATE_AI_HOME` environment variable or
 `home=` on `TrainingSet.create` / `TrainingSet.open`. Files are written atomically (a crash never
 leaves half a file), and micro-SAM works in a fresh folder for every batch, so masks
-always land on the image they were drawn on.
+always land on the image they were drawn on. Every mask names the session it was accepted in and
+the outlines it replaces, so opening the set again can save it as that person's work.
 
 Training data is written to a separate folder; see
 [Prepare training data](tutorials/training-data-prep.md). So is a copy for others,

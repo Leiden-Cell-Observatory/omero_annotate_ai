@@ -39,6 +39,10 @@ A front-end that lets the user go back and tries failed uploads again (the app) 
 whatever an earlier attempt left, also with a newer mask, and leaves no second copy
 on OMERO unless OMERO refuses to delete the old one (reported as a duplicate; it is not
 tried again). What cannot be saved is kept with :meth:`AnnotationSession.keep`.
+
+Every mask file says who accepted it, when, and which outlines it replaces
+(:class:`~omero_annotate_ai.bundle.Accepted`): opening the set saves what was accepted
+and not saved, as the work of that person.
 """
 
 from __future__ import annotations
@@ -56,13 +60,16 @@ import tifffile
 from . import claims
 from .annotators import Batch, BatchItem
 from .bundle import (
-    conflict_path,
+    Accepted,
+    beside,
     count_labels,
     file_digest,
     fresh_scratch,
     input_path,
     mask_path,
     pixel_digest,
+    read_accepted,
+    write_mask,
 )
 from .errors import Cancelled, ConnectionFailed
 from .events import (
@@ -213,12 +220,36 @@ def count_objects(mask_file: Path) -> int:
     return count_labels(np.asarray(tifffile.imread(mask_file)))
 
 
+def put_mask(source: Path, target: Path, accepted: Accepted) -> None:
+    """Move a mask to where the set keeps it, saying what accepting it meant."""
+    if source.resolve() == target.resolve():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if read_accepted(source) == accepted:  # it says so already: it is in the folder
+        source.replace(target)
+    else:
+        write_mask(target, np.asarray(tifffile.imread(source)), accepted)
+        source.unlink()
+
+
+def _saved_now(
+    training_set: TrainingSet, annotation: Row, mask_file: Path, accepted: Accepted
+) -> None:
+    """Step 2: the row says that the unit has the outlines in ``mask_file``."""
+    annotation.mask_digest = file_digest(mask_file)
+    annotation.mask_iscc = file_code(mask_file, mask=True)
+    annotation.n_objects = count_objects(mask_file)
+    annotation.session = accepted.session
+    if accepted.made_with is not None:
+        annotation.segmented_with = accepted.made_with
+    annotation.error = None
+    annotation.claimed_by = annotation.claimed_at = ""  # the table write releases it
+    annotation.mark_processed(training_set.annotation_type, accepted.time)
+    training_set.save_local_table()
+
+
 def commit_unit(
-    training_set: TrainingSet,
-    annotation: Row,
-    mask_source: Path,
-    session: int,
-    segmented_with: str | None = None,
+    training_set: TrainingSet, annotation: Row, mask_source: Path, accepted: Accepted
 ) -> bool:
     """Save one unit's mask: steps 1-3 of the write order (see the module docstring).
 
@@ -233,19 +264,8 @@ def commit_unit(
         delete_attempts(training_set, annotation, {annotation.mask_digest})
         annotation.label_id = annotation.roi_id = None
     target = mask_path(training_set.bundle_dir, annotation.annotation_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if Path(mask_source).resolve() != target.resolve():
-        shutil.move(mask_source, target)  # a rename when both are in the bundle
-    annotation.mask_digest = digest
-    annotation.mask_iscc = file_code(target, mask=True)
-    annotation.n_objects = count_objects(target)
-    annotation.session = session
-    if segmented_with is not None:
-        annotation.segmented_with = segmented_with
-    annotation.error = None
-    annotation.claimed_by = annotation.claimed_at = ""  # the table write releases it
-    annotation.mark_processed(annotation_type=training_set.annotation_type)
-    training_set.save_local_table()
+    put_mask(mask_source, target, accepted)
+    _saved_now(training_set, annotation, target, accepted)
     if training_set.is_local:
         training_set.events(UnitCommitted(annotation.annotation_id))
         return True
@@ -291,15 +311,18 @@ def review_unit(
     training_set: TrainingSet,
     annotation: Row,
     mask_source: Path,
-    session: int,
-    segmented_with: str | None = None,
+    accepted: Accepted,
+    failed: Collection[str] = (),
 ) -> Literal["revised", "unchanged", "failed"]:
-    """Save a reviewed mask: replace the unit's mask and uploads if it changed."""
+    """Save a reviewed mask: replace the unit's mask and uploads if it changed.
+
+    When that fails the unit stays as it was, and the correction waits in the folder
+    "unsaved" (:func:`~omero_annotate_ai.bundle.beside`). ``failed`` are the digests of
+    corrections earlier attempts may have left on OMERO.
+    """
     digest = file_digest(mask_source)
     target = mask_path(training_set.bundle_dir, annotation.annotation_id)
-    keep = conflict_path(training_set.bundle_dir, annotation.annotation_id, session)
     if annotation.error is not None:  # an earlier attempt failed: clear what it left
-        failed = {file_digest(keep)} if keep.exists() else set[str]()
         delete_attempts(training_set, annotation, {digest, *failed})
         annotation.error = None
     # A file from before another computer's correction is no saved mask any more.
@@ -309,29 +332,18 @@ def review_unit(
     ):
         if Path(mask_source).resolve() != target.resolve():
             Path(mask_source).unlink(missing_ok=True)
-        keep.unlink(missing_ok=True)
         return "unchanged"
-    target.parent.mkdir(parents=True, exist_ok=True)
     earlier = training_set.history.keep_mask(annotation.annotation_id, target)
-    shutil.move(mask_source, target)  # may come from another filesystem
+    put_mask(mask_source, target, accepted)
     before = annotation.model_copy()
-    annotation.mask_digest = digest
-    annotation.mask_iscc = file_code(target, mask=True)
-    annotation.n_objects = count_objects(target)
-    annotation.session = session
-    if segmented_with is not None:
-        annotation.segmented_with = segmented_with
-    annotation.error = None
-    annotation.claimed_by = annotation.claimed_at = ""
-    annotation.mark_processed(annotation_type=training_set.annotation_type)
-    training_set.save_local_table()
-    if training_set.is_local:
-        training_set.events(UnitCommitted(annotation.annotation_id))
-        return "revised"
-    pixels = np.asarray(tifffile.imread(target))
-    common = training_set.upload_fields(annotation)
     writes, conn = training_set.omero_writes, training_set.conn
     try:  # new uploads first: a crash leaves the old ones, never none
+        _saved_now(training_set, annotation, target, accepted)
+        if training_set.is_local:
+            training_set.events(UnitCommitted(annotation.annotation_id))
+            return "revised"
+        pixels = np.asarray(tifffile.imread(target))
+        common = training_set.upload_fields(annotation)
         annotation.label_id = writes.upload_label(
             conn, annotation.image_id, pixels, **common
         )
@@ -345,13 +357,15 @@ def review_unit(
         )
         training_set.save_local_table()
     except Exception as error:  # noqa: BLE001 - the old uploads stay valid
-        # The unit stays as it was: old mask, old uploads. The correction is kept as
-        # a conflict file, and a new label that did get uploaded is removed.
+        # The unit stays as it was: old mask, old uploads. The correction waits in a
+        # file of its own, and a new label that did get uploaded is removed.
         if annotation.label_id not in (None, before.label_id):
             with contextlib.suppress(Exception):
                 writes.delete_objects(conn, "FileAnnotation", [annotation.label_id])
-        keep.parent.mkdir(parents=True, exist_ok=True)
-        target.replace(keep)
+        unsaved = beside(
+            training_set.bundle_dir, "unsaved", annotation.annotation_id, accepted
+        )
+        put_mask(target, unsaved, accepted)
         if earlier is not None:
             earlier.replace(target)
         for name in (
@@ -363,13 +377,14 @@ def review_unit(
             "session",
             "segmented_with",
             "annotation_updated_at",
+            "claimed_by",
+            "claimed_at",
         ):
             setattr(annotation, name, getattr(before, name))
         annotation.error = f"{type(error).__name__}: {error}"
         training_set.save_local_table()
         training_set.events(UploadFailed(annotation.annotation_id, annotation.error))
         return "failed"
-    keep.unlink(missing_ok=True)  # an earlier attempt's, now replaced
     replace_uploads(training_set, annotation.annotation_id, before)
     training_set.events(
         UnitCommitted(annotation.annotation_id, annotation.label_id, annotation.roi_id)
@@ -415,6 +430,9 @@ class AnnotationSession:
         # Another one in the table means that another computer changed the unit. Not
         # only the last: a table write may succeed although it reported a failure.
         self._known: dict[str, set[int | None]] = {}
+        self._replaces: dict[str, str] = {}  # the mask digest a unit came with
+        self._failed: dict[str, set[str]] = {}  # digests of corrections not saved
+        self._held: set[str] = set()  # saved units claimed again (see hold())
         self._unwritten: set[str] = set()  # saved units whose table write failed
         self._made: dict[str, str | None] = {}  # the models that took part, by unit
         self._unreadable: set[str] = set()  # images that failed to load: tried last
@@ -424,8 +442,25 @@ class AnnotationSession:
             model, batch_size, kind="review" if review else "annotate", tool=tool
         )
         self.token = claims.token(self.session, training_set.user)
-        self.annotated = 0
         training_set.events(SessionStarted(self.session, len(self._pending())))
+
+    @property
+    def annotated(self) -> int:
+        """How many units this session saved."""
+        return len(self._counted)
+
+    def accepted(self, annotation_id: str, made_with: str | None = None) -> Accepted:
+        """What accepting outlines of a unit now means, for their file; ``made_with``
+        are the models that took part (``Row.segmented_with``)."""
+        return Accepted(self.session, self._replaces[annotation_id], made_with)
+
+    def _accepted(self, annotation_id: str, mask: Path, made: str | None) -> Accepted:
+        """What the file of a mask says, when this package wrote it; else as of now."""
+        folder = mask_path(self._set.bundle_dir, "").parent
+        said = read_accepted(mask) if folder in mask.parents else None
+        if said is not None and said.session == self.session:
+            return said
+        return self.accepted(annotation_id, made)
 
     def _pending(self, only: Collection[str] | None = None) -> list[Row]:
         hours = self._set.config.workflow.claim_hours
@@ -505,6 +540,8 @@ class AnnotationSession:
         self._handed_out.update(ids)
         for a in chosen:
             self._known[a.annotation_id] = {a.label_id if self.review else None}
+            digest = a.mask_digest if self.review else None
+            self._replaces[a.annotation_id] = digest or ""
         self._scratch[index] = scratch
         self._set.events(BatchPrepared(index, ids))
         return batch
@@ -543,22 +580,20 @@ class AnnotationSession:
         }
         for done, annotation_id in enumerate(todo, start=1):
             check_cancel(self._set, self._cancel, "upload")
-            row, mask = by_id[annotation_id], result[annotation_id]
+            row, mask = by_id[annotation_id], Path(result[annotation_id])
             proposed = (segmented_with or {}).get(annotation_id)
             self._made[annotation_id] = proposed
-            if self._saved_elsewhere(row, mask):
+            accepted = self._accepted(annotation_id, mask, proposed)
+            if self._saved_elsewhere(row, mask, accepted):
                 outcome["conflict"].append(annotation_id)
             elif self.review:
-                outcome[
-                    review_unit(self._set, row, mask, self.session, proposed)
-                ].append(annotation_id)
+                outcome[self._review(row, mask, accepted)].append(annotation_id)
             else:
-                ok = commit_unit(self._set, row, mask, self.session, proposed)
+                ok = commit_unit(self._set, row, mask, accepted)
                 outcome["revised" if ok else "failed"].append(annotation_id)
             waiting.discard(annotation_id)
             self._set.events(Progress("upload", done, len(todo)))
         committed = outcome["revised"]
-        self.annotated += len(set(committed) - self._counted)
         self._counted.update(committed)
         self._excluded.difference_update(committed)
         self._unclaim({*outcome["unchanged"], *outcome["failed"], *outcome["conflict"]})
@@ -567,7 +602,9 @@ class AnnotationSession:
 
         for i in committed:
             self._known[i].add(by_id[i].label_id)
-        self._record(committed, publish_config)
+        lost = self._record(committed, publish_config)
+        committed = [i for i in committed if i not in lost]
+        outcome["conflict"] += lost
         if not waiting:
             self._close(batch)
         return BatchReport(
@@ -577,7 +614,17 @@ class AnnotationSession:
             tuple(outcome["unchanged"]),
         )
 
-    def _saved_elsewhere(self, row: Row, mask_source: Path) -> bool:
+    def _review(
+        self, row: Row, mask: Path, accepted: Accepted
+    ) -> Literal["revised", "unchanged", "failed"]:
+        failed = self._failed.setdefault(row.annotation_id, set())
+        digest = file_digest(mask)
+        outcome = review_unit(self._set, row, mask, accepted, failed)
+        if outcome == "failed":
+            failed.add(digest)
+        return outcome
+
+    def _saved_elsewhere(self, row: Row, mask: Path, accepted: Accepted) -> bool:
         """Whether another session saved the unit first (OMERO sets; re-reads the row).
 
         If so the table's row is taken over and the mask is kept as a conflict file.
@@ -588,7 +635,7 @@ class AnnotationSession:
         theirs = self._set.current_rows([annotation_id]).get(annotation_id)
         if theirs is None or not self._is_theirs(theirs):
             return False
-        self._take_theirs(theirs, mask_source)
+        self._take_theirs(theirs, mask, accepted)
         return True
 
     def _is_theirs(self, current: Row) -> bool:
@@ -599,58 +646,62 @@ class AnnotationSession:
             return current.session != self.session
         return current.label_id not in self._known[current.annotation_id]
 
-    def _record(self, annotation_ids: Collection[str], publish_config: bool) -> None:
+    def _record(
+        self, annotation_ids: Collection[str], publish_config: bool
+    ) -> list[str]:
         """Record what was saved: the rows in the table, then in the history, then the
-        config."""
+        config. Returns the units another session saved meanwhile (see :meth:`flush`)."""
+        lost: list[str] = []
         if annotation_ids and not self._set.is_local:
-            self._write_table(annotation_ids)
+            self._unwritten.update(annotation_ids)
+            lost = self.flush()
             if publish_config:
                 self._set.publish_config()
         elif annotation_ids:
             self._note(annotation_ids)
         self._set.history.publish()
         self._set.save_config()
+        return lost
 
     def _note(self, annotation_ids: Collection[str]) -> None:
         rows = [a for a in self._set.rows if a.annotation_id in annotation_ids]
         self._set.history.note(rows, self._made)
 
-    def _write_table(self, annotation_ids: Collection[str]) -> None:
-        """Write the rows of saved units to the table, with those an earlier write
-        could not."""
-        earlier = bool(self._unwritten)
-        self._unwritten.update(annotation_ids)
-        if earlier:
-            self.flush()
-            return
-        self._set.write_table(
-            [a for a in self._set.rows if a.annotation_id in self._unwritten]
-        )
-        self._note(self._unwritten)
-        self._unwritten.clear()
+    def flush(self) -> list[str]:
+        """Write the table rows of what was saved, also those an earlier commit,
+        revision or exclusion could not (it raised ``TableWriteError``).
 
-    def flush(self) -> None:
-        """Write the table rows an earlier commit, revision or exclusion could not
-        (it raised ``TableWriteError``). A unit another computer saved since keeps
-        its row: the mask drawn here is kept as a conflict file.
+        The rows are read again first: a unit another session saved since, perhaps
+        while the upload here went on, keeps its row. The mask drawn here is then kept
+        as a conflict file and its upload deleted. Returns those units.
 
         Raises:
             TableWriteError: The table still cannot be written; call it again later.
         """
+        lost: list[str] = []
         if not self._unwritten:
-            return
+            return lost
         self._set.ensure_connected()
         for theirs in self._set.current_rows(sorted(self._unwritten)).values():
             row = self._row(theirs.annotation_id)
             row.claimed_by = row.claimed_at = ""  # refresh() may have read ours back
             if self._is_theirs(theirs):
                 mask = mask_path(self._set.bundle_dir, row.annotation_id)
-                self._take_theirs(theirs, None if row.excluded else mask)
+                if row.label_id != theirs.label_id:  # refresh() may have read it
+                    self._delete_uploads(row)
+                if row.excluded:
+                    self._take_theirs(theirs)
+                else:
+                    accepted = self._accepted(row.annotation_id, mask, None)
+                    self._take_theirs(theirs, mask, accepted)
                 self._unwritten.discard(row.annotation_id)
+                self._counted.discard(row.annotation_id)
+                lost.append(row.annotation_id)
         if self._unwritten:
             self._set.write_table([self._row(i) for i in self._unwritten])
             self._note(self._unwritten)
             self._unwritten.clear()
+        return lost
 
     def save(
         self,
@@ -695,47 +746,52 @@ class AnnotationSession:
     ) -> Path:
         """Keep a mask that could not be saved in the set's folder; needs no OMERO.
 
-        Opening the set again uploads it. A correction of a saved unit is kept next to
-        it as a conflict file instead: the saved mask stays. Returns where it is.
+        Opening the set again saves it, unless somebody else changed the unit by then.
+        Returns where it is.
         """
-        row = self._row(annotation_id)
-        bundle, digest = self._set.bundle_dir, file_digest(mask)
-        if row.processed and not row.excluded and row.mask_digest != digest:
-            target = conflict_path(bundle, annotation_id, self.session)
-        else:
-            target = mask_path(bundle, annotation_id)
-            if row.mask_digest not in (None, digest) and target.exists():
-                # An earlier attempt with another mask, perhaps uploaded in part: kept
-                # until opening the set has found out (see reconcile).
-                earlier = conflict_path(bundle, annotation_id, self.session)
-                earlier.parent.mkdir(parents=True, exist_ok=True)
-                target.replace(earlier)
-            if row.mask_digest != digest:
-                row.stamp()
-            row.mask_digest, row.session = digest, self.session
-            row.segmented_with = segmented_with or row.segmented_with
-            if not self._set.is_local and row.label_id is None:
-                row.processed = False
-                row.annotation_type = self._set.annotation_type  # was perhaps excluded
-                row.error = row.error or "not uploaded yet"
-        if Path(mask).resolve() != target.resolve():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(mask, target)
+        row, bundle = self._row(annotation_id), self._set.bundle_dir
+        accepted = self._accepted(annotation_id, mask, segmented_with)
+        target = mask_path(bundle, annotation_id)
+        others = target.exists() and target.resolve() != mask.resolve()
+        if others or (row.processed and not row.excluded):
+            target = beside(bundle, "unsaved", annotation_id, accepted)
+        put_mask(mask, target, accepted)
+        if not self._set.is_local and row.label_id is None:
+            row.processed = False
+            row.annotation_type = self._set.annotation_type  # was perhaps excluded
+            row.error = row.error or "not uploaded yet"
         self._set.save_local_table()
         return target
 
-    def _take_theirs(self, theirs: Row, mask_source: Path | None) -> None:
+    def hold(self, annotation_id: str) -> bool:
+        """Claim a saved unit again: the annotator went back to it and may change it.
+        False: a colleague is changing it right now."""
+        if self._set.is_local:
+            return True
+        self._set.ensure_connected()
+        if claims.claim(self._set, self.token, [annotation_id], 1, annotated=True):
+            self._held.add(annotation_id)
+            return True
+        hours = self._set.config.workflow.claim_hours
+        row = self._set.current_rows([annotation_id])[annotation_id]
+        return not claims.held_by_other(
+            row.claimed_by, row.claimed_at, self.token, hours
+        )
+
+    def _take_theirs(
+        self, theirs: Row, mask: Path | None = None, accepted: Accepted | None = None
+    ) -> None:
         """Adopt another session's save of a unit; keep ours (None: we excluded it)
         as a conflict file."""
         annotation_id = theirs.annotation_id
-        keep = conflict_path(self._set.bundle_dir, annotation_id, self.session)
-        if mask_source is not None:
-            keep.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(mask_source, keep)
+        keep = None
+        if mask is not None and accepted is not None:
+            keep = beside(self._set.bundle_dir, "conflicts", annotation_id, accepted)
+            put_mask(mask, keep, accepted)
         rows = self._set.rows
         rows[[r.annotation_id for r in rows].index(annotation_id)] = theirs
         self._set.save_local_table()
-        if mask_source is not None:
+        if keep is not None:
             self._set.events(UnitConflict(annotation_id, str(keep)))
 
     @property
@@ -791,25 +847,25 @@ class AnnotationSession:
             ValueError: The unit was not handed out and saved in this session.
         """
         self._set.ensure_connected()
-        row = self._saved_row(annotation_id)
-        if not self._set.is_local:
-            theirs = self._set.current_rows([annotation_id]).get(annotation_id)
-            if theirs is not None and self._is_theirs(theirs):
-                self._unwritten.discard(annotation_id)
-                self._take_theirs(theirs, Path(mask))
-                return "conflict"
-        outcome = review_unit(self._set, row, Path(mask), self.session, segmented_with)
-        if outcome == "revised":
+        row, mask = self._saved_row(annotation_id), Path(mask)
+        accepted = self._accepted(annotation_id, mask, segmented_with)
+        if self._saved_elsewhere(row, mask, accepted):
+            self._unwritten.discard(annotation_id)
+            return "conflict"
+        outcome = self._review(row, mask, accepted)
+        saved = outcome == "revised"
+        if saved:
             self._made[annotation_id] = segmented_with
             self._known[annotation_id].add(row.label_id)
-            if annotation_id not in self._counted:  # a review first left unchanged
-                self._counted.add(annotation_id)
-                self.annotated += 1
-        elif annotation_id in self._unwritten:
-            self.flush()
+            self._counted.add(annotation_id)  # a review may have left it unchanged
+        elif annotation_id in self._unwritten and annotation_id in self.flush():
+            return "conflict"
         if outcome == "unchanged":
             self._set.history.check([annotation_id], self.session)
-        self._record([annotation_id] if outcome == "revised" else [], publish_config)
+        if annotation_id in self._record(
+            [annotation_id] if saved else [], publish_config
+        ):
+            return "conflict"
         return outcome
 
     def exclude(
@@ -860,22 +916,24 @@ class AnnotationSession:
         for annotation_id in todo:
             row = rows[position[annotation_id]]
             if not self._set.is_local:
-                self._delete_partial_upload(row)
+                self._delete_uploads(row)
             row.mark_excluded(self.session)
             # A mask left by an earlier failed upload would be taken for this unit's.
             mask_path(self._set.bundle_dir, annotation_id).unlink(missing_ok=True)
             waiting.discard(annotation_id)
         self._excluded.update(todo)
         self._set.save_local_table()
-        self._record(todo, publish_config)
+        lost = self._record(todo, publish_config)
+        todo = [i for i in todo if i not in lost]
         for annotation_id in todo:
             self._set.events(UnitExcluded(annotation_id))
         if not waiting:
             self._close(batch)
         return tuple(todo)
 
-    def _delete_partial_upload(self, row: Row) -> None:
-        """Delete what an earlier failed commit of ``row`` uploaded (label, no ROI).
+    def _delete_uploads(self, row: Row) -> None:
+        """Delete what this session uploaded of ``row`` and is not to be kept: of an
+        earlier failed commit, or of a unit another session saved meanwhile.
 
         A failed delete is reported, not fatal: the upload stays tagged on OMERO.
         """
@@ -889,8 +947,8 @@ class AnnotationSession:
                 self._set.events(
                     ReconcileAction(
                         row.annotation_id,
-                        "excluded",
-                        f"{kind} {object_id} of a failed upload not deleted: {error}",
+                        "duplicate",
+                        f"{kind} {object_id} is not used and not deleted: {error}",
                     )
                 )
 
@@ -930,6 +988,15 @@ class AnnotationSession:
         if self._finished:
             return self.annotated
         self._finished = True
+        with contextlib.ExitStack() as at_the_end:  # whatever fails before
+            at_the_end.callback(self._end, note, status)
+            self.flush()  # e.g. the connection was lost at the last table row
+        return self.annotated
+
+    def _end(
+        self, note: str | None, status: Literal["finished", "interrupted"]
+    ) -> None:
+        self._unclaim(self._held)
         for index, scratch in list(self._scratch.items()):  # still-open batches
             self._unclaim(self._open.pop(index, set()))
             shutil.rmtree(scratch, ignore_errors=True)
@@ -941,4 +1008,3 @@ class AnnotationSession:
         self._set.end_session(self.session, self.annotated, note, status)
         self._set.events(SessionFinished(self.session, self.annotated, note))
         self._log.close()
-        return self.annotated

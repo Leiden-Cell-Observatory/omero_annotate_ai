@@ -256,7 +256,7 @@ class TestInterrupted:
 
     CALLS = ("label", "label_after", "roi", "roi_after", "table", "history")
 
-    @pytest.mark.parametrize("call", [*CALLS[1:], "history_after", "retire", "delete"])
+    @pytest.mark.parametrize("call", [*CALLS, "history_after", "retire", "delete"])
     def test_a_crash_while_correcting(self, tmp_path, call):
         ts, source, omero = make(tmp_path)
         annotate(ts)
@@ -278,21 +278,6 @@ class TestInterrupted:
         other = reopen(ts, source, omero, home=tmp_path / "other")
         assert told(other) == told(again)
 
-    def test_a_correction_that_never_left_this_computer(self, tmp_path):
-        """OMERO's outlines stay the current ones, and the correction stays a file."""
-        ts, source, omero = make(tmp_path)
-        annotate(ts)
-        omero.crash = {"label": omero.calls["label"] + 1}
-        with pytest.raises(Crash):
-            correct(ts, 7)
-        again = reopen(ts, source, omero)
-        assert told(again) == [("drawn", "tester", True)]
-        lost = pixel_digest(outlines(7))
-        assert again.history.mask(ts.rows[0].annotation_id, lost) is not None
-        correct(again, 8)
-        assert told(again) == [("drawn", "tester", True), ("changed", "tester", True)]
-        assert again.history.mask(ts.rows[0].annotation_id, lost) is not None
-
     @pytest.mark.parametrize("call", CALLS)
     def test_a_crash_while_drawing(self, tmp_path, call):
         ts, source, omero = make(tmp_path)
@@ -304,16 +289,17 @@ class TestInterrupted:
         assert told(again) == [("drawn", "tester", True)]
 
     @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
-    def test_a_correction_that_failed_is_no_event(self, tmp_path, call):
+    def test_a_correction_that_failed_is_an_event_once_it_is_saved(
+        self, tmp_path, call
+    ):
         ts, source, omero = make(tmp_path)
         annotate(ts)
         omero.fail = {call: omero.calls.get(call, 0) + 1}
         assert correct(ts, 7) == "failed"
+        assert told(ts) == [("drawn", "tester", True)]
         again = reopen(ts, source, omero)
-        assert told(again) == [("drawn", "tester", True)]
-        assert np.array_equal(
-            again.saved_mask(again.rows[0]), ts.saved_mask(ts.rows[0])
-        )
+        assert told(again) == [("drawn", "tester", True), ("changed", "tester", True)]
+        assert np.array_equal(again.saved_mask(again.rows[0]), outlines(7))
 
     @pytest.mark.parametrize("call", ["history", "history_after"])
     def test_what_could_not_be_shared_goes_along_later(self, tmp_path, call):

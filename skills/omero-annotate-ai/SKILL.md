@@ -144,9 +144,11 @@ under `~/omero_annotate_ai/local/`. Not in the app: volumes, training on several
   set's `config.yaml` as a template remove `identity` and `sessions`. Pass the table ID
   as an int: a string is taken as a folder (`No training set in 12345`).
 - **Opening repairs.** `open` compares the OMERO table, local CSV and mask files and
-  adopts tagged uploads, uploads what is missing, marks pixel mismatches `needs review:`
-  (skipped by sessions until you delete the wrong copy). It also marks this computer's
-  unfinished sessions `interrupted` and releases its own claims.
+  adopts tagged uploads and uploads what was accepted here and not saved (corrections too),
+  credited to who accepted it. If somebody else changed the unit since, theirs stays and the
+  mask goes to `annotation_output/conflicts/` (`ts.history.unsaved(id)`, `ts.restore(id,
+  digest)`). It also marks this computer's unfinished sessions `interrupted` and releases its
+  own claims.
 - **When OMERO is written** (`storage: omero`): at `create` the tracking table (title =
   `name`, linked to every container) and `annotation_config_table_<id>.yaml` on the
   primary container. When a napari window closes, per unit: label TIFF on the image,

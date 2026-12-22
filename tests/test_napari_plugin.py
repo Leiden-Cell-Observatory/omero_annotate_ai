@@ -14,7 +14,7 @@ pytest.importorskip("pytestqt")
 
 from omero_annotate_ai.napari_plugin._workers import Embedding  # noqa: E402
 from omero_annotate_ai.trainingset import summarize  # noqa: E402
-from tests.fakes import annotate, create_set, omero_set  # noqa: E402
+from tests.fakes import annotate, create_set, omero_set, reopen  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -575,18 +575,23 @@ class TestDock:
     ):
         from datetime import UTC, datetime
 
-        from omero_annotate_ai.session import NEEDS_REVIEW
-
         ts, source, omero, home = _make_set(tmp_path, "omero", n_images=3)
+        anna = reopen(ts, source, omero, user="anna", home=home)
+        waiting = ts.rows[1].annotation_id
+        session = anna.start_session(ids=[waiting])  # she could not upload it
+        session.next_batch()
+        mask = tmp_path / "mask.tif"
+        tifffile.imwrite(mask, np.ones((16, 16), np.uint16))
+        session.keep(waiting, mask)
+        session.finish()
+        omero.fail = {"label": omero.calls.get("label", 0) + 1}
         table = omero.tables[ts.table_id]
         table.loc[0, "claimed_by"] = "1@someone/elsewhere"
         table.loc[0, "claimed_at"] = datetime.now(UTC).isoformat()
-        ts.rows[1].error = NEEDS_REVIEW + "the local mask differs"
-        ts.save_local_table()
         widget, _, _ = make_dock(home, source, omero, conn=omero.conn())
         _start(widget, qtbot)
 
-        assert "1 image(s) need review" in widget.notice.text()
+        assert "1 image(s) are skipped" in widget.notice.text()
         assert "another computer" in widget.notice.text()
         assert widget._batch is not None
         shown = {item.annotation_id for item in widget._batch.items}

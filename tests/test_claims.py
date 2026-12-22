@@ -48,8 +48,7 @@ def two_computers(tmp_path, on, n_images=3, events_b=None):
     on("a")
     a = create_set(config, source, omero, tmp_path / "a")
     on("b")
-    b = reopen(a, source, omero, events_b)
-    b.home = tmp_path / "b"
+    b = reopen(a, source, omero, events_b, home=tmp_path / "b")
     return a, b, source, omero
 
 
@@ -196,7 +195,7 @@ class TestTwoComputers:
         omero.crash = {}
 
         on("b")  # another computer: the claims are live, the units skipped
-        b = reopen(a, source, omero, events_b)
+        b = reopen(a, source, omero, events_b, home=tmp_path / "b")
         held = next(e for e in events_b if isinstance(e, ClaimsHeld))
         assert held.units == 2 and held.holders == ("tester/a",)
         assert b.start_session().next_batch() is None
@@ -205,7 +204,8 @@ class TestTwoComputers:
         on("a")  # the same computer releases its leftovers when opening
         events_a = []
         a2 = reopen(a, source, omero, events_a)
-        assert any(isinstance(e, ClaimsReleased) and e.units == 2 for e in events_a)
+        assert any(isinstance(e, ClaimsReleased) and e.units == 1 for e in events_a)
+        assert table(omero, a)["processed"].sum() == 1  # the other one it saves
         assert (table(omero, a)["claimed_by"] == "").all()
         assert a2.config.sessions[0].status == "interrupted"
 
@@ -384,6 +384,25 @@ class TestConcurrentWrites:
         assert sessions["anna"] != sessions["ben"]
         published = omero.read_config(None, ts.table_id).sessions
         assert {s.user: s.id for s in published if s.user in sessions} == sessions
+
+    def test_an_image_gone_back_to_is_held_again(self, tmp_path, on):
+        a, b, _, omero = two_computers(tmp_path, on, n_images=1)
+        (unit,) = [r.annotation_id for r in a.rows]
+        on("a")
+        session = a.start_session()
+        batch = session.next_batch()
+        session.commit(batch, masks_for(batch))
+        assert not table(omero, a).loc[unit, "claimed_by"]
+        assert session.hold(unit)
+        on("b")
+        theirs = b.start_session(review=True)
+        assert theirs.next_batch() is None
+        on("a")
+        session.finish()
+        on("b")
+        assert theirs.next_batch() is not None
+        on("a")
+        assert not a.start_session(review=True).next_batch()
 
     def test_counts_raised_elsewhere_are_not_reverted(self, tmp_path, on):
         config, source, omero = omero_set(tmp_path, n_images=6)

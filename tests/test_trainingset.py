@@ -19,7 +19,13 @@ from omero_annotate_ai.errors import (
     WrongServer,
 )
 from omero_annotate_ai.trainingset import TrainingSet, summarize
-from tests.fakes import FakeImageSource, annotate, create_set, omero_set, reopen
+from tests.fakes import (
+    FakeImageSource,
+    annotate,
+    create_set,
+    omero_set,
+    reopen,
+)
 
 pytestmark = pytest.mark.unit
 

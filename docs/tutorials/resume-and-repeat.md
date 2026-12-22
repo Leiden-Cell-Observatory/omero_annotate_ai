@@ -81,6 +81,8 @@ session takes those units straight away, and opening the set releases them.
 
 If a claim expired and someone else saved the unit first, your mask is not uploaded
 over theirs: it is kept in `annotation_output/conflicts/` and the session reports it.
+`ts.history.unsaved(unit_id)` lists such masks and `ts.restore(unit_id, digest)` makes one
+the current mask after all.
 Local sets (`storage: local`) have no claims; their folder belongs to one computer.
 
 ### What resuming repairs
@@ -93,7 +95,9 @@ and the mask files for every unit and finishes the job:
 
 - uploads the table never recorded are found by their tag and adopted, never uploaded
   a second time;
-- masks saved locally but not uploaded are uploaded;
+- masks accepted here but not saved, corrections too, are uploaded as the work of whoever
+  accepted them, unless somebody else changed the unit since: then theirs stays and yours is
+  kept (event `kept`);
 - a unit whose upload failed is tried again (the error is kept in the local
   `tracking_table.csv`, column `error`).
 

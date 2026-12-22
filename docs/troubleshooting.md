@@ -82,9 +82,10 @@ The run carries on with the next unit; the failed one stays unannotated and its 
 in the `error` column of the set's `tracking_table.csv`. Resume the set to try again.
 
 **Resuming says a unit "needs review".**
-Its mask in your folder and its label file on OMERO differ. Delete the one that is wrong
-and resume again; see
-[Pixel checks](tutorials/resume-and-repeat.md#pixel-checks).
+Sessions skip it, because it has outlines already: of somebody else who works on this computer
+and whose upload failed, or uploaded from another computer a moment before yours. Open the set
+again when OMERO can be reached; that uploads the first, and takes over the second and keeps
+yours in `annotation_output/conflicts/`.
 
 **"N units are being annotated elsewhere (skipped)".**
 Another computer claimed those units for its current session. They come back when that
@@ -92,8 +93,10 @@ session saves or releases them, or after `workflow.claim_hours` (default 6) if i
 quiet. Claims left by your own earlier runs on this computer never block you.
 
 **A mask ended up in `annotation_output/conflicts/`.**
-Someone else saved that unit first, so yours was not uploaded. Compare the two and, if
-yours is better, use `ts.review()` on that unit.
+Someone else saved that unit first, so yours was not uploaded. To use yours after all, open the
+image in the app, *Who drew this, and earlier outlines*, *Go back to these*; in Python
+`ts.restore(unit_id, digest)` with a digest from `ts.history.unsaved(unit_id)`. A file that ends
+in `.damaged` could not be read, for example after a power cut.
 
 **"Not enough images" when starting.**
 `train_n + validate_n + test_n` is larger than the number of images in the container

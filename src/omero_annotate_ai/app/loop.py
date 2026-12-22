@@ -4,8 +4,8 @@
 :class:`AnnotateLoop` stands between the annotate screen and the core's
 :class:`~omero_annotate_ai.session.AnnotationSession`. It guards what the user drew:
 
-- **Accept writes the outlines to this computer before anything else happens**, for a
-  new image to the file from which opening the set again uploads them. If that write
+- **Accept writes the outlines to this computer before anything else happens**, with who
+  accepted them, to a file from which opening the set again saves them. If that write
   fails the image stays on screen.
 - **Saving never holds up the next image.** Images are asked for one at a time, up to
   ``batch_size`` ahead, and an accepted one waits its turn to be uploaded. The IO
@@ -36,10 +36,11 @@ import numpy as np
 from qtpy.QtCore import QObject, QTimer, Signal
 
 from ..bundle import (
-    conflict_path,
+    Accepted,
+    beside,
     mask_path,
     pixel_digest,
-    read_made_with,
+    read_accepted,
     read_tiff,
     write_mask,
 )
@@ -120,7 +121,7 @@ class _Job:
     image: _Image
     labels: np.ndarray | None = None
     path: Path = Path()
-    segmented_with: str | None = None
+    accepted: Accepted | None = None
     attempts: int = 0
     due: float = 0.0
     # Set on the IO worker by _io_save:
@@ -193,7 +194,6 @@ class AnnotateLoop(QObject):
         self._exhausted = self._told_finished = False
         self._failed_loads = 0
         self._load_due = 0.0
-        self._serial = 0  # of the files of corrections
         self._count = 0  # as last emitted with `unsaved`
         self._told_unsaved = False
         self._timer = QTimer(self)
@@ -258,12 +258,14 @@ class AnnotateLoop(QObject):
             self._advance()  # accepted before, and not changed since
             return
         replaced = self._jobs.get(image.id)
-        if image.saved or image.tried:
-            path = self._correction_path(image)
-        else:  # where opening the set again finds it
+        assert self._session is not None
+        accepted = self._session.accepted(image.id, segmented_with)
+        if image.saved or image.tried:  # never a file the IO worker may be reading
+            path = beside(self._ts.bundle_dir, "unsaved", image.id, accepted)
+        else:
             path = mask_path(self._ts.bundle_dir, image.id)
         try:
-            write_mask(path, labels, segmented_with)
+            write_mask(path, labels, accepted)
         except Exception as exc:  # noqa: BLE001 - told; nothing is lost, it stays on screen
             logger.exception("Could not write %s", path)
             self.problem.emit(
@@ -277,7 +279,7 @@ class AnnotateLoop(QObject):
             if replaced.path != path:
                 self._drop_file(replaced)
         image.labels, image.state = labels, "accepted"
-        self._jobs[image.id] = _Job(image, labels, path, segmented_with)
+        self._jobs[image.id] = _Job(image, labels, path, accepted)
         self._go_on()
 
     def skip(self, draft: np.ndarray | None = None) -> None:
@@ -336,6 +338,25 @@ class AnnotateLoop(QObject):
         if self._on_screen and self._at is not None:
             self._keep_draft(self._at, draft)
         self._show(earlier[-1])
+        if earlier[-1].saved:
+            self._hold(earlier[-1])
+
+    def _hold(self, image: _Image) -> None:
+        """Keep a saved image from colleagues again: it may be changed now."""
+        session = self._session
+        assert session is not None
+
+        def held(free: bool) -> None:
+            if not free and self._at is image and not self._closed:
+                self.problem.emit(
+                    f"Somebody else is changing the outlines of {image.name} right now. "
+                    "If they save first, yours are kept in a file on this computer.",
+                    "",
+                )
+
+        self._io.run(  # without a connection: found out when it is saved
+            lambda: session.hold(image.id), held, lambda _: None
+        )
 
     def close(self, note: str | None = None, interrupted: bool = False) -> None:
         """End the session: save what still waits, hand back the images not done.
@@ -552,7 +573,8 @@ class AnnotateLoop(QObject):
             with contextlib.suppress(Exception):
                 if left.exists():
                     labels = read_tiff(left, lambda: item.pixels.size)
-                    made_with = read_made_with(left)
+                    accepted = read_accepted(left)
+                    made_with = None if accepted is None else accepted.made_with
             if labels is not None and labels.shape != item.pixels.shape[:2]:
                 labels = None
         name, well, condition = item.annotation_id, "", ""
@@ -624,14 +646,6 @@ class AnnotateLoop(QObject):
 
     # --- saving -----------------------------------------------------------------------
 
-    def _correction_path(self, image: _Image) -> Path:
-        """Where a correction waits: next to the saved outlines, which stay until it is
-        saved, and never a file the IO worker may be reading."""
-        assert self._session is not None
-        self._serial += 1
-        path = conflict_path(self._ts.bundle_dir, image.id, self._session.session)
-        return path.with_name(f"{path.stem}_{self._serial}.tif")
-
     def _save(self, job: _Job) -> None:
         del self._jobs[job.image.id]
         self._saving, job.image.tried = job, True
@@ -650,10 +664,14 @@ class AnnotateLoop(QObject):
                     session.flush()
                     job.outcome = "excluded"
             else:
+                assert job.accepted is not None
                 if not job.path.exists():  # a failed attempt moved it
-                    write_mask(job.path, job.labels, job.segmented_with)
+                    write_mask(job.path, job.labels, job.accepted)
                 job.outcome = session.save(
-                    image.batch, image.id, job.path, segmented_with=job.segmented_with
+                    image.batch,
+                    image.id,
+                    job.path,
+                    segmented_with=job.accepted.made_with,
                 )
         except Exception as exc:  # noqa: BLE001 - told, and tried again
             logger.exception("Could not save %s", image.id)
@@ -724,7 +742,7 @@ class AnnotateLoop(QObject):
 
     def _tell_theirs(self, job: _Job) -> None:
         image, bundle = job.image, self._ts.bundle_dir
-        if job.labels is None:
+        if job.accepted is None:
             self.problem.emit(
                 f"{image.name} was done on another computer meanwhile. That is kept.",
                 "",
@@ -738,7 +756,7 @@ class AnnotateLoop(QObject):
                 f"{job.details}\nYours: {mask_path(bundle, image.id)}",
             )
             return
-        kept = conflict_path(bundle, image.id, self._session.session)
+        kept = beside(bundle, "conflicts", image.id, job.accepted)
         self.problem.emit(
             f"{image.name} was saved on another computer first. Those outlines are "
             "kept; yours are in a file on this computer (Copy details).",
@@ -802,16 +820,11 @@ class AnnotateLoop(QObject):
             if job.outcome != "failed":
                 continue
             ended.kept.append(job)
-            if job.labels is not None:
+            if job.labels is not None and job.accepted is not None:
                 try:
                     if not job.path.exists():
-                        write_mask(job.path, job.labels, job.segmented_with)
-                    job.path = session.keep(
-                        job.image.id, job.path, segmented_with=job.segmented_with
-                    )
-                    job.marked = job.path != mask_path(
-                        self._ts.bundle_dir, job.image.id
-                    )
+                        write_mask(job.path, job.labels, job.accepted)
+                    job.path = session.keep(job.image.id, job.path)
                 except Exception:  # noqa: BLE001 - it stays in the file it is in
                     logger.exception("Could not file %s", job.path)
         for batch in batches:  # finish() does this too, but stops at the first error
@@ -829,7 +842,6 @@ class AnnotateLoop(QObject):
         for job in ended.theirs:
             self._tell_theirs(job)
         outlines = [j for j in ended.kept if j.labels is not None and not j.uploaded]
-        fixes = [j for j in outlines if j.marked]
         details = "\n".join(
             [f"{j.image.name}: {j.path}\n{j.details}" for j in outlines]
             + (
@@ -841,21 +853,15 @@ class AnnotateLoop(QObject):
         if outlines and self._ts.is_local:
             self.problem.emit(
                 f"The outlines of {count(len(outlines), 'image')} could not be saved in the "
-                "set. They are in files on this computer (Copy details).",
+                "set. They are safe on this computer: open the set again, and they are "
+                "saved.",
                 details,
             )
-        elif len(outlines) > len(fixes):
+        elif outlines:
             self.problem.emit(
-                f"The outlines of {count(len(outlines) - len(fixes), 'image')} could not be "
+                f"The outlines of {count(len(outlines), 'image')} could not be "
                 "uploaded. They are safe on this computer: open the set again here "
                 "when OMERO can be reached, and they are uploaded.",
-                details,
-            )
-        elif fixes:
-            self.problem.emit(
-                f"Your corrections of {count(len(fixes), 'image')} could not be uploaded. The "
-                "earlier outlines stay; yours are in files on this computer (Copy "
-                "details).",
                 details,
             )
         elif ended.kept or ended.problem is not None:

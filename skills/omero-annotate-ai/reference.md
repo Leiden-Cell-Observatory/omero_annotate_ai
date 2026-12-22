@@ -188,7 +188,8 @@ annotation.log                 per session: batches, saved units, failed uploads
 annotation_input/{id}.tif      image as annotated (native dtype)
 model_input/{id}.tif           training channel(s), only if input_channels != label_channel
 annotation_output/{id}_mask.tif accepted masks only
-annotation_output/conflicts/{id}_session{n}.tif   masks that lost to another computer
+annotation_output/unsaved/{id}@{time}.tif     accepted corrections until they are saved
+annotation_output/conflicts/{id}@{time}.tif   masks that lost to somebody else's; *.damaged: unreadable
 external_output/               masks from external tools, until collect_masks
 well_matching.csv              Zarr: wells seen, matched, metadata
 .scratch/s{session}-b{batch}/  one batch's micro-SAM masks and embeddings; removed after
@@ -226,11 +227,13 @@ Read with `omero_annotate_ai.omero.omero_functions.read_tracking_table(conn, tab
 `<home>/<server>/<table_id>_*` if present, else the config on OMERO. Then per unit
 (`src/omero_annotate_ai/reconcile.py`): adopt uploads carrying the unit's tag, upload what is missing, verify
 IDs only the CSV has, reset units marked done with no mask and no IDs, finish an
-interrupted review (keep the newer tagged upload). A local mask whose pixels differ from
-the upload gets `error: needs review: ...` and is skipped; delete the local mask (keep
-OMERO's) or the label file on OMERO (keep yours), then open again. Duplicate tagged
-uploads are reported; `prune_duplicates=True` deletes the later copies. Idempotent.
-Local sets have no repair step. Before 0.5 resume meant reloading the auto-saved YAML;
+interrupted review (keep the newer tagged upload). Masks accepted here say in their TIFF
+description which session accepted them, when, and the digest they replace: they are saved
+unless somebody else changed the unit since, then moved to `conflicts/` (event `kept`).
+`error: needs review: ...`: another person's mask waits here or on OMERO; sessions skip the
+unit, opening again resolves it. Duplicate tagged uploads are reported;
+`prune_duplicates=True` deletes the later copies. Idempotent. Local sets are repaired the
+same way, without OMERO. Before 0.5 resume meant reloading the auto-saved YAML;
 that no longer exists.
 
 ## Review and exclude

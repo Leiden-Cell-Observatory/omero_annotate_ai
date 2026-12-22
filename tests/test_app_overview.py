@@ -586,12 +586,13 @@ class TestWhatOneMayDo:
         window.conn = shared.omero.conn("chris")
         real = type(shared.ben).open
 
-        def opened(ref, conn, *, home, read_only):
+        def opened(ref, conn, *, home, read_only, events):
             return real(
                 ref,
                 conn,
                 home=home,
                 read_only=read_only,
+                events=events,
                 image_source=shared.source,
                 omero_writes=shared.omero,
             )

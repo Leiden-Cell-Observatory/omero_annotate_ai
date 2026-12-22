@@ -15,10 +15,15 @@ import tifffile
 
 pytest.importorskip("qtpy")
 
-from omero_annotate_ai import trainingset  # noqa: E402
+from omero_annotate_ai import claims, trainingset  # noqa: E402
 from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app.loop import AnnotateLoop  # noqa: E402
-from omero_annotate_ai.bundle import mask_path, pixel_digest, write_mask  # noqa: E402
+from omero_annotate_ai.bundle import (  # noqa: E402
+    Accepted,
+    mask_path,
+    pixel_digest,
+    write_mask,
+)
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.napari_plugin._workers import Worker  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -242,7 +247,7 @@ def colleague_saves(net, ts, annotation_id, value=77):
 def files_of(ts, annotation_id):
     """Every mask of a unit in the set's folder."""
     folder = ts.bundle_dir / "annotation_output"
-    return [tifffile.imread(p) for p in folder.rglob(f"{annotation_id}_*.tif")]
+    return [tifffile.imread(p) for p in folder.rglob(f"{annotation_id}[_@]*.tif")]
 
 
 def holds(files, labels):
@@ -433,6 +438,24 @@ class TestGoingBack:
         assert user.now.annotation_id == here
         assert np.array_equal(user.now.labels, drawn)
         assert user.loop.n_unsaved <= 1  # a draft is not saved
+
+    def test_going_back_keeps_the_image_from_colleagues_again(self, user, net):
+        unit, _ = user.accept()
+        user.wait_saved()
+        assert unit not in claimed(net, user.ts)
+        user.loop.previous()
+        user.wait_until(lambda: unit in claimed(net, user.ts))
+        assert user.problems == []
+
+    def test_going_back_tells_when_a_colleague_changes_it(self, user, net):
+        unit, _ = user.accept()
+        user.wait_saved()
+        table = net.tables[user.ts.table_id]
+        at = table.index[table["annotation_id"] == unit][0]
+        table.loc[at, ["claimed_by", "claimed_at"]] = ["9@ben/other", claims.now()]
+        user.loop.previous()
+        user.wait_until(lambda: bool(user.problems))
+        assert "Somebody else is changing the outlines" in user.problems[0]
 
     def test_previous_on_the_first_image_stays(self, user):
         shown = user.now
@@ -730,7 +753,7 @@ class TestFailures:
             assert np.array_equal(net.saved(user.ts, unit), labels)
         assert user.counts[-1] == 0 and max(user.counts) >= 2
 
-    def test_a_correction_that_cannot_be_uploaded_is_kept_in_a_file(
+    def test_a_correction_that_cannot_be_uploaded_is_at_the_next_open(
         self, qtbot, net, io, user
     ):
         unit, first = user.accept()
@@ -740,11 +763,16 @@ class TestFailures:
         _, corrected = user.accept()
         user.loop.close()
         drain(qtbot, io)
-        assert "corrections" in " ".join(user.problems)
+        assert "safe on this computer" in " ".join(user.problems)
         assert holds(files_of(user.ts, unit), corrected)
         assert np.array_equal(
             tifffile.imread(mask_path(user.ts.bundle_dir, unit)), first
         )
+        net.online = True
+        again = reopen(user.ts, user.ts.image_source, net)
+        assert np.array_equal(net.saved(again, unit), corrected)
+        assert net.uploads_per_tag() == {again.upload_tag(unit): (1, 1)}
+        assert [e.action for e in again.history.of(unit)] == ["drawn", "changed"]
 
     @pytest.mark.parametrize("call", ["label_after", "roi"])
     def test_a_newer_accept_after_half_an_upload_that_cannot_be_sent(
@@ -888,13 +916,13 @@ class TestFailures:
     def test_outlines_left_by_an_interrupted_run_are_shown(
         self, qtbot, tmp_path, net, io
     ):
-        """A local set is not repaired at opening: what was accepted just before the
-        end is offered again, not a blank image."""
+        """Opening the set could not save them: they are offered again, not a blank
+        image."""
         ts, _ = make_set(tmp_path, net, storage="local")
         left = np.full((16, 16), 9, np.uint32)
         path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_mask(path, left, "microsam:x")
+        write_mask(path, left, Accepted(1, made_with="microsam:x"))
         user = User(qtbot, ts, io).start()
         assert np.array_equal(user.now.labels, left)
         assert user.now.made_with == "microsam:x"
@@ -906,7 +934,11 @@ class TestFailures:
         ts, source = make_set(tmp_path, net)
         path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        write_mask(path, np.full((16, 16), 9, np.uint32), "microsam:x")
+        write_mask(
+            path,
+            np.full((16, 16), 9, np.uint32),
+            Accepted(1, made_with="microsam:x"),
+        )
         row = reopen(ts, source, net).rows[0]
         assert row.processed and row.segmented_with == "microsam:x"
 
@@ -1224,6 +1256,8 @@ def test_a_crash_is_not_mistaken_for_an_answer(qtbot, tmp_path, net, io):
     user.wait_until(lambda: not user.loop._busy)
     net.crash = {"label": net.calls.get("label", 0) + 1}
     unit, labels = user.accept()
+    user.wait_until(lambda: net.calls.get("label", 0) in net.crash.values())
+    net.crash = {}
     user.go_through()
     assert issubclass(Crash, BaseException)
     assert np.array_equal(net.saved(ts, unit), labels)

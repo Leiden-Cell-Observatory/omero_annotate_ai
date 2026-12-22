@@ -74,6 +74,12 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def session_of(claimed_by: str) -> int:
+    """The session of a claim; -1 for none."""
+    number = claimed_by.partition("@")[0]
+    return int(number) if number.isdecimal() else -1
+
+
 def user_of(claimed_by: str) -> str:
     """The user of a claim (``<session>@<user>/<host>``; user names may hold an @)."""
     return claimed_by.partition("@")[2].rpartition("/")[0]

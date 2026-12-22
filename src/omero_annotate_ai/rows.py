@@ -174,15 +174,17 @@ class Row(BaseModel):
             focus_z=self.z_slice if self.projection else -1,
         )
 
-    def stamp(self) -> None:
-        """Set the unit's annotation time to now, keeping its first one."""
-        self.annotation_updated_at = datetime.now().astimezone().isoformat()
+    def stamp(self, time: str | None = None) -> None:
+        """Set the unit's annotation time (to now), keeping its first one."""
+        self.annotation_updated_at = time or datetime.now().astimezone().isoformat()
         if self.annotation_created_at is None:
             self.annotation_created_at = self.annotation_updated_at
 
-    def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
-        """Mark the unit annotated, now."""
-        self.stamp()
+    def mark_processed(
+        self, annotation_type: str = "segmentation_mask", time: str | None = None
+    ) -> None:
+        """Mark the unit annotated, at ``time`` (now)."""
+        self.stamp(time)
         self.processed = True
         self.annotation_type = annotation_type
 

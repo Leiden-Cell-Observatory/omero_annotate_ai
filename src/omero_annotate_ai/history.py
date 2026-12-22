@@ -36,7 +36,15 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 import numpy as np
 import tifffile
 
-from .bundle import atomic_write, file_digest, mask_path, pixel_digest, read_tiff
+from .bundle import (
+    all_beside,
+    atomic_write,
+    file_digest,
+    mask_path,
+    pixel_digest,
+    read_accepted,
+    read_tiff,
+)
 from .errors import IntegrityError
 from .rows import EXTERNAL_TOOL, UNIT_ID, UNKNOWN, Row, as_moment
 
@@ -51,7 +59,7 @@ HISTORY_FILE = "history.csv"
 BY_HAND = "by hand"
 """``Event.made_with`` when no model took part."""
 
-Action = Literal["drawn", "changed", "checked", "excluded", "returned"]
+Action = Literal["drawn", "changed", "checked", "excluded", "returned", "unsaved"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +69,8 @@ class Event:
     ``time`` has its zone, except where a row written before 0.7 had none; it is empty
     when nobody recorded it. ``session`` is -1 for a check outside a session. ``mask``
     is the digest of the outlines after the event (``Row.mask_digest``), empty for an
-    excluded unit; ``returned`` is an excluded unit that got outlines after all.
+    excluded unit; ``returned`` is an excluded unit that got outlines after all, and
+    ``unsaved`` are outlines that never were the unit's (see :meth:`History.unsaved`).
     ``made_with`` names the models that took part in this change, :data:`BY_HAND`, or
     nothing when it was not recorded; ``tool`` the program that drew the outlines
     without a person, as in the session.
@@ -168,6 +177,7 @@ _WORDS: dict[Action, str] = {
     "checked": "checked",
     "excluded": "left out",
     "returned": "put back",
+    "unsaved": "not saved, only on this computer: accepted",
 }
 
 
@@ -210,6 +220,35 @@ class History:
         """What happened to a unit, oldest first (see :func:`in_words`)."""
         return tuple(sorted(self._load().get(annotation_id, ()), key=by_time))
 
+    def unsaved(self, annotation_id: str) -> tuple[Event, ...]:
+        """The outlines of a unit accepted on this computer that it never got: somebody
+        else saved it first, or they could not be uploaded yet. Oldest first; they are
+        in no history."""
+        found: list[Event] = []
+        saved = {e.mask for e in self._load().get(annotation_id, ())}
+        people = {s.id: s.user for s in self._set.config.sessions}
+        for path in self._unsaved_files(annotation_id):
+            accepted = read_accepted(path)
+            if accepted is None or (digest := file_digest(path)) in saved:
+                continue
+            found.append(
+                Event(
+                    annotation_id,
+                    accepted.time,
+                    people.get(accepted.session) or UNKNOWN,
+                    accepted.session,
+                    "unsaved",
+                    digest,
+                    accepted.made_with or BY_HAND,
+                )
+            )
+        return tuple(sorted(found, key=by_time))
+
+    def _unsaved_files(self, annotation_id: str) -> list[Path]:
+        bundle = self._set.bundle_dir
+        lost, waiting = all_beside(bundle, "conflicts"), all_beside(bundle, "unsaved")
+        return [*lost.get(annotation_id, ()), *waiting.get(annotation_id, ())]
+
     @property
     def events(self) -> tuple[Event, ...]:
         """Every event of the set."""
@@ -241,7 +280,11 @@ class History:
         kept = self._kept_path(annotation_id, digest)
         reads: list[Callable[[], np.ndarray | None]] = [
             partial(read_tiff, path, partial(self._set.most_pixels, row))
-            for path in (mask_path(self._set.bundle_dir, annotation_id), kept)
+            for path in (
+                mask_path(self._set.bundle_dir, annotation_id),
+                kept,
+                *self._unsaved_files(annotation_id),
+            )
             if path.exists()
         ]
         for pixels in _readable(reads):
