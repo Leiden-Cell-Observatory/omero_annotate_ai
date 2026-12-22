@@ -69,11 +69,11 @@ a new file per feature.
 | `words.py` | `test_words.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
-| `app/run_model.py`, `run_job.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
-| `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
-| `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
-| `app/explore_*.py` | `test_app_explore.py` |
-| `app/annotate_*.py`, `app/outlining.py`, `app/places.py`, `app/rule.py`, `app/history_panel.py` | `test_app_annotate.py` |
+| `app/panel.py`, `step.py`, `step_images.py`, `sets.py`, `step_export.py`, `viewer.py`, `image_list.py`, `login.py`, `messages.py` | `test_app_panel.py` |
+| `app/step_label.py` | `test_app_label.py` |
+| `app/training.py`, `step_train.py` | `test_app_train.py` |
+| `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
+| `app/<module>.py` | `test_app_<module>.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 | whole job in the app, by two people, on Docker OMERO | `test_app_whole_job.py` (its people and plate: `tests/app_lab.py`) |
