@@ -289,6 +289,8 @@ class TestReadingAgain:
         claim(shared.ben, shared.keys[6], "9@ben/microscope-pc")
         window.show()
         page = shown(qtbot, window, shared.ben)
+        # In a visible window Qt shows a new button in the next round of events.
+        qtbot.waitUntil(lambda: bool(button(page.people, "Free this image")))
         button(page.people, "Free this image")[0].setFocus()
         claim(shared.anna, shared.keys[7], "9@anna/anna-pc")
         page.refresh()
