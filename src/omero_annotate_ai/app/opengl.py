@@ -9,7 +9,6 @@ them the library that Qt took.
 from __future__ import annotations
 
 import ctypes
-import ctypes.util
 import sys
 from typing import Any
 
@@ -50,12 +49,13 @@ def _draw_as_qt_does() -> None:
         return
     path = ctypes.create_unicode_buffer(32768)
     kernel.GetModuleFileNameW(ctypes.c_void_p(module), path, len(path))
-    windows.windll.opengl32 = windows.WinDLL(path.value)  # what vispy asks for
-    find = ctypes.util.find_library
-    ctypes.util.find_library = lambda name: (
-        path.value if name == "opengl32" else find(name)
+    loader, library = windows.windll, windows.WinDLL
+    loader.opengl32 = library(path.value)  # what vispy asks for
+    # PyOpenGL loads it by name or by path, once, while it is imported.
+    loader._dlltype = lambda name, mode=ctypes.DEFAULT_MODE: library(
+        path.value if "opengl32" in name.lower() else name, mode
     )
     try:
-        import OpenGL.platform  # noqa: F401 - it looks once, when it is imported
+        import OpenGL.platform  # noqa: F401
     finally:
-        ctypes.util.find_library = find
+        loader._dlltype = library
