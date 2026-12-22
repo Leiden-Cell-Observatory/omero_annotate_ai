@@ -22,7 +22,8 @@ pixi run -e dev install-hooks                   # once per clone: pre-commit + n
 ```
 
 - After any dependency change run `pixi install` and commit `pixi.lock` with it; CI fails on a
-  stale lock.
+  stale lock. The desktop app's installer has its own: `uv lock --project installer`, also after
+  changing the package's dependencies or version.
 - `-m docker` tests start the test OMERO (`tests/docker-compose.yml`) and remove it at the end.
   If you start it yourself with `pixi run start-omero`, finish with `pixi run stop-omero`.
 - The two real micro-SAM tests in `tests/test_napari_plugin.py` (~3 GB, SAM on CPU) are
@@ -65,6 +66,7 @@ a new file per feature.
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
+| `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 
 Group tests in classes (`class TestFeatureName`, `def test_specific_behavior`) and mark them:
