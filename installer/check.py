@@ -110,6 +110,7 @@ def try_window() -> dict[str, Any]:
     dock(panel, viewer)
     window = viewer.window._qt_window
     window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.resize(1400, 900)  # on a small screen the image would get no room
     window.show()
     panel.go_to("images")
     labels = np.zeros((100, 100), np.uint32)

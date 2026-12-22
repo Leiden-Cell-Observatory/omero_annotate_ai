@@ -53,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
     panel.go_to("images")
     panel.offer_interrupted()
     viewer.window.show()
+    window = viewer.window._qt_window
+    room = window.screen().availableSize()
+    if window.width() > room.width() or window.height() > room.height():
+        window.showMaximized()  # or the panel is partly beside a small screen
     code = app.exec()
     if panel.unfinished:
         # Python would wait at its end for the thread of a call that never returns.

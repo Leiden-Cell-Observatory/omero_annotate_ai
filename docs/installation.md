@@ -23,8 +23,9 @@ tries each model once on a test image and says how long that took. A model that 
 test image wrongly on the graphics card is used on the processor instead, and the installer says
 so.
 
-To add a model later, run the installer again and choose it: what is there stays. Where a step of the
-app needs a model that is missing, it also has a button for that, such as *Add Cellpose 4*.
+To add a model later, click on your name at the top right of the app and choose *Models on this
+computer*. Where a step needs a model that is missing, it also has a button for that, such as
+*Add Cellpose 4*.
 
 | Computer | Models | Runs on |
 |---|---|---|
