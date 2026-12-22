@@ -440,6 +440,30 @@ class TestOwnClaimsNeverBlock:
         assert rows["processed"].all() and (rows["claimed_by"] == "").all()
         assert all(n == (1, 1) for n in omero.uploads_per_tag().values())
 
+    def test_nobody_gets_an_image_while_the_restart_uploads_it(self, tmp_path, on):
+        a, b, source, omero = two_computers(tmp_path, on, n_images=2)
+        on("a")
+        session = a.start_session()
+        batch = session.next_batch()
+        omero.crash = {"label": 1}  # accepted, and saved on computer a only
+        with pytest.raises(Crash):
+            session.commit(batch, masks_for(batch))
+        omero.crash = {}
+        upload, handed_out = omero.upload_label, []
+
+        def meanwhile(*args, **kwargs):
+            on("b")
+            handed_out.append(b.start_session(batch_size=1).next_batch())
+            on("a")
+            return upload(*args, **kwargs)
+
+        omero.upload_label = meanwhile
+        reopen(a, source, omero)
+
+        assert handed_out == [None]
+        rows = table(omero, a)
+        assert rows["processed"].sum() == 1 and (rows["claimed_by"] == "").all()
+
     def test_restart_releases_and_takes_own_claims(self, tmp_path, on):
         a, source, omero = self._dropped(tmp_path, on)
 
