@@ -91,6 +91,7 @@ from .events import (
 )
 from .logfile import SessionLog
 from .provenance import file_code
+from .rows import blind_order
 
 if TYPE_CHECKING:
     from .rows import Row
@@ -535,9 +536,10 @@ class AnnotationSession:
 
     def _in_order(self, only: Collection[str] | None) -> list[Row]:
         """The pending units; those that could not be loaded come last."""
-        return sorted(
-            self._pending(only), key=lambda a: a.annotation_id in self._unreadable
-        )
+        pending, config = self._pending(only), self._set.config
+        if config.display.blind:
+            pending = blind_order(pending, config.split.seed)
+        return sorted(pending, key=lambda a: a.annotation_id in self._unreadable)
 
     def next_batch(self, only: Collection[str] | None = None) -> Batch | None:
         """Load the next pending units (pixels, context channels, input images), or

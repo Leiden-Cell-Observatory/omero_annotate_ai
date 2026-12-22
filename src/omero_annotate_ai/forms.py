@@ -222,6 +222,7 @@ class NewSetForm:
     stratify_by: list[str] = field(default_factory=list[str])
     """Well keys to spread the images over; ``"well"`` spreads them over the wells."""
     criteria: str = ""
+    blind: bool = False
 
     def to_config(self) -> AnnotationConfig:
         """The config for this form.
@@ -267,6 +268,7 @@ class NewSetForm:
         config.workflow.batch_size = int(self.batch_size)
         config.storage = self.storage
         config.display = display_config(rows, self.label_channel)
+        config.display.blind = self.blind
         config.normalization = self.normalization
         config.projection = self.projection
         config.methodology.criteria = self.criteria.strip()

@@ -279,6 +279,14 @@ class TestSharedFolder:
         assert not ts.shared_dir().exists()
 
 
+def test_blind_labelling_is_told(two_people):
+    ts, _, _ = two_people
+    ts._config.display.blind = True
+    told = public_config(ts.config)
+    assert "blind labelling" in told.methodology.method_description
+    assert public_config(told).methodology == told.methodology  # not twice
+
+
 class TestKnownIssue:
     WORDS = "The model misses most where drug is /home/aexample/plates/taxol."
 

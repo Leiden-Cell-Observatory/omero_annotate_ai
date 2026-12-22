@@ -7,6 +7,7 @@ between a :class:`Row` and a table row, used for both.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -643,6 +644,16 @@ def natural(name: str) -> list[tuple[int, float, str]]:
     """Sort key that compares the numbers in a name as numbers (B2 before B10)."""
     parts = re.split(r"(\d+(?:\.\d+)?)", name.lower())
     return [(0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts)]
+
+
+def blind_order(rows: Iterable[Row], seed: int | None) -> list[Row]:
+    """The rows in a random order that is the same on every computer, and says nothing
+    about their wells."""
+
+    def key(row: Row) -> bytes:
+        return hashlib.sha256(f"{seed}:{row.annotation_id}".encode()).digest()
+
+    return sorted(rows, key=key)
 
 
 def checked_by_person(

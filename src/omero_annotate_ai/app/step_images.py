@@ -29,7 +29,6 @@ class ImagesStep(Step):
         self.entries: list[SetEntry] = []
         self._generation = 0
         self.form: NewSet | None = None
-        self.about = wrapped()
         self.new_button = parts.button("New training set", self.new_set)
         self.list = QTreeWidget()
         self.list.setHeaderLabels(["Training set", "Labelled"])
@@ -46,7 +45,6 @@ class ImagesStep(Step):
         self.log_in = parts.button("Log in to OMERO", lambda: panel.log_in())
         self.status = wrapped(role="muted")
         self._widgets = (
-            self.about,
             self.log_in,
             self.new_button,
             self.list,
@@ -63,11 +61,6 @@ class ImagesStep(Step):
         generation = self._generation
         home, conn = self.panel.home, self.panel.conn
         self.log_in.setVisible(conn is None)
-        self.about.setText(
-            "Open a training set, or make a new one."
-            if conn is not None
-            else "Log in to OMERO, where your images are."
-        )
         self.status.setText("Looking for training sets")
         self._fill_button()
 

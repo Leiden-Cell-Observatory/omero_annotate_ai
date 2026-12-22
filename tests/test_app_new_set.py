@@ -268,6 +268,47 @@ class TestTheForm:
         assert (form.number.value(), form.name.text()) == (8, "mine")
 
 
+class TestMoreOptions:
+    def test_they_are_folded_away_until_asked_for(self, make):
+        form, _ = make(dataset())
+        assert form.more.isHidden()
+        form.more_button.click()
+        assert not form.more.isHidden() and form.patch_fields.isHidden()
+
+    def test_the_division_and_the_total_follow_each_other(self, qtbot, make):
+        form, server = make(dataset(20))
+        numbers = form.counts
+        assert [box.value() for box in numbers.values()] == [12, 3, 3]
+        numbers["test"].setValue(5)
+        assert form.number.value() == 20
+        assert numbers["training"].maximum() == 12  # there are no more images
+        assert "15 to train the model with, 5 to test it" in form.note.text()
+        form.number.setValue(12)
+        assert [box.value() for box in numbers.values()] == [8, 2, 2]
+        numbers["training"].setValue(5)
+        training = create(qtbot, form, server).config.training
+        assert (training.train_n, training.validate_n, training.test_n) == (5, 2, 2)
+
+    def test_they_are_in_the_training_set(self, qtbot, make):
+        form, server = make(dataset(8, channels=("BF", "GFP", "DAPI")), stack(size_c=3))
+        assert list(form.others) == [1, 2]
+        form.others[1].setChecked(False)
+        form.channel.setCurrentIndex(2)
+        assert {i: box.isChecked() for i, box in form.others.items()} == {
+            0: True,
+            1: False,
+        }
+        form.patches.setChecked(True)
+        form.patch_size.setRange(16, 16)
+        form.per_image.setValue(2)
+        form.blind.setChecked(True)
+        ts = create(qtbot, form, server)
+        assert len(ts.rows) == 16
+        assert {(r.patch_width, r.patch_height) for r in ts.rows} == {(16, 16)}
+        assert ts.config.display.context_channels == [0]
+        assert ts.config.display.blind
+
+
 class TestTheImageShown:
     def test_a_stack_is_shown_as_it_will_be_labelled(self, qtbot, panel, make):
         """In focus for brightfield, the maximum for fluorescence, unless chosen."""

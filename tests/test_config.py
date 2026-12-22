@@ -738,6 +738,7 @@ class TestDisplayConfig:
             {"name": "x", "display": {"context_channels": [1, 2]}}
         )
         assert config.display.specs() == [(1, "ch1", "blue"), (2, "ch2", "magenta")]
+        assert not config.display.blind
 
     def test_custom_names(self):
         config = AnnotationConfig.from_dict(

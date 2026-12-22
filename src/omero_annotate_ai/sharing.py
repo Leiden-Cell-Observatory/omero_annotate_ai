@@ -47,6 +47,11 @@ T = TypeVar("T")
 DESCRIPTIONS = ("ro-crate-metadata.json", "croissant.json", "rdf.yaml")
 """What is written next to the shared files, each on request."""
 
+BLIND = (
+    "Set up for blind labelling: the desktop app gave the images in random order, "
+    "without their condition, well or name."
+)
+
 # The start of a full path: a slash, a drive, a server or a home folder, but not the
 # slashes of a web address.
 _START = (
@@ -174,6 +179,10 @@ def public_config(config: AnnotationConfig) -> AnnotationConfig:
     data["extensions"].get(OWN_EXTENSION, {}).pop("publish", None)
     if (issue := _known_issue(config)) and issue not in (config.notes or ""):
         data["notes"] = f"{config.notes or ''}\n\n{issue}".strip()
+    if config.display.blind:
+        how = data["methodology"].get("method_description") or ""
+        if BLIND not in how:
+            data["methodology"]["method_description"] = f"{how}\n\n{BLIND}".strip()
     joined = list(names)
     people = [p for user, p in named_people(config).items() if user in joined]
     listed = data["methodology"].setdefault("annotators", [])

@@ -3,7 +3,7 @@
 
 What the form does not ask has a default that suits most plates: the images are picked at
 random and spread over the conditions, some are kept apart to test the model on, and the
-training set is saved on OMERO. The napari plugin and the notebooks ask for more.
+training set is saved on OMERO. *More options* has what some labs want otherwise.
 """
 
 from __future__ import annotations
@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import numpy as np
-from qtpy.QtCore import Signal
+from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtWidgets import (
+    QCheckBox,
     QFormLayout,
+    QGridLayout,
     QLineEdit,
     QSpinBox,
     QVBoxLayout,
@@ -32,7 +34,7 @@ from ..forms import (
     channel_rows,
     well_condition_keys,
 )
-from ..napari_plugin._wizard import ContainerBrowser, combo
+from ..napari_plugin._wizard import ContainerBrowser, combo, hbox
 from ..omero._untyped import ezomero, omero_rtypes, omero_sys
 from ..omero.omero_utils import (
     _channel_labels,
@@ -48,7 +50,7 @@ from ..trainingset import TrainingSet, _well_name
 from ..words import are, count
 from . import parts
 from .account import switch_group
-from .labels import wrapped
+from .labels import on_button, plain, tip, wrapped
 
 if TYPE_CHECKING:
     from .panel import Panel
@@ -61,9 +63,9 @@ PROJECTIONS: tuple[tuple[Projection, str], ...] = (
     ("max", "Maximum projection"),
     ("min", "Minimum projection"),
 )
-FEWEST = 7
-"""Images a model can be trained with: five to learn from, one to check the training and
-one to test the model (see :func:`share_out` and :data:`.training.LEAST_TRAINING`)."""
+LEAST = {"training": 5, "validation": 1, "test": 1}
+"""Images a model can be trained with (see :data:`.training.LEAST_TRAINING`)."""
+FEWEST = sum(LEAST.values())
 USUAL = 18
 """Images to label to start with: a few hours' work. Step 3 can add more."""
 BATCH_SIZE = 3
@@ -266,6 +268,8 @@ class NewSet(QWidget):
         self.browser = ContainerBrowser(self._run)
         self.browser.picked.connect(self._picked)
         self.browser.list.setMinimumHeight(100)
+        # Qt asks for 192 pixels: in a low window the button would be out of sight.
+        self.browser.list.sizeHint = lambda: QSize(100, 100)
         self.channel = combo()
         self.channel.currentIndexChanged.connect(lambda _: self._channel_changed())
         self.projection = combo()
@@ -279,6 +283,9 @@ class NewSet(QWidget):
         self.number.setRange(1, 1)
         self.number.valueChanged.connect(lambda _: self._number_changed())
         self.name = QLineEdit()
+        self.more_button = parts.link("", self._show_more)
+        self.more_button.setCheckable(True)
+        self.more = self._build_more()
         self.note = wrapped(role="muted")
         self.make = parts.button("Make training set", self.make_set)
         parts.fill(self.make, True)
@@ -295,11 +302,67 @@ class NewSet(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.addWidget(self.browser, 1)
         column.addLayout(self.fields)
+        column.addWidget(self.more_button, 0, Qt.AlignmentFlag.AlignLeft)
+        column.addWidget(self.more)
         column.addWidget(self.note)
         column.addWidget(self.make)
         column.addWidget(self.cancel)
         self._show_found(None)
         self.browser.set_connection(panel.conn)
+
+    def _build_more(self) -> QWidget:
+        """What has a good default for most: folded away until it is asked for."""
+        self.counts: dict[str, QSpinBox] = {}
+        grid = QGridLayout()
+        for place, (category, text) in enumerate(
+            (
+                ("training", "To train with"),
+                ("validation", "To check training"),
+                ("test", "To test with"),
+            )
+        ):
+            box = self.counts[category] = QSpinBox()
+            box.setRange(0, 0)
+            box.setAccessibleName(text)
+            box.valueChanged.connect(lambda _: self._division_changed())
+            grid.addWidget(plain(text), 0, place)
+            grid.addWidget(box, 1, place)
+        self.patches = QCheckBox("Label parts of large images")
+        self.patches.toggled.connect(lambda _: self._patches_changed())
+        self.patch_size, self.per_image = QSpinBox(), QSpinBox()
+        self.patch_size.setRange(64, 8192)
+        self.patch_size.setSingleStep(64)
+        self.patch_size.setValue(512)
+        self.patch_size.setSuffix(" px")
+        self.patch_size.setToolTip("Width and height of a part")
+        self.per_image.setRange(1, 100)
+        self.per_image.setSuffix(" per image")
+        self.per_image.valueChanged.connect(lambda _: self._show_words())
+        self.patch_fields = hbox(self.patch_size, self.per_image)
+        self.patch_fields.hide()
+        self.others: dict[int, QCheckBox] = {}
+        self._left_out: set[int] = set()  # other channels without a tick
+        self.others_title = plain("Other channels to look at")
+        self._others = QGridLayout()
+        self.blind = QCheckBox(
+            "Blind: hide the condition, well and name\nof the images while labelling"
+        )
+        more = QWidget()
+        column = QVBoxLayout(more)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(grid)
+        column.addWidget(self.patches)
+        column.addWidget(self.patch_fields)
+        column.addWidget(self.others_title)
+        column.addLayout(self._others)
+        column.addWidget(self.blind)
+        return more
+
+    def _show_more(self) -> None:
+        unfolded = self.more_button.isChecked()
+        self.more_button.setText("Fewer options" if unfolded else "More options")
+        self.more_button.setVisible(self.found is not None)
+        self.more.setVisible(unfolded and self.found is not None)
 
     def _run(
         self,
@@ -361,8 +424,9 @@ class NewSet(QWidget):
             self.fields.setRowVisible(widget, shown)
         self.panel.viewer.clear()
         self.make.setEnabled(False)
-        self.note.setText("" if found else "Pick the images you want to analyse.")
+        self.note.setText("")
         if found is None:
+            self._show_more()
             return
         self.channel.addItems(found.channels)
         self.timepoint.setMaximum(found.size_t - 1)
@@ -374,6 +438,8 @@ class NewSet(QWidget):
             self._given_name = name
             self.name.setText(name)
         self.found = found
+        self._left_out.clear()
+        self._show_more()
         self._channel_changed()
 
     def _channel_changed(self) -> None:
@@ -403,21 +469,71 @@ class NewSet(QWidget):
         return [i for i, size in sizes if size.c > channel and size.t > timepoint]
 
     def _images_changed(self) -> None:
-        number = len(self.images())
+        images = self.images()
+        number = len(images)
         self.number.blockSignals(True)
         self.number.setRange(min(FEWEST, number), number)
         if not self._counts_changed:
             self.number.setValue(min(USUAL, number))
         self.number.blockSignals(False)
+        counts, total = self._counts(), self.number.value()
+        kept = self._counts_changed and sum(counts.values()) == total
+        self._divide(counts if kept else share_out(total))
+        self._show_others(images)
         self._show_words()
 
     def _number_changed(self) -> None:
         self._counts_changed = True
+        self._divide(share_out(self.number.value()))
         self._show_words()
 
+    def _division_changed(self) -> None:
+        """One of the three numbers: the total follows."""
+        self._counts_changed = True
+        self.number.blockSignals(True)
+        self.number.setValue(sum(self._counts().values()))
+        self.number.blockSignals(False)
+        self._divide(self._counts())
+        self._show_words()
+
+    def _divide(self, counts: dict[str, int]) -> None:
+        """Show how the images are divided; each number can grow by the images left."""
+        left = self.number.maximum() - sum(counts.values())
+        for category, box in self.counts.items():
+            number = counts[category]
+            box.blockSignals(True)
+            box.setRange(min(LEAST[category], number), number + left)
+            box.setValue(number)
+            box.blockSignals(False)
+
     def _counts(self) -> dict[str, int]:
-        """How the images are divided: one in three is kept apart, as far as it goes."""
-        return share_out(self.number.value())
+        return {category: box.value() for category, box in self.counts.items()}
+
+    def _patches_changed(self) -> None:
+        self.patch_fields.setVisible(self.patches.isChecked())
+        self._show_words()
+
+    def _show_others(self, images: Sequence[ImageInfo]) -> None:
+        """A tick for each other channel that all images have."""
+        found = self.found
+        assert found is not None
+        fewest = min((found.size(i).c for i in images), default=0)
+        for box in self.others.values():
+            box.hide()
+            box.deleteLater()
+        self.others = {}
+        for index, name in enumerate(found.channels[:fewest]):
+            if index == self.channel.currentIndex():
+                continue
+            box = self.others[index] = QCheckBox(on_button(name, 20))
+            box.setToolTip(tip(name))
+            box.setChecked(index not in self._left_out)
+            box.toggled.connect(lambda on, i=index: self._tick(i, on))
+            self._others.addWidget(box, *divmod(len(self.others) - 1, 2))
+        self.others_title.setVisible(bool(self.others))
+
+    def _tick(self, channel: int, on: bool) -> None:
+        (self._left_out.discard if on else self._left_out.add)(channel)
 
     def _spread_over(self) -> list[str]:
         """The condition; never the wells: that puts each of them on both sides."""
@@ -441,9 +557,11 @@ class NewSet(QWidget):
         counts = self._counts()
         keys = self._spread_over()
         spread = f", some of each {keys[0]}" if keys else ""
+        per = self.per_image.value()
+        parted = f", {count(per, 'part')} of each" if self.patches.isChecked() else ""
         text = (
             f"{self.number.value():,} of {count(len(images), 'image')}, picked at "
-            f"random{spread}. {self.number.value() - counts['test']} to train the "
+            f"random{spread}{parted}. {self.number.value() - counts['test']} to train the "
             f"model with, {counts['test']} to test it."
         )
         if found.channels_vary:
@@ -485,11 +603,10 @@ class NewSet(QWidget):
         """The fields; what is not asked has its default."""
         found = self.found
         assert found is not None
-        rows, label = channel_rows(found.channels), self.channel.currentIndex()
+        label = self.channel.currentIndex()
         rows = channel_rows(found.channels, label)
-        fewest = min(found.size(i).c for i in self.images())
-        for row in rows:  # the other channels can be shown in napari
-            row.show = row.index != label and row.index < fewest
+        for index, box in self.others.items():
+            rows[index].show = box.isChecked()
         counts, keys = self._counts(), self._spread_over()
         taken = {i.uri for i in self.images()}
         seed = pick_images(
@@ -515,6 +632,9 @@ class NewSet(QWidget):
             batch_size=BATCH_SIZE,
             projection=self.projection.currentData() if found.size_z > 1 else None,
             stratify_by=keys,
+            patch_size=self.patch_size.value() if self.patches.isChecked() else None,
+            patches_per_image=self.per_image.value(),
+            blind=self.blind.isChecked(),
         )
 
     def make_set(self) -> None:
@@ -546,7 +666,10 @@ class NewSet(QWidget):
 
     def _set_making(self, on: bool) -> None:
         self._making = on
-        for widget in (self.browser, self.channel, self.number, self.name, self.cancel):
+        for widget in (
+            *(self.browser, self.channel, self.number, self.name),
+            *(self.more, self.cancel),
+        ):
             widget.setEnabled(not on)
         self.make.setEnabled(not on)
 
@@ -559,8 +682,8 @@ def share_out(number: int) -> dict[str, int]:
     """``number`` images divided over training, validation and test: two thirds, one
     sixth and one sixth, at least one each as far as they go."""
     held_out = max(1, round(number / 6))
-    test = min(held_out, number - 1)
-    validation = min(held_out, number - 1 - test)
+    test = max(0, min(held_out, number - 1))
+    validation = max(0, min(held_out, number - 1 - test))
     return {
         "training": number - test - validation,
         "validation": validation,

@@ -322,6 +322,21 @@ class TestGoingThrough:
         assert user.now.name == "B2"
         user.loop.close()
 
+    def test_blind_has_numbers_for_names_and_an_order_of_its_own(
+        self, qtbot, tmp_path, net, io
+    ):
+        config, source, _ = omero_set(tmp_path, n_images=8)
+        config.display.blind = True
+        ts = create_set(config, source, net, tmp_path / "home")
+        user = User(qtbot, ts, io, batch_size=2)
+        user.loop.start()
+        for number in range(1, 9):
+            user.wait_for_image()
+            assert user.now.name == f"Image {number}"
+            user.accept()
+        assert user.seen != [r.annotation_id for r in ts.rows]
+        user.loop.close()
+
     def test_a_3d_set_is_refused_before_anything_is_claimed(
         self, qtbot, tmp_path, net, io, monkeypatch
     ):

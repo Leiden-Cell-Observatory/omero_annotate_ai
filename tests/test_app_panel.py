@@ -32,6 +32,7 @@ from omero_annotate_ai.app.image_list import (  # noqa: E402
     LABELS,
     NAME,
     ImageList,
+    blind_names,
 )
 from omero_annotate_ai.app.labels import wrapped  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
@@ -525,6 +526,7 @@ class TestImageList:
         images = ImageList()
         qtbot.addWidget(images)
         images.show_rows(ts.rows, ts.config, [])
+        images.ts = ts
         images.ids = [r.annotation_id for r in ts.rows]
         images.names = [r.image_name for r in ts.rows]
         return images
@@ -535,6 +537,35 @@ class TestImageList:
     def test_it_says_where_an_image_is_from(self, images):
         assert self.column(images, NAME) == ["B2", images.names[1], "A10"]
         assert self.column(images, CONDITION) == ["DMSO", "Taxol", "DMSO"]
+
+    def test_labelling_blind_tells_nothing_of_an_image(self, images):
+        ts = images.ts
+        ts._config.display.blind = True
+        names = blind_names(ts.rows, ts.config)
+        assert blind_names(ts.rows[::-1], ts.config) == names  # not by their order
+        out = list(names)[1]
+        images.show_rows(ts.rows, ts.config, [], [out], names)
+        assert self.column(images, NAME) == ["Image 1", "Image 2, excluded", "Image 3"]
+        assert images.isColumnHidden(CONDITION)
+        assert not any(images.topLevelItem(i).toolTip(NAME) for i in range(3))
+        images.show_rows(ts.rows[:1], ts.config, [], blind=names)
+        assert images.topLevelItem(0).text(NAME) == names[ts.rows[0].annotation_id]
+
+    def test_parts_of_an_image_are_told_apart(self, images):
+        ts = images.ts
+        for part, row in enumerate(ts.rows[:2]):
+            row.annotation_id, row.is_patch = f"1_0_0_{part}", True
+            row.image_uri, row.well = "omero:image:1", ""
+            row.image_name = "slide"
+        images.show_rows(ts.rows, ts.config, [])
+        assert self.column(images, NAME) == ["slide part 1", "slide part 2", "A10"]
+
+    def test_names_sort_by_the_numbers_in_them(self, images):
+        images.sortItems(NAME, Qt.SortOrder.AscendingOrder)
+        assert self.column(images, NAME)[:2] == ["A10", "B2"]
+        images.ts.rows[0].well = "A2"
+        images.show_rows(images.ts.rows, images.ts.config, [])
+        assert self.column(images, NAME)[:2] == ["A2", "A10"]
 
     def test_labels_sort_as_numbers(self, images):
         images.sortItems(LABELS, Qt.SortOrder.AscendingOrder)
