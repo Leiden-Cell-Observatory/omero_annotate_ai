@@ -30,6 +30,7 @@ from omero_annotate_ai.app import theme  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.bundle import pixel_digest  # noqa: E402
 from omero_annotate_ai.sources.base import ImageMeta  # noqa: E402
 
 Shot = Callable[[MainWindow], QWidget]
@@ -246,6 +247,17 @@ def new_set_more(window: MainWindow) -> QWidget:
     return dialog
 
 
+def _made_up_image(row: Any, *, with_mask: bool) -> Any:
+    """Organoids, and the outlines somebody drew of them."""
+    import cv2
+    import numpy as np
+
+    pixels = MadeUpStacks().read_plane(row.image_id, t=0, c=0, z=8)
+    dark = cv2.GaussianBlur(pixels.astype(np.float32), (0, 0), 4) < 8300
+    count, mask = cv2.connectedComponents(dark.astype(np.uint8))
+    return Mock(pixels=pixels, initial_mask=mask.astype(np.uint16), count=count)
+
+
 def _trained(name: str, score: tuple[int, int, int], **changes: Any) -> Any:
     """A made-up model: 5 test images, 2 of them under Nutlin-3a 10 µM."""
     from dataclasses import asdict, replace
@@ -291,7 +303,9 @@ def train(
 
     ts = _made_up_set(window)
     window.run_model = lambda ts: None  # type: ignore[attr-defined]
+    ts.prepare_item = _made_up_image
     page = TrainPage(window, ts)
+    page._read = lambda do, then: then(do())  # noqa: SLF001 - without the IO worker
     facts = training.Facts(ts.units(), 20, 5, 5, "", "", (), True, "", True, models=())
     page.facts = replace(facts, models=models, **changes)
     page.shown = models[0].info.digest if models else ""
@@ -350,6 +364,15 @@ def train_result(window: MainWindow, **changes: Any) -> QWidget:
     from omero_annotate_ai.app.training import Model
 
     second = _trained("Organoids, brightfield 2", (91, 83, 6), **changes)
+    rows = _made_up_set(window).units()
+    wrong = ([2, 5, 9], [[560, 900], [540, 1000], [620, 1040], [650, 930]]), ([4], [])
+    for image, row, (missed, extra) in zip(
+        second.record["images"], rows, wrong, strict=False
+    ):
+        mask = _made_up_image(row, with_mask=True).initial_mask
+        image["annotation_id"] = row.annotation_id
+        image["mask_digest"] = pixel_digest(mask)
+        image["mistakes"] = {"missed": missed, "not_there": [extra] if extra else []}
     first = _trained("Organoids, brightfield 1", (91, 61, 18), digest="1" * 64)
     return train(
         window, models=(Model(second, True, True, ""), Model(first, False, True, ""))

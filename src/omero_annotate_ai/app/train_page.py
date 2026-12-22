@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
 
 from . import envs, theme, training
 from .jobs import Job
+from .mistakes import Gallery
 from .overview import _bar, _button, count, when
 from .training import Facts, Model
 
@@ -154,6 +155,12 @@ class TrainPage(QWidget):
     def _make_result(self) -> QWidget:
         self.scores = _Scores()
         self.words = _text()
+        self.gallery = Gallery(self._look_closer)
+        self.gallery_words = _text(
+            "Filled pink: the model missed it. Thin pink: found. Dashes: the model "
+            "drew it, and no person did. Click an image to look closer.",
+            "muted",
+        )
         self.run_all = _button("Run on all images", self._run_all)
         self.more = _button("", lambda: self._annotate(self._advice.outline))
         self.again = _button("Train again", self._train_again)
@@ -165,6 +172,8 @@ class TrainPage(QWidget):
         return _box(
             self.scores,
             self.words,
+            self.gallery_words,
+            self.gallery,
             self.changed,
             self.only_here,
             _row(self.attach),
@@ -310,6 +319,9 @@ class TrainPage(QWidget):
         self._advice = advice = training.advice(info, facts.rows)
         self.words.setText("\n\n".join(w for w in advice.words if w))
         self.words.setVisible(bool(advice.words))
+        wrong = self.gallery.show_mistakes(info, facts.rows, self._read, self.ts)
+        self.gallery.setVisible(wrong)
+        self.gallery_words.setVisible(wrong)
         self.changed.setText(model.outdated)
         self.changed.setVisible(bool(model.outdated))
         lost = not model.on_omero and not self.ts.is_local
@@ -399,9 +411,9 @@ class TrainPage(QWidget):
             compute=True,
         )
 
-    def _keep(self, scores: training.Scores) -> None:
+    def _keep(self, tested: tuple[training.Scores, training.Wrong]) -> None:
         def keep() -> ModelInfo:
-            info = training.keep(self.ts, self._folder, scores)
+            info = training.keep(self.ts, self._folder, *tested)
             if self._ours:
                 training.remove(self._folder)
             return info
@@ -687,6 +699,24 @@ class TrainPage(QWidget):
         window: Any = self.window_
         ts = self.ts
         window.annotate(ts, ids=list(ids), back=lambda: window.train(ts))
+
+    def _read(self, do: Callable[[], Any], then: Callable[[Any], None]) -> None:
+        def done(result: Any) -> None:
+            if not self._closed:
+                then(result)
+
+        self.window_.io.run(do, done, done)
+
+    def _look_closer(self, annotation_id: str, at: tuple[int, int]) -> None:
+        window: Any = self.window_
+        ts = self.ts
+        window.annotate(
+            ts,
+            review=True,
+            ids=[annotation_id],
+            at={annotation_id: at},
+            back=lambda: window.train(ts),
+        )
 
     def _copy_details(self) -> None:
         clipboard = QApplication.clipboard()

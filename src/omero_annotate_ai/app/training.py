@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 from scipy.stats import binomtest
 from tifffile import imread
@@ -41,7 +42,7 @@ from ..processing.model_record import (
     outdated,
     weakest_condition,
 )
-from ..processing.scoring import Score, compare, match_objects
+from ..processing.scoring import Score, compare, match_objects, unmatched
 from ..processing.trainers import load_training_data
 from ..processing.training_functions import default_export_dir, export_training_set
 from ..rows import Row
@@ -217,6 +218,7 @@ def _models(ts: Any, rows: Sequence[Row]) -> list[Model]:
         try:
             changed = outdated(info, rows)
             advice(info, rows)  # reads what the page will show of it
+            mistakes_of(info)
         except (KeyError, TypeError, ValueError, AttributeError):
             logger.warning("The record of model %s is damaged", info.name)
             continue
@@ -517,13 +519,15 @@ def results(folder: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+Wrong = dict[str, dict[str, Any]]
+"""What the new model got wrong on each test image (:func:`mistakes_on`)."""
 Propose = Callable[[str, np.ndarray, Mapping[str, Any]], np.ndarray]
 Scores = dict[str, dict[str, Score]]
 """Per model (``untrained``, ``half``, ``all``): the score of each test image; under
 ``learned`` that of the model ``all`` on some of the images it learned from."""
 
 
-def score(folder: Path, propose: Propose, told: Told) -> Scores:
+def score(folder: Path, propose: Propose, told: Told) -> tuple[Scores, Wrong]:
     """Run every model on the test images, with the same settings, and count."""
     data = load_training_data(folder / "images")
     tests = data.pairs("test")
@@ -535,18 +539,72 @@ def score(folder: Path, propose: Propose, told: Told) -> Scores:
         ("learned", paths["all"], learned[:LEARNED]),
     ]
     total = sum(len(pairs) for _, _, pairs in todo)
-    done, scores = 0, {}
+    done, scores, wrong = 0, {}, {}
     for name, path, pairs in todo:
         scores[name] = {}
         for image, mask in pairs:
             told("Testing", done, total)
             found = propose(MODEL, imread(image), {**SETTINGS, "own_model": path})
-            scores[name][image.stem] = match_objects(imread(mask), found)
+            truth = imread(mask)
+            scores[name][image.stem] = match_objects(truth, found)
+            if name == "all":
+                wrong[image.stem] = mistakes_on(truth, found)
             done += 1
-    return scores
+    return scores, wrong
 
 
-def keep(ts: Any, folder: Path, scores: Scores) -> ModelInfo:
+def mistakes_on(truth: np.ndarray, found: np.ndarray) -> dict[str, Any]:
+    """The mistakes of a model on one image, for its record: the numbers of the missed
+    objects in the person's mask, and the outlines, as (y, x), of what is not there."""
+    missed, extra = unmatched(truth, found)
+    outlines: list[list[list[int]]] = []
+    for value in extra:
+        shape = (found == value).astype(np.uint8)
+        parts, _ = cv2.findContours(shape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        largest = max(parts, key=cv2.contourArea)
+        outlines.append(cv2.approxPolyDP(largest, 1, True)[:, 0, ::-1].tolist())
+    return {"missed": missed, "not_there": outlines}
+
+
+@dataclass(frozen=True)
+class Mistakes:
+    """The mistakes on one test image."""
+
+    annotation_id: str
+    mask_digest: str
+    missed: tuple[int, ...]
+    not_there: tuple[Sequence[Sequence[float]], ...]
+
+    @property
+    def words(self) -> str:
+        parts = (
+            f"{len(self.missed)} missed" if self.missed else "",
+            f"{len(self.not_there)} not there" if self.not_there else "",
+        )
+        return ", ".join(part for part in parts if part)
+
+
+def mistakes_of(info: ModelInfo) -> list[Mistakes]:
+    """The test images with mistakes, most mistakes first; none for a record without
+    them. Raises ``ValueError`` or ``TypeError`` for a damaged record."""
+    found = [
+        Mistakes(
+            image["annotation_id"],
+            image["mask_digest"],
+            tuple(int(value) for value in image["mistakes"]["missed"]),
+            tuple(
+                [(float(y), float(x)) for y, x in outline]
+                for outline in image["mistakes"]["not_there"]
+            ),
+        )
+        for image in info.record["images"]
+        if "mistakes" in image
+    ]
+    wrong = [m for m in found if m.missed or m.not_there]
+    return sorted(wrong, key=lambda m: -len(m.missed) - len(m.not_there))
+
+
+def keep(ts: Any, folder: Path, scores: Scores, wrong: Wrong) -> ModelInfo:
     """Save the model with its record in the set's folder on this computer. First of
     all here: a lost connection then costs an upload, not a training."""
     result = results(folder)["all"]
@@ -560,6 +618,7 @@ def keep(ts: Any, folder: Path, scores: Scores) -> ModelInfo:
         scores_untrained=scores["untrained"],
         scores_learned=scores["learned"],
         scored_with=SETTINGS,
+        mistakes=wrong,
     )
     model_files.save_model(folder_of_models(ts), Path(result["model_path"]), info)
     return info

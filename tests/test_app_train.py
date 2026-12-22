@@ -1,5 +1,6 @@
 """Training a model from the app: the page, its steps and what it says."""
 
+import json
 import subprocess
 import sys
 from dataclasses import asdict, replace
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import tifffile
 
 pytest.importorskip("qtpy")
 
@@ -14,6 +16,7 @@ from qtpy.QtWidgets import QFileDialog, QLabel, QMessageBox  # noqa: E402
 
 from omero_annotate_ai.app import envs, training  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.bundle import mask_path  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.processing.model_record import ModelInfo  # noqa: E402
 from omero_annotate_ai.processing.scoring import Score  # noqa: E402
@@ -734,6 +737,62 @@ class TestModels:
         qtbot.waitUntil(lambda: page.facts.models == (), timeout=5000)
         assert list(training.folder_of_models(ts).iterdir()) == []
         assert visible(page, "form")
+
+
+class TestMistakes:
+    @pytest.fixture
+    def shown_model(self, qtbot, window, tmp_path, trainer):
+        """The result of a model with a mistake on both test images: it draws an
+        object where there is none."""
+        ts = make_set(tmp_path, learn=5)
+        page = shown(qtbot, window, ts)
+        page.train_button.click()
+        trained(qtbot, page)
+        return ts, page
+
+    def test_shows_what_is_wrong_and_opens_it_there(self, qtbot, window, shown_model):
+        ts, page = shown_model
+        pictures = page.gallery.pictures
+        assert len(pictures) == 2 and visible(page, "gallery_words")
+        qtbot.waitUntil(lambda: all(p.drawing for p in pictures.values()), timeout=9000)
+        (key, picture), _ = pictures.items()
+        assert picture.words == "1 not there"
+        assert (len(picture.drawing.found), len(picture.drawing.missed)) == (1, 0)
+        assert picture.grab().toImage().width() == picture.width()
+        picture.click()
+        asked = window.asked[-1]
+        assert asked["review"] and asked["ids"] == [key]
+        y, x = asked["at"][key]
+        assert x >= 12  # in the object that is not there
+
+    def test_outlines_changed_since_are_not_judged(self, qtbot, window, shown_model):
+        ts, page = shown_model
+        for key in page.gallery.pictures:
+            path = mask_path(ts.bundle_dir, key)
+            tifffile.imwrite(path, tifffile.imread(path) * 2)
+        page = shown(qtbot, window, ts)
+        states = [p for p in page.gallery.pictures.values()]
+        qtbot.waitUntil(lambda: all("changed" in p.state for p in states), timeout=9000)
+        assert not any(p.isEnabled() for p in states)
+
+    def test_what_is_kept_of_the_mistakes(self):
+        truth, found = np.zeros((2, 40, 60), np.uint16)
+        truth[2:12, 2:12], truth[20:30, 2:12] = 3, 9
+        found[2:12, 2:12], found[20:31, 30:51] = 5, 6
+        kept = json.loads(json.dumps(training.mistakes_on(truth, found)))
+        assert kept["missed"] == [9]
+        (outline,) = kept["not_there"]
+        assert sorted(map(tuple, outline)) == [(20, 30), (20, 50), (30, 30), (30, 50)]
+
+    def test_most_mistakes_first_and_none_for_a_perfect_image(self):
+        def image(key, missed, outlines=()):
+            wrong = {"missed": missed, "not_there": list(outlines)}
+            return {"annotation_id": key, "mask_digest": "", "mistakes": wrong}
+
+        images = [image("a", [1]), image("b", []), image("c", [1, 2], [[[0, 0]]])]
+        info = model((9, 6, 1), images=[*images, {"annotation_id": "old"}])
+        assert [m.annotation_id for m in training.mistakes_of(info)] == ["c", "a"]
+        assert training.mistakes_of(info)[0].words == "2 missed, 1 not there"
 
 
 def disc(shape, *centres, radius=6):

@@ -128,6 +128,7 @@ def describe_model(
     scores_untrained: Mapping[str, Score] | None = None,
     scores_learned: Mapping[str, Score] | None = None,
     scored_with: Mapping[str, Any] | None = None,
+    mistakes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ModelInfo:
     """Describe a model right after its training.
 
@@ -141,6 +142,8 @@ def describe_model(
         scores_untrained: The same for the model the training started from.
         scores_learned: The model's score on some images it learned from.
         scored_with: The settings all of them were run with on the test images.
+        mistakes: What the model got wrong on each test image, by annotation ID; kept
+            with the image in the record.
 
     The ``record`` has the ``set`` (with its server, channels and seed), every image
     with where it is, how it was used and the digests of the pixels trained on, the
@@ -148,7 +151,9 @@ def describe_model(
     its ``environment``. Paths on this computer are left out.
     """
     extras = dict(result["extras"])
-    images = _images(export_dir, set(extras.get("left_out", ())), scores)
+    images = _images(
+        export_dir, set(extras.get("left_out", ())), scores, mistakes or {}
+    )
     params = dict(result["params"])
     return ModelInfo(
         name=name,
@@ -215,7 +220,10 @@ def _command(trainer: str, params: Mapping[str, Any]) -> str:
 
 
 def _images(
-    export_dir: Path, left_out: set[str], scores: Mapping[str, Score]
+    export_dir: Path,
+    left_out: set[str],
+    scores: Mapping[str, Score],
+    mistakes: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     tables = [*export_dir.glob("table_*.csv"), export_dir / "tracking_table.csv"]
     frame = pd.read_csv(tables[0], keep_default_na=False)
@@ -232,6 +240,11 @@ def _images(
             **(
                 {"score": asdict(scores[image_path.stem])}
                 if image_path.stem in scores
+                else {}
+            ),
+            **(
+                {"mistakes": dict(mistakes[image_path.stem])}
+                if image_path.stem in mistakes
                 else {}
             ),
         }

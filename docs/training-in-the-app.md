@@ -42,6 +42,10 @@ difference (Fisher's exact test, p < 0.05). The range of objects to expect to be
 interval. Both treat objects as independent; objects of one image resemble each other, so the real
 uncertainty is larger, most of all with few test images.
 
+Below the score are the test images with the most mistakes: missed objects are filled, and
+outlines where no person drew an object are dashed. Click one to open the image there. You may
+find that the model is right and the outline is not.
+
 A model that finds nothing, not even in images it learned from, is called broken. Train again,
 on another computer if possible.
 
