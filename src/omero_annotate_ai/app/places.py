@@ -10,6 +10,7 @@ decided by the user, who fixes a place or leaves it (X)."""
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -74,20 +75,22 @@ class Places(QWidget):
             return
         asked, small = self._round, reduced(self.page.objects.labels)
 
+        def wanted() -> bool:
+            return asked == self._round
+
+        def find() -> list[Place]:  # on the worker
+            if not wanted():
+                return []
+            lesson, view = self._read(image, small)
+            if view is None:
+                return []
+            return look(lesson, image.annotation_id, view, small, wanted)
+
         def found(places: list[Place]) -> None:
-            if asked == self._round and self.page.image is image:
+            if wanted() and self.page.image is image:
                 self._show_found(places)
 
-        self._worker.run(
-            lambda: self._places(image, small) if asked == self._round else [],
-            found,
-            self._failed,
-        )
-
-    def _places(self, image: Shown, small: np.ndarray) -> list[Place]:
-        """On the worker."""
-        lesson, view = self._read(image, small)
-        return [] if view is None else look(lesson, image.annotation_id, view, small)
+        self._worker.run(find, found, self._failed)
 
     def _read(self, image: Shown, small: np.ndarray) -> tuple[Lesson, View | None]:
         if self._lesson is None:
@@ -148,9 +151,8 @@ class Places(QWidget):
         left = [] if image is None else self._left.get(image.annotation_id, [])
         self.found = [
             p
-            for p in self._seen
+            for p in self.page.not_suggested(self._seen)
             if not any(_same(p, q) for q in left)
-            and not (p.kind == "missing" and self.page.is_suggested(p))
         ]
         if self.now is not None:  # fixed, or still there
             self.now = next((p for p in self.found if _same(p, self.now)), None)
@@ -205,4 +207,6 @@ class Places(QWidget):
 
 
 def _same(a: Place, b: Place) -> bool:
-    return a.kind == b.kind and np.hypot(a.y - b.y, a.x - b.x) < max(a.size, b.size) / 2
+    return (
+        a.kind == b.kind and math.hypot(a.y - b.y, a.x - b.x) < max(a.size, b.size) / 2
+    )

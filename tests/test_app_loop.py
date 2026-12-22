@@ -394,6 +394,24 @@ class TestGoingBack:
         assert np.array_equal(user.now.labels, labels)
         assert user.image_number() == labels.max(initial=0, where=labels < 1000)
 
+    def test_what_micro_sam_read_does_not_pile_up(self, qtbot, io, user, monkeypatch):
+        """14 MB on disk per image: gigabytes in a day, with memory for all of them."""
+        monkeypatch.setattr(loop_module, "KEEP_READ", 1)
+        scratch = user.loop._embeddings.parent
+        crashed = scratch / "s99-revise" / "x.zarr"
+        crashed.mkdir(parents=True)
+        for _ in range(3):
+            user.now.embedding.mkdir()
+            user.accept()
+            user.wait_for_image()
+        user.wait_saved()
+        drain(qtbot, io)
+        assert len(list(scratch.glob("s*-revise/*.zarr"))) == 2  # and `crashed`
+        user.loop.close()
+        AnnotateLoop(user.ts, io).start()
+        drain(qtbot, io)
+        assert not crashed.exists()
+
     def test_an_edit_of_the_shown_array_changes_nothing_saved(self, user, net):
         """The screen keeps drawing in its own array: the loop has copies."""
         mine = user.draw()

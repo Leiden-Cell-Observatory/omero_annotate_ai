@@ -29,6 +29,7 @@ from qtpy.QtWidgets import (
 
 from ..core.annotation_config import AnnotationConfig
 from ..omero.omero_utils import set_access
+from ..omero.simple_connection import ensure_connected
 from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, on_server, summarize
 from . import theme
@@ -105,6 +106,7 @@ def local_sets(home: Path) -> list[SetEntry]:
 
 def omero_sets(conn: Any, known: Sequence[SetEntry]) -> list[SetEntry]:
     """The sets on OMERO not in ``known``, newest first (progress left empty)."""
+    ensure_connected(conn)
     host = str(getattr(conn, "host", "") or "")
     here = {table_on(entry, conn) for entry in known}
     entries = []

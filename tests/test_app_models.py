@@ -204,6 +204,15 @@ task.outputs["weights"] = own_model
         finally:
             workers.close()
 
+    def test_a_crash_while_loading_says_the_likely_cause(self):
+        ends = {"cellpose4": Scripts("import os\nos._exit(1)", {"run": ""})}
+        w = ModelWorkers(lambda model: Path(sys.prefix), ends)
+        try:
+            with pytest.raises(ModelError, match="loaded: .* ran out of memory"):
+                w.propose("cellpose4", discs(), {})
+        finally:
+            w.close()
+
     def test_a_restart_uses_the_model_the_image_was_prepared_with(
         self, workers, tmp_path
     ):
@@ -227,6 +236,24 @@ task.outputs["weights"] = own_model
         monkeypatch.setattr(dead, "alive", lambda: next(answers, False))
         assert workers.propose("echo", ones, {}).sum() == 16
         assert workers._services["echo"] is not dead
+
+    def test_a_process_that_stopped_listening_is_replaced(
+        self, workers, tmp_path, monkeypatch
+    ):
+        image = discs()
+        workers.embed("a", image, tmp_path / "a.zarr")
+        deaf = workers._services["microsam"]
+        out_of_memory = """
+import threading
+def no_memory(thread):
+    raise RuntimeError("can't start new thread")
+threading.Thread.start = no_memory
+"""
+        deaf.run(out_of_memory, {})
+        monkeypatch.setattr(models_module, "DEAF_SECONDS", 1)
+        mask = workers.outline("a", Prompt(points=((8, 8, True),)))
+        assert np.array_equal(mask, image == 3)
+        deaf.service._process.wait(timeout=10)
 
     def test_a_process_that_keeps_dying_idle_is_an_error(self, workers, monkeypatch):
         def broken(self, script, inputs):

@@ -53,6 +53,7 @@ from ..omero.omero_utils import (
     get_container_info,
     plate_well_metadata,
 )
+from ..omero.simple_connection import ensure_connected
 from ..planning import ImageInfo, SplitSpec, parse_indices
 from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
@@ -557,8 +558,14 @@ class NewSetDialog(QDialog):
         doing: str,
         failed: Callable[[BaseException], None] | None = None,
     ) -> None:
-        """``fn`` on the IO worker; errors go to this dialog's message line (the
-        window's is behind the dialog). Nothing arrives after closing."""
+        """``fn`` on the IO worker, on a connection that is restored first if it was
+        lost; errors go to this dialog's message line (the window's is behind the
+        dialog). Nothing arrives after closing."""
+        conn = self.window_.conn
+
+        def run() -> Any:
+            ensure_connected(conn)
+            return fn()
 
         def on_done(value: Any) -> None:
             if not self._closed:
@@ -570,7 +577,7 @@ class NewSetDialog(QDialog):
                 if failed is not None:
                     failed(exc)
 
-        self.window_.io.run(fn, on_done, on_error)
+        self.window_.io.run(run, on_done, on_error)
 
     def _run_sample(
         self,

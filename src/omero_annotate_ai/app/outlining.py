@@ -10,7 +10,7 @@ image that is, and what becomes of the outlines, is up to
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -61,7 +61,7 @@ class Outlining(AnnotateView):
         self._outline: np.ndarray | None = None  # what a click would keep
         self._waiting: list[Suggestion] = []  # suggested, and shown now
         self._proposing = self._accept_waits = False
-        self._asked = ""  # what Accept asked before it saves this
+        self._asked = ""  # what kind of question Accept asked before it saves this
         self._note = ""  # about what the user did last
 
         self._models = [m for m in PARAMS if window.models.available(m)]
@@ -177,14 +177,15 @@ class Outlining(AnnotateView):
         """The number of objects, and what goes on in this image."""
         if self.image is None:
             return
-        if self._asked != self._question():
+        kind, question = self._question()
+        if self._asked != kind:
             self._asked = ""  # answered in another way
         owed = self.asking.owed
         if self._accept_waits:
             clicks = "your click is" if owed == 1 else f"your {owed} clicks are"
             text = f"Accepted as soon as {clicks} answered"
         elif self._asked:
-            text = self._asked
+            text = question
         elif self._note and not self.asking.starts_again:
             text = self._note
         elif self._proposing and self.choice is not None:
@@ -210,14 +211,15 @@ class Outlining(AnnotateView):
             else "Outlines follow the mouse again"
         )
 
-    def _question(self) -> str:
-        """What Accept asks before it saves the image as it is."""
+    def _question(self) -> tuple[str, str]:
+        """What Accept asks before it saves the image as it is: its kind, and the words.
+        One more suggestion makes other words, not another question."""
         if n := len(self._waiting):
             what = "1 suggested object is" if n == 1 else f"{n} suggested objects are"
-            return f"{what} not kept. Accept again to go on without"
+            return "suggested", f"{what} not kept. Accept again to go on without"
         if not self.objects.count:
-            return "No objects here. Accept again to save the image as empty"
-        return ""
+            return "empty", "No objects here. Accept again to save the image as empty"
+        return "", ""
 
     # --- objects --------------------------------------------------------------------
 
@@ -503,14 +505,18 @@ class Outlining(AnnotateView):
         self._changed()
         return n
 
-    def is_suggested(self, place: Place) -> bool:
-        """Whether an object is suggested at a place without one, or may still be."""
-        if self.image is None:
-            return False
+    def not_suggested(self, places: Sequence[Place]) -> list[Place]:
+        """Without the places of a missing object that is suggested, or may still be."""
+        missing = [p for p in places if p.kind == "missing"]
+        if self.image is None or not missing:
+            return list(places)
         key, asking = self.image.annotation_id, self.asking
         if asking.goes_on and self.suggest.expects(key, self.objects.count):
-            return True
-        return self.suggest.on(key).covers(place.y, place.x, place.size)
+            return [p for p in places if p.kind != "missing"]
+        spots = np.array([(p.y, p.x, p.size) for p in missing])
+        covered = self.suggest.on(key).covers(spots)
+        left_out = {id(p) for p, on in zip(missing, covered, strict=True) if on}
+        return [p for p in places if id(p) not in left_out]
 
     def next_place(self) -> None:
         self.places.next()

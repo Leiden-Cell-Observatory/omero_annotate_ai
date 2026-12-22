@@ -251,7 +251,7 @@ class AnnotatePage(Outlining):
             self._accept_waits = True
             self._tell()
             return
-        question = self._question()
+        question, _ = self._question()
         if question and (self._asked != question or burst):
             self._asked = question
             self._tell()

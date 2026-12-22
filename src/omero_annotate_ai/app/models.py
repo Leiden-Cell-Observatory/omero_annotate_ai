@@ -21,6 +21,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -42,6 +43,9 @@ from where one is back in a tenth of a second)."""
 KEEP_BYTES = 2**30
 """Pixels the app keeps of images prepared for clicking, to prepare them again after a
 restart: the ones used last, at least one."""
+
+DEAF_SECONDS = 30
+"""A model process that has not begun with a call by then is replaced."""
 
 DEFAULT_SAM = "hvit_t_cells"
 
@@ -487,12 +491,17 @@ class _Service:
             raise _Failed(repr(error)) from error
         # Not task.wait_for(): it waits forever when the process died just before the
         # call, as Appose only fails the calls it knew of at that moment.
-        gone = False
+        asked, gone = time.monotonic(), False
         with task.cv:
             while not task.status.is_finished():
                 if gone:
                     raise _Lost("The process had ended before it got the call")
                 gone = not self.alive()
+                # Without memory for a thread Appose's process stops listening, for
+                # ever, and does not end. (The first call waits for the libraries.)
+                deaf = self.loaded and task.status == TaskStatus.QUEUED
+                if deaf and time.monotonic() - asked > DEAF_SECONDS:
+                    raise _Lost("The process did not begin with the call")
                 task.cv.wait(0.5)
         if task.status == TaskStatus.COMPLETE:
             return dict(task.outputs)
@@ -753,8 +762,12 @@ class ModelWorkers:
             )
         except _WorkerError as error:
             self._drop(model)
+            if isinstance(error, _Crashed | _Lost):  # Appose's text is then "<none>"
+                why = "it stopped, perhaps because the computer ran out of memory."
+            else:
+                why = _last_line(str(error))
             raise ModelError(
-                f"{name} could not be loaded: {_last_line(str(error))}",
+                f"{name} could not be loaded: {why}",
                 str(error),
             ) from None
         service.device = str(outputs.get("device", ""))

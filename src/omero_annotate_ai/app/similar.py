@@ -113,16 +113,13 @@ class Suggested:
         """No more suggestions here."""
         self.found, self.places, self.own = [], [], True
 
-    def covers(self, y: float, x: float, size: float) -> bool:
-        """Whether a place of ``size`` pixels has been suggested as an object."""
-        return any(
-            np.hypot(
-                (one.box[0].start + one.box[0].stop) / 2 - y,
-                (one.box[1].start + one.box[1].stop) / 2 - x,
-            )
-            < size / 2
-            for one in (*self.found, *self.refused)
-        )
+    def covers(self, places: np.ndarray) -> np.ndarray:
+        """Which of ``places`` (one row ``y, x, size`` each) have been suggested as an
+        object. All at once: a full image has thousands, looked at on every move."""
+        boxes = [one.box for one in (*self.found, *self.refused)]
+        middles = [[(side.start + side.stop) / 2 for side in box] for box in boxes]
+        away = places[:, None, :2] - np.reshape(middles, (-1, 2))
+        return (np.hypot(*away.T) < places[:, 2] / 2).any(axis=0)
 
     def waiting(self, labels: np.ndarray) -> list[Suggestion]:
         """Those not kept, nor outlined otherwise."""

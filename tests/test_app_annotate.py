@@ -16,10 +16,12 @@ from qtpy.QtWidgets import QMessageBox  # noqa: E402
 
 from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.app import annotate_page as module  # noqa: E402
-from omero_annotate_ai.app import asking, outlining, places  # noqa: E402
+from omero_annotate_ai.app import asking, outlining, places, second_look  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
+from omero_annotate_ai.app.second_look import Place  # noqa: E402
+from omero_annotate_ai.app.similar import Suggestion  # noqa: E402
 from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, write_mask  # noqa: E402
@@ -817,6 +819,24 @@ class TestSuggestions:
 
 @on_canvas
 class TestGoingOn:
+    def test_accept_does_not_ask_again_for_every_new_suggestion(self, start):
+        """They come in for half a minute: each press asked again about one more."""
+        me = start()
+        me.wait_ready()
+        me.outline(1, 2, 3)
+        me.until(lambda: len(me.page._waiting) == 9)
+        suggested = me.page.suggest.on(me.page.image.annotation_id)
+        last = suggested.found.pop()
+        me.page._refresh()
+        me.key(KEY.Key_N)
+        assert me.says.startswith("8 suggested objects are not kept")
+        suggested.found.append(last)
+        me.page._refresh()
+        assert me.says.startswith("9 suggested objects are not kept")
+        me.rest()
+        me.key(KEY.Key_N)
+        me.wait_image(2)
+
     def test_accept_without_objects_asks_once(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path)
         me = start(ts=ts)
@@ -1386,6 +1406,38 @@ class TestSuggestionsAndPlaces:
         models.gates["outline"].set()
         me.until(lambda: len(me.page._waiting) == 9)
         assert self.places_seen(me) == []
+
+    def test_thousands_of_places_do_not_hold_up_the_mouse(self, start):
+        """An image with 3000 objects still to do: gone through on every move."""
+        me = start()
+        page = me.page
+        box = slice(50, 60), slice(100, 110)
+        suggested = page.suggest.on(page.image.annotation_id)
+        suggested.found = [Suggestion(box, np.ones((10, 10), bool)) for _ in range(150)]
+        suggested.places, suggested.own = [], True
+        there, elsewhere = Place("missing", 55, 105, 10), Place("missing", 20, 20, 10)
+        started = time.monotonic()
+        page.places._show_found([there] + [elsewhere] * 3000)
+        assert time.monotonic() - started < 0.25
+        assert page.places.found == [elsewhere] * 3000
+
+    def test_leaving_does_not_wait_for_the_second_look(self, start, monkeypatch):
+        """With thousands of objects it takes many seconds."""
+        looking = threading.Event()
+
+        def in_two(mask, typical):
+            looking.set()
+            time.sleep(0.4)
+            return False
+
+        monkeypatch.setattr(second_look, "_in_two", in_two)
+        me = start()
+        me.wait_ready()
+        me.outline(*range(1, 13))
+        me.until(looking.is_set)
+        started = time.monotonic()
+        me.page.close_page()
+        assert time.monotonic() - started < 1.5
 
     def test_esc_takes_the_suggestions_away_for_good(self, start):
         me = start()
