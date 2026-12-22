@@ -239,6 +239,7 @@ class PublishDialog(QDialog):
         self.copy.clicked.connect(lambda _=False: self.save(copy=True))
         self.licence.currentIndexChanged.connect(lambda _: self.say_missing())
         self.say_missing()
+        self._before = {**self.values(), "notes": self.notes.isChecked()}
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         self.button = QPushButton("Save")
@@ -332,14 +333,18 @@ class PublishDialog(QDialog):
             self.error.show()
             return
         ts, notes = self.ts, self.notes.isChecked()
+        # Only what was changed here: a colleague may have filled in the rest meanwhile.
+        values = {k: v for k, v in values.items() if v != self._before[k]}
+        notes_changed = notes != self._before["notes"]
         self.button.setEnabled(False)
         self.copy.setEnabled(False)
 
         def write() -> None:
-            ts.describe(**values)
+            if values:
+                ts.describe(**values)
             if me != ts.my_name:
                 ts.name_me(me)
-            if notes != bool(ts.config.own_extension().get("publish", {}).get("notes")):
+            if notes_changed:
                 ts.share_notes(notes)
 
         def done(_: None) -> None:

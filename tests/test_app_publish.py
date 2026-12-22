@@ -90,6 +90,19 @@ class TestPublishDialog:
             dialog.save()
         assert omero_ts.config.authors[0].roles == ["author"]
 
+    def test_what_a_colleague_filled_in_meanwhile_stays(self, qtbot, window, omero_ts):
+        dialog = PublishDialog(window, omero_ts)
+        theirs = omero_ts.open_anew()
+        theirs.describe(license="CC0-1.0", description="Two compounds.")
+        theirs.share_notes(True)
+        dialog.criteria.setPlainText("Whole nuclei only.")
+        with qtbot.waitSignal(dialog.accepted, timeout=5000):
+            dialog.save()
+        config = omero_ts.omero_writes.read_config(None, omero_ts.table_id)
+        assert (config.license, config.description) == ("CC0-1.0", "Two compounds.")
+        assert config.methodology.criteria == "Whole nuclei only."
+        assert config.own_extension()["publish"]["notes"] is True
+
     @pytest.mark.parametrize(
         ("person", "words"),
         [
