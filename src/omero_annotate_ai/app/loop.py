@@ -181,7 +181,6 @@ class AnnotateLoop(QObject):
         self._ahead = max(1, batch_size)  # 0 would claim every open image
         self._review = review
         self._ids = ids
-        self._stratify = tuple(ts.config.split.stratify_by or ())
         self._session: AnnotationSession | None = None  # made on the IO worker
         self._embeddings = Path()
         self._images: dict[str, _Image] = {}

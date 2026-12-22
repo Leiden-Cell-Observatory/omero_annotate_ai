@@ -52,7 +52,7 @@ class FakeModels:
 
 def shown(name, shape=SHAPE):
     pixels = np.zeros(shape, np.uint16)
-    return Shown(name, name, "", "", pixels, {}, None, Path(name))
+    return Shown(name, name, pixels, {}, None, Path(name))
 
 
 def at(y, x):

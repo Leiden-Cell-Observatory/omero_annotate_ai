@@ -250,7 +250,7 @@ class TestOutdated:
         new = first.model_copy(update={"annotation_id": "new_1"})
         later = first.model_copy(update={"annotation_id": "new_2", "processed": False})
         assert outdated(info, [*ts.rows, new, later]) == (
-            "Since this model was trained: 1 image added, outlines changed in "
+            "Since this model was trained: 1 image added, labels changed in "
             "1 image, 1 image left out."
         )
 

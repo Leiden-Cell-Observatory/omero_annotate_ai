@@ -314,12 +314,12 @@ class TestGoingThrough:
         assert None not in ready
         user.loop.close()
 
-    def test_well_and_condition_are_told(self, qtbot, tmp_path, net, io):
+    def test_the_well_is_the_name(self, qtbot, tmp_path, net, io):
         ts, _ = make_set(tmp_path, net)
         for row in ts.rows:
-            row.well, row.well_metadata = "B2", {"Drug": "DMSO", "Dose": "0"}
+            row.well = "B2"
         user = User(qtbot, ts, io).start()
-        assert (user.now.well, user.now.condition) == ("B2", "DMSO, 0")
+        assert user.now.name == "B2"
         user.loop.close()
 
     def test_a_3d_set_is_refused_before_anything_is_claimed(
