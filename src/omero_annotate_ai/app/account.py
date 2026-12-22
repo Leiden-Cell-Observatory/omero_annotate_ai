@@ -31,6 +31,7 @@ from ..omero.tokens import forget_login
 from ..trainingset import on_server, read_set_config
 from .labels import on_button
 from .login import server_label
+from .models_dialog import show_models
 
 if TYPE_CHECKING:
     from .panel import Panel
@@ -191,6 +192,9 @@ class AccountButton(QPushButton):
                 ).triggered.connect(lambda _=False, s=server: self.forget(s))
         if connected:
             menu.addSeparator()
+            menu.addAction("Models on this computer").triggered.connect(
+                lambda: show_models(panel)
+            )
             menu.addAction("Log out").triggered.connect(self.log_out)
             if current is not None and current.login is not None:
                 menu.addAction("Log out and forget this login").triggered.connect(

@@ -67,9 +67,18 @@ desktop session (VNC or similar), not via SSH or JupyterHub only.
 **The notebook cell keeps running.**
 It waits until you close the last napari window of the batch. That is normal.
 
-**In the desktop app, Accept waits for a model that does not answer.**
-After half a minute of waiting, *Accept* once more goes on without it. The model is started again
-when it is needed.
+**The app says "A model is still working on this image".**
+Wait for it, or press *Save and next* again to save the labels that are there. A model that stopped
+is started again when it is needed.
+
+**The app says "There are labels in the layer ... too".**
+Only the layer *Labels* is saved. You drew in a layer you added yourself: draw the object again in
+*Labels*, and delete the other layer.
+
+**The app has no button to label more images, or to train.**
+A training set has the images that were chosen when it was made. When all are labelled, or there are
+fewer than training needs, make a new training set with more images, or add some in Python with
+`ts.extend(train_n=10)`.
 
 **micro-SAM is very slow.**
 Each image needs an embedding before you can click. Without a graphics card this takes tens of
@@ -101,8 +110,7 @@ session saves or releases them, or after `workflow.claim_hours` (default 6) if i
 quiet. Claims left by your own earlier runs on this computer never block you.
 
 **A mask ended up in `annotation_output/conflicts/`.**
-Someone else saved that unit first, so yours was not uploaded. To use yours after all, open the
-image in the app, *Who drew this, and earlier outlines*, *Go back to these*; in Python
+Someone else saved that unit first, so yours was not uploaded. To use yours after all, in Python:
 `ts.restore(unit_id, digest)` with a digest from `ts.history.unsaved(unit_id)`. A file that ends
 in `.damaged` could not be read, for example after a power cut.
 

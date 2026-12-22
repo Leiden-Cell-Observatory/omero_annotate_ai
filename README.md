@@ -22,19 +22,20 @@ Pick images from an OMERO project, dataset, plate or screen. Annotate them in na
 Every run is described by one YAML file, so you can resume it, repeat it or share it.
 <br clear="right">
 
-![Five nuclei outlined with a click each in the desktop app, and twelve more suggested](docs/images/app_outline.webp)
-<sub>The desktop app: five nuclei clicked, twelve others suggested (dashed). Image: `cells3d` from scikit-image, Allen Institute for Cell Science.</sub>
+![The desktop app: an image in napari with some nuclei labelled, and the panel with the five steps](docs/images/app_label.webp)
+<sub>The desktop app, step 2 of 5, with a made-up image.</sub>
 
 ## Desktop app
 
-*OMERO Annotate* needs no Python and works with or without a graphics card. Outline objects
-together with colleagues, train Cellpose on your outlines, see on test images how good the model
-is, run it on the whole plate, check the doubtful images, and measure in CellProfiler.
+*OMERO Annotate* is napari with a panel of five steps, for people who do not write Python: choose
+images on OMERO, label objects (alone or with colleagues), train Cellpose on the labels, run the
+model on the whole dataset or plate, and export for CellProfiler or to share. Training needs an
+NVIDIA graphics card, or hours; the rest works without.
 
 - **Windows:** `OMERO-Annotate-Setup.exe` from the [releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 - **macOS (Apple processor) and Linux:** `install.sh` from the same page, then `sh install.sh`.
 
-[What it does, with pictures](https://leiden-cell-observatory.github.io/omero_annotate_ai/app/) ·
+[The five steps, with pictures](https://leiden-cell-observatory.github.io/omero_annotate_ai/app/) ·
 [Which computers and graphics cards](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/#install-the-desktop-app)
 
 ## Installation of the Python package

@@ -17,9 +17,7 @@ nav = [
     { "Try it on public data" = "tutorials/public-data-idr.md" },
   ] },
   { "Desktop app" = [
-    { "What it does" = "app.md" },
-    { "Train a model" = "training-in-the-app.md" },
-    { "Run a model on all images" = "run-on-all-images.md" },
+    { "The five steps" = "app.md" },
     { "Measure in CellProfiler" = "tutorials/cellprofiler.md" },
   ] },
   { "Guides" = [

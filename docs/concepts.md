@@ -135,8 +135,8 @@ ts.history.mask("4ba674d4_0_0", first.mask)  # the outlines as they were then
 ts.restore("4ba674d4_0_0", first.mask)  # make them the current ones again
 ```
 
-In the desktop app the same is in the menu next to *Skip*: *Who drew this, and earlier
-outlines*.
+The desktop app keeps the same history, but does not show it: read it, or bring labels back, in
+Python.
 
 Work done with version 0.6 is added to the history when the set is opened, as far as the
 set still tells: who and when, but not the outlines version 0.6 replaced, and with nothing

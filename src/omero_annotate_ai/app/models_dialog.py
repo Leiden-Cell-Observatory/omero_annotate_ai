@@ -138,7 +138,7 @@ class ModelsDialog(QDialog):
     def __init__(self, panel: Panel) -> None:
         super().__init__(panel)
         self.panel = panel
-        self.setWindowTitle("Models")
+        self.setWindowTitle("Models on this computer")
         self.setMinimumWidth(620)
         self._process: QProcess | None = None
         self._doing = ""

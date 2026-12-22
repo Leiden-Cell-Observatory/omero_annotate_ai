@@ -74,6 +74,7 @@ a new file per feature.
 | `app/training.py`, `step_train.py` | `test_app_train.py` |
 | `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
 | `app/<module>.py` | `test_app_<module>.py` |
+| the real mouse on napari's canvas (needs OpenGL: `pixi run -e dev test-canvas`) | `test_app_canvas.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 | whole job in the app, by two people, on Docker OMERO | `test_app_whole_job.py` (its people and plate: `tests/app_lab.py`) |

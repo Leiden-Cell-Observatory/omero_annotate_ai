@@ -93,11 +93,12 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 
 ## The desktop app
 
-*OMERO Annotate* (`omero-annotate`, its own installer, no Python needed) does the same work in one
-window: new set, outline, train Cellpose, run on all images, CellProfiler, copy for others. Offer
-it to people who do not write code; `docs/app.md` tells what it does. A set made in the app is an
-ordinary set: open it with `TrainingSet.open(table_id, conn)`, or for a local set with its folder
-under `~/omero_annotate_ai/local/`. Not in the app: volumes, training on several channels.
+*OMERO Annotate* (`omero-annotate`, its own installer, no Python needed) is napari with a panel of
+five steps: Images, Label, Train (Cellpose 4), Run on all images, Export (CellProfiler, copy to
+share). Offer it to people who do not write code; `docs/app.md` explains each step. A set made in
+the app is an ordinary OMERO set: `TrainingSet.open(table_id, conn)`. What the model labelled is a
+second set, "<name>, all images", one per model. Not in the app: volumes, new OME-Zarr sets, several training
+channels, `extend`, `restore` and the history, well filters, session notes.
 
 ## Workflow at a glance
 
@@ -122,7 +123,7 @@ under `~/omero_annotate_ai/local/`. Not in the app: volumes, training on several
 7. Share: `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()`
    write a copy for others into `ts.shared_dir()` (never send `ts.bundle_dir`: login names,
    paths). All need `license` (no default: ask the person, never choose it for them; app:
-   **For publication**, which also makes the copy). Annotators are numbered unless `ts.name_me(person)`; notes only
+   *Make a copy to share*). Annotators are numbered unless `ts.name_me(person)`; notes only
    with `ts.share_notes(True)`. The last two also need `description`, `authors` and `url`,
    bioimage.io also `keywords` and a DOI under `study.publications` (`*NotReady` names what
    is missing). BIA: `prepare_bia_data_from_table` +

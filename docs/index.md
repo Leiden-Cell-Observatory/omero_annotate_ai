@@ -56,8 +56,8 @@ flowchart LR
     D --> F[BioImage Archive<br/>MIFA export]
 ```
 
-**No Python?** The [desktop app](app.md) does all of this in one window, up to a trained model
-on the whole plate and a table for CellProfiler.
+**No Python?** The [desktop app](app.md) is napari with a panel of five steps: from choosing images
+to a trained model on the whole plate and a table for CellProfiler.
 
 [Read more about the main ideas](concepts.md) (annotation units, patches, the tracking
 table, OMERO or local storage) before your first run.
