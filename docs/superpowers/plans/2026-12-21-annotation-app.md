@@ -97,7 +97,7 @@ Cellpose 4 and 3, StarDist, uv, Inno Setup.
   render or cannot live in a plain widget: stop, report, do not continue.**
 - [ ] **[user]** Try `hvit_t_cells` on 5 real brightfield organoid images in the notebook or plugin. Are
   the outlines usable after one or two clicks?
-- [ ] Commit; open the draft PR.
+- [x] Commit; open the draft PR.
 
 **Results:** (2026-12-21, cloud container: 4 CPUs, no GPU, Mesa llvmpipe under xvfb)
 
@@ -340,12 +340,12 @@ is computed while the current one is worked on. While an embedding is computed t
 line says "Preparing this image for clicking". The proposal's model, parameters and *Run on every new image*
 sit in a small menu on the Cellpose/StarDist button and are remembered per set.
 
-- [ ] Tests with a fake `ModelWorkers`: hover then click keeps exactly the hovered outline; Alt-click cuts;
+- [x] Tests with a fake `ModelWorkers`: hover then click keeps exactly the hovered outline; Alt-click cuts;
   `C` adds and one `Ctrl+Z` removes; a slow outline asked for on image 1 never shows on image 2; 50 hover
   events during one slow call give 2 calls; Accept on an image without objects asks once; `segmented_with` is
   saved only for images that used a proposal; without any model installed the brush still works and the page
   says how to add a model.
-- [ ] Implement, pass, compare the screenshots with the mockup, commit.
+- [x] Implement, pass, compare the screenshots with the mockup, commit.
 - [ ] **[user]** Outline 20 real images here and in Piximi; note both times and what annoyed you. **Part 2
   waits for this.**
 
@@ -418,12 +418,12 @@ the IDs whose session belongs to someone else. *Review everything* for one's own
   and shows both scores: "With half of the images: 70 of 91 found."
 - `envs.has_nvidia() -> bool` (`nvidia-smi` answers).
 
-- [ ] Tests with a stand-in trainer command: the page refuses with fewer than 5 training images or none for
+- [x] Tests with a stand-in trainer command: the page refuses with fewer than 5 training images or none for
   validation, and says what is missing; without a GPU it gives the instructions for the other computer and
   still offers *Train here anyway, slowly*; cancel stops the process and attaches nothing; the sentence is
   exactly "On 5 test images: 83 of 91 objects found, 6 found that are not there."; another computer opening
   the set lists the model and gets the same digest; closing the window during training asks first.
-- [ ] Implement, pass, also against the Docker OMERO (attach, list, fetch, delete), screenshots, commit.
+- [x] Implement, pass, also against the Docker OMERO (attach, list, fetch, delete), screenshots, commit.
 
 ### Task 13: Run on all images
 
@@ -439,13 +439,13 @@ again. `collect_masks()` runs once at the end or on cancel, not in between: ever
 records. Hand-drawn and model masks go in two folders and two sessions, the second with
 `tool="Cellpose 4.2.1.1", model=<name>`.
 
-- [ ] Tests: 3 of 10 images outlined by hand give 3 copied and 7 from the model; a cancel after 4 and a second
+- [x] Tests: 3 of 10 images outlined by hand give 3 copied and 7 from the model; a cancel after 4 and a second
   run make no image twice; a source set of patches is not copied, all images come from the model; an image that
   fails is reported and the rest goes on; *Check* opens a review of the images from the model; after checking 2
   of 7, 5 are "not checked" (their row's session is still the model's, or they were accepted unchanged: record
   those in `extensions["omero_annotate_ai"]["checked"]`); the computer is kept awake while it runs and not after.
-- [ ] Two computers checking different images at the same time: the published `checked` list has both.
-- [ ] Implement, pass, screenshots, commit.
+- [x] Two computers checking different images at the same time: the published `checked` list has both.
+- [x] Implement, pass, screenshots, commit.
 
 ### Task 14: Save for CellProfiler
 
@@ -489,7 +489,7 @@ micro-SAM and Cellpose 4.
 - [x] Tests: the commands per platform and choice (uv replaced by a recorder); a failed download leaves no
   environment that `envs.installed()` reports; paths with spaces and non-ASCII letters.
 - [x] `check.py` starts every installed model on a made-up image and the window once.
-- [ ] Workflow, on request and for tags `app-v*`: build and install silently on Windows, macOS and Linux, run
+- [x] Workflow, on request and for tags `app-v*`: build and install silently on Windows, macOS and Linux, run
   `check.py`, uninstall, and check that the folder is gone.
 - [x] Commit.
 - [ ] **[user]** Install on a Windows computer without Python, as a normal user.
