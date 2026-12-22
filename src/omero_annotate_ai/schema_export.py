@@ -5,7 +5,9 @@ only the tool knows: the sessions, the normalisation and model it was set up wit
 and one record per row of the tracking table. The RO-Crate, Croissant, bioimage.io,
 MIFA and BioImage Archive exports then come from the schema library
 (``bioimage_annotation_schema``),
-so every tool that writes these documents produces the same exports.
+so every tool that writes these documents produces the same exports. What they may say
+about people and computers is decided in :mod:`omero_annotate_ai.sharing`: the functions
+here take the set as it is, and give what others may see.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import json
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from bioimage_annotation_schema import (
@@ -34,10 +36,16 @@ from bioimage_annotation_schema.croissant import write_croissant as _write_crois
 from bioimage_annotation_schema.mifa import save_bia_package as _save_bia_package
 
 from . import provenance
-from .bundle import input_path, mask_path
+from .bundle import atomic_write, input_path, mask_path
+from .candidates import CANDIDATES_FILE
 from .core.annotation_config import AnnotationConfig, SessionRecord
+from .errors import ConfigError
 from .history import HISTORY_FILE
 from .rows import Row, split_report, split_summary
+from .sharing import named_people, person_name, public_config, public_rows
+
+if TYPE_CHECKING:
+    from .processing.model_record import ModelInfo
 
 SCHEMA_VERSION = "0.1.0"
 SOFTWARE = "omero-annotate-ai"
@@ -214,7 +222,18 @@ def annotation_set(
 ) -> bas.AnnotationSet:
     """The config as an :class:`AnnotationSet`: its schema sections plus the
     sessions, normalisation and tools the tool recorded, and, when ``rows`` carry
-    ISCC codes, how those codes were made."""
+    ISCC codes, how those codes were made.
+
+    Raises:
+        ConfigError: Nobody chose a licence yet.
+    """
+    if config.license is None:
+        raise ConfigError(
+            "No licence was chosen for this set, and others may not use it without "
+            "one. Choose CC-BY-4.0 (others name you when they use it) or CC0-1.0 (no "
+            "conditions): ts.describe(license=...), or in the app under For publication"
+        )
+    config, rows = public_config(config), public_rows(rows, config)
     norm = config.normalization
     proposed = presegment_tools(rows)
     update: dict[str, Any] = {"tools": [*_tools(config), *proposed] or None}
@@ -294,10 +313,13 @@ def _index(value: int) -> int | None:
     return value if value >= 0 else None
 
 
-def annotation_records(rows: Sequence[Row]) -> list[bas.AnnotationRecord]:
-    """One :class:`AnnotationRecord` per row of the tracking table."""
+def annotation_records(
+    rows: Sequence[Row], config: AnnotationConfig | None = None
+) -> list[bas.AnnotationRecord]:
+    """One :class:`AnnotationRecord` per row of the tracking table (with the ``config``,
+    OME-Zarr stores of the same name in different folders are told apart)."""
     records = []
-    for row in rows:
+    for row in public_rows(rows, config):
         status = _status(row)
         external = {
             key: str(value)
@@ -372,7 +394,7 @@ def write_split_report(
     """
     split = config.split
     report = split_report(
-        [r for r in rows if not r.excluded],
+        [r for r in public_rows(rows, config) if not r.excluded],
         split.unit or "image",
         split.stratify_by or (),
         split.rationale,
@@ -393,7 +415,8 @@ def write_schema_documents(
     (validated against the schema, and against each other); returns their paths.
     The split report (``split-report.yaml``) is written next to them."""
     folder = Path(folder)
-    described, records = annotation_set(config, rows), annotation_records(rows)
+    described = annotation_set(config, rows)
+    records = annotation_records(rows, config)
     if problems := check_documents(described, records):
         raise SchemaError("The set and its records", problems)
     write_split_report(config, rows, folder)
@@ -404,13 +427,18 @@ def write_schema_documents(
 
 
 def write_ro_crate(
-    config: AnnotationConfig, rows: Sequence[Row], folder: str | Path
+    config: AnnotationConfig,
+    rows: Sequence[Row],
+    folder: str | Path,
+    models: Sequence[ModelInfo] = (),
 ) -> Path:
-    """Write the schema documents and ``ro-crate-metadata.json`` into a set's folder."""
+    """Write the schema documents and ``ro-crate-metadata.json`` into a folder that
+    :func:`~omero_annotate_ai.sharing.write_shared_files` filled, with the ``models``
+    it returned."""
     write_schema_documents(config, rows, folder)
-    return _write_ro_crate(
+    path = _write_ro_crate(
         annotation_set(config, rows),
-        annotation_records(rows),
+        annotation_records(rows, config),
         folder,
         metadata_files=(
             SET_FILE,
@@ -419,22 +447,82 @@ def write_ro_crate(
             "config.yaml",
             "tracking_table.csv",
             HISTORY_FILE,
+            CANDIDATES_FILE,
+            *(f"models/{m.file_name}.json" for m in models),
         ),
     )
+    crate = json.loads(path.read_text(encoding="utf-8"))
+    if config.study is not None:  # the set's own name can be a working title
+        root = next(e for e in crate["@graph"] if e["@id"] == "./")
+        root |= {"name": config.study.title, "alternateName": config.name}
+    _add_models(crate["@graph"], models)
+    _add_orcids(crate["@graph"], config)
+    text = json.dumps(crate, indent=2, ensure_ascii=False)
+    atomic_write(path, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+    return path
+
+
+def _add_models(graph: list[dict[str, Any]], models: Sequence[ModelInfo]) -> None:
+    """The models trained on the set, which the schema has no place for."""
+    root = next(e for e in graph if e["@id"] == "./")
+    for info in models:
+        model, digest = f"#model-{info.file_name}", f"#model-{info.file_name}-sha256"
+        record = f"models/{info.file_name}.json"
+        found, truth = info.score["matched"], info.score["truth"]
+        graph += [
+            {
+                "@id": model,
+                "@type": "SoftwareApplication",
+                "name": info.name,
+                "description": f"Model trained on {info.trained_on} images of this set. "
+                f"On {info.score['images']} test images it found {found} of {truth} "
+                f"objects and drew {info.score['extra']} that are not there. The file "
+                f"with its weights is not in this folder; {record} says how it was "
+                "trained and on which images.",
+                "dateCreated": info.created,
+                "identifier": {"@id": digest},
+                "isBasedOn": {"@id": "./"},
+                "subjectOf": {"@id": record},
+            },
+            {
+                "@id": digest,
+                "@type": "PropertyValue",
+                "propertyID": "sha256",
+                "name": "SHA-256 of the model file",
+                "value": info.digest,
+            },
+        ]
+        mentions = root.get("mentions", [])
+        root["mentions"] = [
+            *(mentions if isinstance(mentions, list) else [mentions]),
+            {"@id": model},
+        ]
+
+
+def _add_orcids(graph: list[dict[str, Any]], config: AnnotationConfig) -> None:
+    """The ORCID of the people who chose to be named; a session holds a name only."""
+    orcids = {
+        person_name(p): p["orcid"]
+        for p in named_people(config).values()
+        if p.get("orcid")
+    }
+    for entity in graph:
+        if entity["@id"].startswith("#annotator-") and entity["name"] in orcids:
+            entity["identifier"] = orcids[entity["name"]]
 
 
 def write_croissant(
     config: AnnotationConfig, rows: Sequence[Row], folder: str | Path
 ) -> Path:
     """Write the schema documents and ``croissant.json`` (MLCommons Croissant) into
-    a set's folder; returns the path of ``croissant.json``.
+    ``folder``; returns the path of ``croissant.json``.
 
     Raises ``CroissantNotReady`` naming what Croissant requires that the set lacks
     (``description``, ``authors``, ``url``, or annotated masks in the folder).
     """
     write_schema_documents(config, rows, folder)
     return _write_croissant(
-        annotation_set(config, rows), annotation_records(rows), folder
+        annotation_set(config, rows), annotation_records(rows, config), folder
     )
 
 
@@ -442,7 +530,7 @@ def write_bioimageio_dataset(
     config: AnnotationConfig, rows: Sequence[Row], folder: str | Path
 ) -> Path:
     """Write the schema documents and ``rdf.yaml`` (a bioimage.io dataset
-    description) into a set's folder; returns the path of ``rdf.yaml``.
+    description) into ``folder``; returns the path of ``rdf.yaml``.
 
     Raises ``BioimageioNotReady`` naming the fields bioimage.io asks for that the
     set lacks (``description``, ``authors``, ``keywords``, ``url``, a publication
@@ -450,7 +538,7 @@ def write_bioimageio_dataset(
     """
     write_schema_documents(config, rows, folder)
     return _write_bioimageio_dataset(
-        annotation_set(config, rows), annotation_records(rows), folder
+        annotation_set(config, rows), annotation_records(rows, config), folder
     )
 
 
@@ -475,7 +563,7 @@ def save_bia_package(
     """
     summary = _save_bia_package(
         annotation_set(config, rows),
-        annotation_records(rows),
+        annotation_records(rows, config),
         data_dir,
         dest_dir,
         accession=accession,

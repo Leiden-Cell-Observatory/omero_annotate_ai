@@ -1,10 +1,14 @@
 """ISCC Image-Codes (provenance extra): what they tell apart and what they ignore."""
 
+import re
+from pathlib import Path
+
 import numpy as np
 import pytest
 import tifffile
 
 from omero_annotate_ai import provenance
+from omero_annotate_ai.planning import PLANNER
 
 needs_iscc = pytest.mark.skipif(
     not provenance.available(), reason="provenance extra (iscc-lib) not installed"
@@ -114,3 +118,17 @@ class TestWithoutTheExtra:
 
     def test_no_recorded_code_means_no_comparison(self):
         assert provenance.describe_change(None, _image(), mask=False) == ""
+
+
+@pytest.mark.unit
+class TestMadeWith:
+    def test_says_version_commit_and_planner(self):
+        provenance._commit.cache_clear()
+        made = provenance.made_with()
+        assert made["planner"] == PLANNER
+        if (Path(provenance.__file__).parents[2] / ".git").exists():
+            assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", made["commit"])
+
+    def test_an_unknown_commit_is_left_out(self, monkeypatch):
+        monkeypatch.setattr(provenance, "_commit", lambda: None)
+        assert set(provenance.made_with()) == {"version", "planner"}

@@ -5,6 +5,23 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Breaking: exports for others go to a folder of their own.** `ts.write_ro_crate()`,
+  `write_croissant()` and `write_bioimageio_dataset()` write a copy into `ts.shared_dir()`
+  instead of describing the set's own folder, which holds login names and paths.
+  Annotators are numbered unless they chose to be named (`ts.name_me()`), notes stay out
+  unless `ts.share_notes(True)`, and exports, training folders and model records carry no
+  login names or local paths.
+- **Breaking: no licence unless somebody chose one.** `license` has no default any more and
+  exports for others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from
+  0.6 it counts as not chosen: set it again with `ts.describe(license=...)`.
+- **For publication** in the desktop app: title, description, authors with ORCID, licence,
+  the rule for what counts as an object, and whether you are named.
+- **The images a set was chosen from are kept** (`candidates.csv`, also on OMERO), and
+  `ts.check_choice()` makes the choice again and compares. The config says which version,
+  commit and way of choosing made the set (`created_with`).
+- **Pixel size and channel names** are kept with the set, and exported TIFFs carry their
+  pixel size as resolution.
+- **The RO-Crate lists the trained models** kept with the set, with their scores.
 - **Breaking: `setup_training` and `run_training` are removed.** Use
   `train(folder, "microsam", output_dir, ...)` instead.
 - **One `train()` call and `omero-annotate-ai train` command** train micro-SAM, Cellpose

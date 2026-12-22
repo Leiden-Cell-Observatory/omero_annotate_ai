@@ -1005,7 +1005,42 @@ class TestZarr:
 
 
 # ---------------------------------------------------------------------------
-# 9. Delete
+# 9. Share: a copy that says how the images were chosen, and nothing private
+# ---------------------------------------------------------------------------
+
+
+class TestShare:
+    def test_copy_made_on_another_computer(
+        self, omero_conn, omero_seed, annotator, tmp_path
+    ):
+        from omero_annotate_ai.candidates import check_folder
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        config = make_config(omero_seed, "share", train_n=2, validate_n=1, test_n=0)
+        config.license = "CC0-1.0"
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+        ts = TrainingSet.open(table_id, omero_conn, home=tmp_path / "elsewhere")
+        candidates = ts.candidates()
+        assert {c.image_uri for c in candidates} == {
+            f"omero:image:{i}" for i in omero_seed.image_ids
+        }
+        assert all(c.image_name for c in candidates)
+        assert ts.check_choice().same
+
+        folder = ts.write_ro_crate().parent
+        assert check_folder(folder).same
+        texts = [
+            p.read_text(encoding="utf-8")
+            for p in folder.rglob("*")
+            if p.suffix in (".csv", ".yaml", ".json")
+        ]
+        user = omero_conn.getUser().getName()
+        assert "annotator 1" in "".join(texts)
+        assert not any(f"user: {user}" in t or str(tmp_path) in t for t in texts)
+
+
+# ---------------------------------------------------------------------------
+# 10. Delete
 # ---------------------------------------------------------------------------
 
 
@@ -1027,7 +1062,8 @@ class TestDelete:
         assert report["deleted"] is False
         assert sorted(report["rois"]) == sorted(roi_ids)
         assert sorted(report["labels"]) == sorted(label_ids)
-        assert report["configs"] == config_ids
+        # with the list of images the set was chosen from
+        assert len(report["configs"]) == 2 and config_ids[0] in report["configs"]
         assert omero_conn.getObject("FileAnnotation", table_id) is not None
 
         report = delete_training_set(omero_conn, table_id, dry_run=False)
@@ -1036,7 +1072,7 @@ class TestDelete:
         assert all(omero_conn.getObject("Roi", i) is None for i in roi_ids)
         assert all(
             omero_conn.getObject("FileAnnotation", i) is None
-            for i in label_ids + config_ids
+            for i in label_ids + report["configs"]
         )
         assert tagged_rois(omero_conn, table_id, rows["image_id"]) == {}
 

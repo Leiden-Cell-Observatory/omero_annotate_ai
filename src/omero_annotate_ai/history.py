@@ -131,6 +131,20 @@ def read_file(folder: Path) -> list[Event]:
     return from_records(_records(whole))
 
 
+def to_csv(events: Iterable[Event]) -> str:
+    """The events as ``history.csv`` has them."""
+    return ",".join(COLUMNS) + "\n" + _lines(events)
+
+
+def _lines(events: Iterable[Event]) -> str:
+    text = io.StringIO(newline="")
+    writer = csv.writer(text, lineterminator="\n")
+    for event in events:
+        values = asdict(event).values()
+        writer.writerow([" ".join(str(v).splitlines()) for v in values])
+    return text.getvalue()
+
+
 def _records(text: str) -> Iterable[Mapping[str, Any]]:
     try:
         yield from csv.DictReader(io.StringIO(text))
@@ -194,7 +208,7 @@ class History:
 
     def of(self, annotation_id: str) -> tuple[Event, ...]:
         """What happened to a unit, oldest first (see :func:`in_words`)."""
-        return tuple(sorted(self._load().get(annotation_id, ()), key=_when))
+        return tuple(sorted(self._load().get(annotation_id, ()), key=by_time))
 
     @property
     def events(self) -> tuple[Event, ...]:
@@ -273,7 +287,7 @@ class History:
             action: Action = "drawn"
             if row.excluded:
                 action = "excluded"
-            elif earlier and max(earlier, key=_when).action == "excluded":
+            elif earlier and max(earlier, key=by_time).action == "excluded":
                 action = "returned"
             elif earlier or (session is not None and session.kind == "review"):
                 action = "changed"
@@ -392,11 +406,6 @@ class History:
         if not events or self._set.read_only:
             return
         path = self._set.bundle_dir / HISTORY_FILE
-        text = io.StringIO(newline="")
-        writer = csv.writer(text, lineterminator="\n")
-        for event in events:
-            values = asdict(event).values()
-            writer.writerow([" ".join(str(v).splitlines()) for v in values])
         try:
             with path.open("a+b") as handle:
                 size = handle.seek(0, io.SEEK_END)
@@ -404,8 +413,7 @@ class History:
                 whole = start + handle.read().rfind(b"\n") + 1
                 if whole < size:  # half a line, left by a crash
                     handle.truncate(whole)
-                header = b"" if whole else (",".join(COLUMNS) + "\n").encode()
-                handle.write(header + text.getvalue().encode())
+                handle.write((_lines(events) if whole else to_csv(events)).encode())
                 handle.flush()
                 os.fsync(handle.fileno())
         except OSError:  # the outlines are saved; opening the set adds what lacks
@@ -445,7 +453,7 @@ def _made_with(
     return made.get(row.annotation_id) or model or ("" if by_tool else BY_HAND)
 
 
-def _when(event: Event) -> tuple[bool, float]:
+def by_time(event: Event) -> tuple[bool, float]:
     """Sort key: by time, those without one first."""
     when = as_moment(event.time)
     return (when is not None, 0.0 if when is None else when.timestamp())

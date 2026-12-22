@@ -34,6 +34,7 @@ jobs:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           mkdir -p bundle/installer dist
+          git rev-parse HEAD > src/omero_annotate_ai/COMMIT  # sets say what made them
           uv build --wheel --out-dir bundle .
           rm -f bundle/.gitignore
           cp installer/install.py installer/check.py installer/pyproject.toml \

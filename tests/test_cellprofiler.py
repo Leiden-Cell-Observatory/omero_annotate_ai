@@ -47,6 +47,9 @@ class Source(FakeImageSource):
         name = self.names.get(found.image_id, found.name)
         return _Image(found.image_id, name, self.channels, self.plate)
 
+    def channel_names(self, image):  # of each image itself, as OMERO's source does
+        return list(image.getChannelLabels())
+
 
 def two_objects(pixels):
     """Two objects with labels that are not consecutive."""

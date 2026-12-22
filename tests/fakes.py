@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from omero_annotate_ai.annotators import ScriptedAnnotator
+from omero_annotate_ai.candidates import in_order
 from omero_annotate_ai.core.annotation_config import (
     AnnotationConfig,
     create_default_config,
@@ -46,6 +47,9 @@ class FakeImage:
 class FakeImageSource:
     """In-memory ImageSource over (t, c, z, y, x) arrays; records read calls."""
 
+    pixel_size = (1.0, 0.325, 0.325)
+    channels: tuple[str, ...] = ()
+
     def __init__(self, arrays):
         self.arrays = arrays  # {image_id: ndarray (t, c, z, y, x)}
         self.reads = []
@@ -68,7 +72,11 @@ class FakeImageSource:
             y,
             x,
             str(self.arrays[image.image_id].dtype),
+            pixel_size=self.pixel_size,
         )
+
+    def channel_names(self, image):
+        return list(self.channels[: self.arrays[image.image_id].shape[1]])
 
     def read_plane(self, image, *, t, c, z, region=None):
         self.reads.append(("plane", image.image_id, t, c, z, region))
@@ -179,6 +187,8 @@ class FakeOmero(OmeroWrites):
     history: dict[int, list[dict]] = field(default_factory=dict)
     configs: list[int] = field(default_factory=list)
     config_text: dict[int, str] = field(default_factory=dict)
+    candidates_text: dict[int, str] = field(default_factory=dict)
+    models: list = field(default_factory=list)
     calls: dict[str, int] = field(default_factory=dict)
     hooks: dict[str, Callable[[], None]] = field(default_factory=dict)
     # Columns new tables lack, like a table made by an older version (e.g. 0.5.0
@@ -291,6 +301,22 @@ class FakeOmero(OmeroWrites):
         self._hook("read_config")  # after reading: the caller acts on what it read
         return None if text is None else AnnotationConfig.from_yaml(text)
 
+    def replace_candidates(
+        self, conn, table_id, file_path, container_type, container_id
+    ):
+        with open(file_path, encoding="utf-8") as handle:
+            self.candidates_text[table_id] = handle.read()
+        return self._new_id()
+
+    def read_candidates(self, conn, table_id):
+        return self.candidates_text.get(int(table_id))
+
+    def list_models(self, conn, table_id):
+        return self.models
+
+    def image_names(self, conn, image_ids):
+        return {i: f"img{i}" for i in image_ids}
+
     # uploads ------------------------------------------------------------------
     def upload_label(self, conn, image_id, label_img, **fields):
         self._call("label")
@@ -399,20 +425,21 @@ def omero_set(tmp_path, n_images=3):
     return config, source, FakeOmero()
 
 
-def plate_uris(conditions):
-    """For ``TrainingSet.get_image_uris``: every image of the fake source, in a well of
-    its own with the metadata ``conditions[image_id]``."""
+def plate_uris(conditions, per_well=1):
+    """For ``TrainingSet.get_image_uris``: every image of the fake source, ``per_well``
+    in a well, with the metadata ``conditions[image_id]``."""
 
     def get_image_uris(self):
         self._omero_wells = {
             omero_uri(i): {
-                "well": f"A{i}",
-                "field": "0",
+                "well": f"A{i // per_well}",
+                "field": str(i % per_well),
                 "well_metadata": conditions[i],
             }
             for i in self.image_source.arrays
         }
-        return sorted(self._omero_wells)
+        self._omero_plates = dict.fromkeys(self._omero_wells, 1)
+        return in_order(self._omero_wells)
 
     return get_image_uris
 
@@ -466,4 +493,5 @@ def make_mifa_ready(config):
     config.keywords = ["nuclei"]
     config.links = [bas.Link(url="https://example.org/set")]
     config.version = "1"
+    config.license = "CC-BY-4.0"
     return config

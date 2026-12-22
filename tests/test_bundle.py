@@ -16,8 +16,10 @@ from omero_annotate_ai.bundle import (
     mask_path,
     new_local_id,
     omero_bundle,
+    read_pixel_size,
     read_tiff,
     server_slug,
+    write_tiff,
 )
 from omero_annotate_ai.errors import IntegrityError
 
@@ -130,3 +132,28 @@ class TestReadTiff:
         tifffile.imwrite(path, np.zeros((10, 10), np.uint8), **tile)
         with pytest.raises(IntegrityError):
             read_tiff(path, lambda: 100)
+
+
+@pytest.mark.unit
+class TestTiff:
+    @pytest.mark.parametrize(
+        ("shape", "axes"),
+        [((8, 9), None), ((3, 8, 9), None), ((1, 8, 9), None), ((8, 9, 3), "YXC")],
+    )
+    def test_pixels_and_their_size_survive(self, tmp_path, shape, axes):
+        path = tmp_path / "a.tif"
+        pixels = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
+        write_tiff(path, pixels, (1.5, 0.325, 0.65), axes=axes)
+        np.testing.assert_array_equal(tifffile.imread(path), pixels)
+        assert read_pixel_size(path) == pytest.approx((1.5, 0.325, 0.65))
+
+    def test_resolution_is_what_other_programs_read(self, tmp_path):
+        write_tiff(tmp_path / "a.tif", np.zeros((4, 4), np.uint32), (None, 0.5, 0.5))
+        with tifffile.TiffFile(tmp_path / "a.tif") as tif:
+            page = tif.pages.first
+            assert page.resolutionunit == tifffile.RESUNIT.CENTIMETER
+            assert page.resolution == (20000, 20000)
+
+    def test_unknown_size_is_not_made_up(self, tmp_path):
+        write_tiff(tmp_path / "a.tif", np.zeros((4, 4), np.uint8))
+        assert read_pixel_size(tmp_path / "a.tif") == (None, None, None)

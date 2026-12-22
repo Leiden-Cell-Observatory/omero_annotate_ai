@@ -114,7 +114,8 @@ unit or **returned** it, and when. Nothing is ever overwritten:
 - `history.csv` in the set's folder has one line per event: `annotation_id`, `time` (with
   time zone), `who` (login name), `session`, `action`, `mask` (the checksum of the outlines
   after it, as in `mask_digest`), `made_with` (the models that took part, or `by hand`) and
-  `tool` (the program that drew them without a person).
+  `tool` (the program that drew them without a person). A copy for others has this file
+  too, with "annotator 1" instead of the login names.
 - `history/<unit id>_<start of the checksum>.tif` are the outlines a correction replaced.
 
 For an OMERO set both are on OMERO as well, attached to the set's table instead of to the
@@ -168,12 +169,7 @@ Each training set has one folder on your disk, with the same layout in every mod
     ├── annotation_output/            accepted masks: <unit id>_mask.tif
     ├── external_output/              masks from Cellpose or other tools, until collected
     ├── model_input/                  training channel(s), if different from the annotated one
-    ├── annotation-set.yaml           the set as a Bioimage Annotation Schema document, written by ts.write_ro_crate()
-    ├── annotation-records.csv        one schema record per unit, written with it
-    ├── split-report.yaml             images, wells and conditions per split, written with it
-    ├── ro-crate-metadata.json        RO-Crate description, written by ts.write_ro_crate()
-    ├── croissant.json                Croissant description, written by ts.write_croissant()
-    ├── rdf.yaml                      bioimage.io dataset description, written by ts.write_bioimageio_dataset()
+    ├── candidates.csv                every image the set was chosen from, and why it was left out
     └── .scratch/                     micro-SAM's files for the current batch only
 ```
 
@@ -183,4 +179,6 @@ leaves half a file), and micro-SAM works in a fresh folder for every batch, so m
 always land on the image they were drawn on.
 
 Training data is written to a separate folder; see
-[Prepare training data](tutorials/training-data-prep.md).
+[Prepare training data](tutorials/training-data-prep.md). So is a copy for others,
+`exports/<name>_<id>_shared/`, because the folder above holds login names and paths; see
+[Share or archive a set](tutorials/resume-and-repeat.md#share-or-archive-a-set-ro-crate).

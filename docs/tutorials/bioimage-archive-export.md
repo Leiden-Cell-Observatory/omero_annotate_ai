@@ -20,7 +20,7 @@ link (or a `source_dataset.url`) and a version. Fill them in the YAML before cre
 set:
 
 ```yaml
-license: CC-BY-4.0               # CC-BY-4.0 or CC0-1.0
+license: CC-BY-4.0               # yours to choose: CC-BY-4.0 or CC0-1.0
 version: "1"
 keywords: [nuclei, segmentation, cell painting]
 links:
@@ -48,6 +48,7 @@ from omero_annotate_ai import TrainingSet
 
 ts = TrainingSet.open(table_id, conn)
 ts.describe(
+    license="CC-BY-4.0",
     version="1",
     keywords=["nuclei", "segmentation", "cell painting"],
     links=[{"url": "https://github.com/example/hela-nuclei"}],
@@ -95,12 +96,11 @@ save_bia_package(
 
 The MIFA export comes from the
 [Bioimage Annotation Schema](https://github.com/Leiden-Cell-Observatory/bioimage-annotation-schema)
-library (`bioimage_annotation_schema.mifa`). Its `bas` command checks a set's folder
-after `ts.write_ro_crate()` has written `annotation-set.yaml` and
-`annotation-records.csv` there:
+library (`bioimage_annotation_schema.mifa`). Its `bas` command checks the folder that
+`ts.write_ro_crate()` made (`ts.shared_dir()`):
 
 ```bash
-bas validate --mifa ~/omero_annotate_ai/local/<id>_hela_nuclei_v1
+bas validate --mifa ~/omero_annotate_ai/exports/hela_nuclei_v1_<id>_shared
 ```
 
 It says *Ready for MIFA* or lists what is missing.

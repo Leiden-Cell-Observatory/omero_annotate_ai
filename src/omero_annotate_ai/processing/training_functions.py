@@ -16,12 +16,13 @@ import numpy as np
 import pandas as pd
 from tifffile import imread
 
-from ..bundle import file_digest, pixel_digest, read_tiff
+from ..bundle import file_digest, pixel_digest, read_pixel_size, read_tiff
 from ..core.annotation_config import NormalizationConfig
 from ..errors import IntegrityError
 from ..omero._untyped import ezomero
 from ..provenance import describe_change
-from ..rows import EXCLUDED, rows_from_frame
+from ..rows import EXCLUDED, read_rows, rows_from_frame
+from ..sharing import public_table
 from ..sources import OmeroImageSource, most_pixels, read_unit
 from ..utils.logging import create_training_logger
 from .bia_data import changed_input, integrity_message
@@ -158,10 +159,10 @@ def prepare_training_data_from_table(
 
     logger.info(f"Loaded table with {len(table)} rows")
 
-    # Save the table locally for inspection
+    # Save the table locally for inspection, without who holds which unit
     table_path = output_dir / f"table_{table_id}.csv"
     try:
-        table.to_csv(table_path, index=True)
+        table_path.write_text(public_table(rows_from_frame(table)), encoding="utf-8")
         logger.info(f"Table saved to: {table_path}")
     except OSError as e:
         logger.warning(f"Failed to save table: {e}")
@@ -482,7 +483,10 @@ def _records_from_table(
                 )
             return transform(annotation_id, image) if transform else image
 
-        image_source = ArraySource(load_image)
+        def pixel_size(uri=unit.image_uri):
+            return source.metadata(source.get_image(uri)).pixel_size
+
+        image_source = ArraySource(load_image, pixel_size)
 
         annotation_source = None
         if uses_separate_channels and label_channel is not None:
@@ -493,7 +497,7 @@ def _records_from_table(
                     _check_input(unit, image)
                 return image
 
-            annotation_source = ArraySource(load_annotation)
+            annotation_source = ArraySource(load_annotation, pixel_size)
 
         records.append(
             AnnotationRecord(
@@ -583,7 +587,7 @@ def reorganize_local_data_for_training(
     table_file = annotation_dir / "tracking_table.csv"
     if not table_file.exists():
         raise FileNotFoundError(f"No tracking_table.csv in: {annotation_dir}")
-    rows = rows_from_frame(pd.read_csv(table_file, keep_default_na=False))
+    rows = read_rows(table_file)
     processed_annotations = [row for row in rows if row.processed and not row.excluded]
     if not processed_annotations:
         raise ValueError(f"No annotated units in {table_file}")
@@ -650,7 +654,8 @@ def reorganize_local_data_for_training(
 
         if recorder is not None:
             image_source = ArraySource(
-                lambda f=image_file, a=str(annotation_id): recorder(a, imread(f))
+                lambda f=image_file, a=str(annotation_id): recorder(a, imread(f)),
+                lambda f=image_file: read_pixel_size(f),
             )
         else:
             image_source = FileSource(image_file)
@@ -690,7 +695,9 @@ def reorganize_local_data_for_training(
         recorder.write_sidecar(output_dir)
     else:
         write_native_sidecar(spec, output_dir)
-    shutil.copy2(table_file, output_dir / "tracking_table.csv")
+    (output_dir / "tracking_table.csv").write_text(
+        public_table(rows, config), encoding="utf-8"
+    )
 
     # An empty training set must be loud. prepare_training_data_from_table() already
     # raises here; without the same guard, a producer/consumer folder mismatch returns

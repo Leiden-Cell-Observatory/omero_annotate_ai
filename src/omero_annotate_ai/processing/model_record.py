@@ -26,6 +26,7 @@ import tifffile
 from ..bundle import pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, rows_from_frame
+from ..sharing import without_paths
 from .scoring import RULE, Score, chance
 from .trainers import load_training_data
 
@@ -174,45 +175,47 @@ def describe_model(
         score=total(scores),
         score_half=_total_if(scores_half),
         digest=file_sha256(Path(result["model_path"])),
-        record={
-            "set": {
-                "name": config.name,
-                "table_id": config.identity.table_id,
-                "local_id": config.identity.local_uuid,
-                "omero_server": None
-                if config.omero_server is None
-                else config.omero_server.model_dump(mode="json", exclude_none=True),
-                "annotated_channel": config.label_channel(),
-                "trained_channels": config.training_channels(),
-                "seed": config.split.seed,
-            },
-            "training": {
-                "trainer": result["trainer"],
-                "version": result["package_version"],
-                "params": params,
-                "command": _command(str(result["trainer"]), params),
-                **{
-                    key: extras[key]
-                    for key in (
-                        "device",
-                        "pretrained_digest",
-                        "train_losses",
-                        "test_losses",
-                    )
-                    if key in extras
+        record=without_paths(
+            {
+                "set": {
+                    "name": config.name,
+                    "table_id": config.identity.table_id,
+                    "local_id": config.identity.local_uuid,
+                    "omero_server": None
+                    if config.omero_server is None
+                    else config.omero_server.model_dump(mode="json", exclude_none=True),
+                    "annotated_channel": config.label_channel(),
+                    "trained_channels": config.training_channels(),
+                    "seed": config.split.seed,
                 },
-            },
-            "environment": result["environment"],
-            "scoring": {
-                "rule": RULE,
-                "software": f"omero-annotate-ai {version('omero-annotate-ai')}",
-                "model": scored_by,
-                "params": dict(scored_with or {}),
-                "untrained": _total_if(scores_untrained),
-                "learned": _total_if(scores_learned),
-            },
-            "images": images,
-        },
+                "training": {
+                    "trainer": result["trainer"],
+                    "version": result["package_version"],
+                    "params": params,
+                    "command": _command(str(result["trainer"]), params),
+                    **{
+                        key: extras[key]
+                        for key in (
+                            "device",
+                            "pretrained_digest",
+                            "train_losses",
+                            "test_losses",
+                        )
+                        if key in extras
+                    },
+                },
+                "environment": result["environment"],
+                "scoring": {
+                    "rule": RULE,
+                    "software": f"omero-annotate-ai {version('omero-annotate-ai')}",
+                    "model": scored_by,
+                    "params": dict(scored_with or {}),
+                    "untrained": _total_if(scores_untrained),
+                    "learned": _total_if(scores_learned),
+                },
+                "images": images,
+            }
+        ),
     )
 
 

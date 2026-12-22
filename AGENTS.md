@@ -52,6 +52,7 @@ a new file per feature.
 | `core/annotation_config.py` | `test_config.py`, `test_training_config_validation.py` |
 | `trainingset.py` | `test_trainingset.py`, `test_well_filtering.py` |
 | `planning.py` | `test_planning.py`, `test_split_unit.py` |
+| `candidates.py` / `sharing.py` | `test_candidates.py` / `test_sharing.py` |
 | `session.py` / `claims.py` | `test_session.py` / `test_claims.py` |
 | `history.py` / `omero/history_table.py` | `test_history.py` / `test_functional_workflow.py` |
 | `reconcile.py` | `test_reconcile.py` (uses `tests/fakes.py`) |

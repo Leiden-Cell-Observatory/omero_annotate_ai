@@ -7,13 +7,23 @@ own axis order, plus the axis names. Pixel coordinates are in that level's grid.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
-from .base import ImageMeta, Region, clamp_region
+from .base import UNKNOWN_SIZE, ImageMeta, PixelSize, Region, clamp_region
 from .uri import normalize_zarr_uri
+
+_MICROMETRES = {
+    "angstrom": 1e-4,
+    "nanometer": 1e-3,
+    "micrometer": 1.0,
+    "millimeter": 1e3,
+    "centimeter": 1e4,
+    "meter": 1e6,
+}
 
 
 def load_ome_zarr():
@@ -37,6 +47,22 @@ class ZarrImage:
     level: int
     data: Any  # dask array of the chosen level
     axes: tuple[str, ...]
+    pixel_size: PixelSize = UNKNOWN_SIZE
+    channel_names: tuple[str, ...] = ()
+
+
+def _pixel_size(axes: list[Any], transforms: list[Any]) -> PixelSize:
+    """The pixel size the scales of a level (and of the whole image) add up to. An axis
+    without a unit is of unknown size: its scale can be in anything."""
+    size: dict[str, float] = {}
+    for i, axis in enumerate(axes):
+        factor = (
+            _MICROMETRES.get(axis.get("unit", "")) if isinstance(axis, dict) else None
+        )
+        scales = [t["scale"][i] for t in transforms if t.get("type") == "scale"]
+        if factor is not None and scales:
+            size[axis["name"]] = round(factor * math.prod(scales), 9)
+    return size.get("z"), size.get("y"), size.get("x")
 
 
 def _default_name(uri: str, metadata_name: str | None) -> str:
@@ -90,8 +116,18 @@ class ZarrImageSource:
         data = levels[self.level]
         if len(axes) != data.ndim:
             raise ValueError(f"{uri} has no usable axes metadata (NGFF >= 0.4 needed)")
+        scales = (node.metadata.get("coordinateTransformations") or [])[self.level :]
+        overall = location.root_attrs["multiscales"][0].get("coordinateTransformations")
         return ZarrImage(
-            uri, _default_name(uri, node.metadata.get("name")), self.level, data, axes
+            uri,
+            _default_name(uri, node.metadata.get("name")),
+            self.level,
+            data,
+            axes,
+            _pixel_size(
+                node.metadata.get("axes", []), [*(scales or [[]])[0], *(overall or [])]
+            ),
+            tuple(str(name) for name in node.metadata.get("channel_names", ())),
         )
 
     def metadata(self, image: ZarrImage) -> ImageMeta:
@@ -105,7 +141,11 @@ class ZarrImageSource:
             size_y=sizes["y"],
             size_x=sizes["x"],
             dtype=str(image.data.dtype),
+            pixel_size=image.pixel_size,
         )
+
+    def channel_names(self, image: ZarrImage) -> list[str]:
+        return list(image.channel_names)
 
     def _index(self, image: ZarrImage, t: int, c: int, z: Any, region: Region | None):
         sizes = dict(zip(image.axes, image.data.shape, strict=True))

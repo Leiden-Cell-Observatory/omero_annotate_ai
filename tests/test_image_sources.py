@@ -114,6 +114,21 @@ class TestOmeroImageSource:
         image = make_omero_image(self.planes, pixels_type=omero_type)
         assert self.source.metadata(image).dtype == numpy_name
 
+    @pytest.mark.parametrize(
+        ("unit", "size"), [("NANOMETER", 0.65), ("MICROMETER", 650), ("PIXEL", None)]
+    )
+    def test_pixel_size_in_micrometres(self, unit, size):
+        omero_model = pytest.importorskip("omero.model")
+        from omero.model.enums import UnitsLength
+
+        stored = omero_model.LengthI(650, getattr(UnitsLength, unit))
+        self.image.getPixelSizeX = lambda units: omero_model.LengthI(
+            stored, getattr(UnitsLength, units)
+        )
+        self.image.getPixelSizeZ = lambda units: None
+        found = self.source.metadata(self.image).pixel_size
+        assert (found[0], found[2]) == (None, size)
+
     def test_read_plane_full(self):
         plane = self.source.read_plane(self.image, t=1, c=2, z=3)
         np.testing.assert_array_equal(plane, self.planes[1, 2, 3])
@@ -290,6 +305,33 @@ class TestZarrImageSource:
             32,
             40,
         )
+
+    def test_pixel_size_and_channels_as_the_store_says(self, tmp_path):
+        import zarr
+        from ome_zarr.format import FormatV04
+        from ome_zarr.writer import write_image
+
+        group = zarr.open_group(str(tmp_path / "a.zarr"), mode="w", zarr_format=2)
+        write_image(
+            np.zeros((2, 3, 64, 64), np.uint16),
+            group,
+            fmt=FormatV04(),
+            scale_factors=(2,),
+            axes=[
+                {"name": "c", "type": "channel"},
+                {"name": "z", "type": "space"},  # no unit: unknown, not 1 um
+                {"name": "y", "type": "space", "unit": "nanometer"},
+                {"name": "x", "type": "space", "unit": "micrometer"},
+            ],
+            coordinate_transformations=[
+                [{"type": "scale", "scale": [1, 2, 325 * f, 0.325 * f]}] for f in (1, 2)
+            ],
+            metadata={"omero": {"channels": [{"label": "DAPI"}, {"label": "GFP"}]}},
+        )
+        for level, size in ((0, 0.325), (1, 0.65)):
+            source = self.Source(level=level)
+            image = source.get_image(str(tmp_path / "a.zarr"))
+            assert source.metadata(image).pixel_size == (None, size, size)
 
     def test_read_plane_cyx(self):
         image = self.source.get_image(self.s["img04"])
