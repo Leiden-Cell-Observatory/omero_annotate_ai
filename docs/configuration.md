@@ -321,8 +321,10 @@ The selection is written to the MIFA annotation coverage, to Croissant
 `train_n`/`validate_n`/`test_n` and the fractions count units:
 
 - `image` (default): an image (a plate field) with all its timepoints and z-slices.
-  Fields from one well may end up in different splits.
-- `well`: all fields of a plate well. Needs plate data with well information
+  Images of one well are not used both to train on and to validate or test, as far as
+  there are enough wells: every split (and, with `stratify_by`, every condition in it)
+  still gets the number of images asked for, and a well is shared where that needs it.
+- `well`: all fields of a plate well, never divided. Needs plate data with well information
   (OMERO plates or OME-Zarr HCS plates).
 
 Whether fields of one well are independent enough to be split apart depends on the

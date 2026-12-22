@@ -14,7 +14,7 @@ import importlib.metadata
 import logging
 import secrets
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
@@ -69,8 +69,9 @@ from .planning import (
     ImageInfo,
     Mode,
     SplitSpec,
+    has_planes,
     plan_extension,
-    plan_split,
+    plan_usable_split,
     rng_for,
     units_for_image,
 )
@@ -505,16 +506,21 @@ class TrainingSet:
             test_fraction=training.test_fraction,
         )
 
-    def _plan_split(self, uris: list[str]) -> dict[str, Category]:
+    def _plan_split(
+        self,
+        uris: list[str],
+        unusable: Callable[[Sequence[str]], Iterable[str]] = lambda _: (),
+    ) -> dict[str, Category]:
         """Assign images to splits, keeping every split unit within one split.
 
-        See :func:`~omero_annotate_ai.planning.plan_split`. Returns
+        See :func:`~omero_annotate_ai.planning.plan_usable_split`. Returns
         ``{uri: category}`` for the selected images, training first.
         """
-        plan = plan_split(
+        plan = plan_usable_split(
             [self._image_info(uri) for uri in uris],
             self._split_spec(),
-            rng_for(self._seed, "split"),
+            self._seed,
+            unusable,
         )
         message = plan.shortfall_message()
         if message is not None:
@@ -762,6 +768,35 @@ class TrainingSet:
         needed = self._channels_needed()
         metas = [self.image_source.metadata(image) for image in images]
         return {m.image_uri: m.size_c for m in metas if m.size_c < needed}
+
+    def _unusable(self, images: Sequence[Any]) -> dict[str, ImageMeta]:
+        """The images the set cannot use: they lack a channel it reads, or have none
+        of its timepoints or z-slices."""
+        needed, coverage = self._channels_needed(), self._coverage()
+        metas = [self.image_source.metadata(image) for image in images]
+        return {
+            m.image_uri: m
+            for m in metas
+            if m.size_c < needed or not has_planes(m, coverage)
+        }
+
+    def _left_out_message(self, unusable: Mapping[str, ImageMeta]) -> str:
+        """Which images are left out and why, a sentence per reason."""
+        needed = self._channels_needed()
+        short = {uri: m.size_c for uri, m in unusable.items() if m.size_c < needed}
+        empty = [
+            f"{uri} ({m.size_t} timepoint(s), {m.size_z} slice(s))"
+            for uri, m in unusable.items()
+            if uri not in short
+        ]
+        said = [self._channel_shortage_message(short)] if short else []
+        if empty:
+            more = f" and {len(empty) - 10} more" if len(empty) > 10 else ""
+            said.append(
+                f"Left out {len(empty)} image(s) without any of the timepoints and "
+                f"z-slices of this set: {', '.join(empty[:10])}{more}"
+            )
+        return ". ".join(said)
 
     def _channel_shortage_message(self, short: dict[str, int]) -> str:
         needed = self._channels_needed()
@@ -1420,36 +1455,30 @@ class TrainingSet:
                 f"{self._config.omero.get_all_container_ids()}"
             )
             raise SelectionError(f"No images found in {where}")
-        # Images lacking a channel the set reads are left out, and the split is
-        # planned again over the rest; only the chosen images are looked at.
-        short: dict[str, int] = {}
-        while True:
-            usable = [uri for uri in uris if uri not in short]
-            if not usable:
-                raise SelectionError(
-                    f"No usable images. {self._channel_shortage_message(short)}"
-                )
-            try:
-                plan = self._plan_split(usable)
-            except SelectionError as exc:
-                if not short:
-                    raise
-                raise SelectionError(
-                    f"{exc} {self._channel_shortage_message(short)}"
-                ) from exc
+        # Images the set cannot use are left out, and the split is planned again over
+        # the rest; only the chosen images are looked at.
+        left_out: dict[str, ImageMeta] = {}
+        chosen: list[Any] = []
+
+        def unusable(picked: Sequence[str]) -> Iterable[str]:
+            nonlocal chosen
             chosen = (
-                [given[uri] for uri in plan]
+                [given[uri] for uri in picked]
                 if given
-                else self.get_images_by_ids(list(plan))
+                else self.get_images_by_ids(picked)
             )
-            found = self._too_few_channels(chosen)
-            if not found:
-                break
-            short.update(found)
-        if short:
-            warnings.warn(
-                self._channel_shortage_message(short), UserWarning, stacklevel=2
-            )
+            found = self._unusable(chosen)
+            left_out.update(found)
+            return found
+
+        try:
+            plan = self._plan_split(uris, unusable)
+        except SelectionError as exc:
+            if not left_out:
+                raise
+            raise SelectionError(f"{exc} {self._left_out_message(left_out)}") from exc
+        if left_out:
+            warnings.warn(self._left_out_message(left_out), UserWarning, stacklevel=2)
         rows: list[Row] = []
         for image in chosen:
             uri = self.image_source.metadata(image).image_uri
@@ -1515,21 +1544,26 @@ class TrainingSet:
         if training.segment_all:
             return 0
         spec = self._split_spec()
-        needs_wells = spec.split_unit == "well" or bool(spec.stratify_by)
-        # Well planning needs the plate and well of the images in the set too; listing
-        # the images fills in what _image_info knows about them.
+        # Planning needs the plate and well of the images in the set too, also to keep
+        # a well on one side of the split; listing the images fills in what
+        # _image_info knows about them.
+        needs_wells = (
+            spec.split_unit == "well"
+            or bool(spec.stratify_by)
+            or any(row.well for row in self.rows)
+        )
         pool: list[str] | None = self.get_image_uris() if needs_wells else None
-        short: dict[str, int] = {}
+        left_out: dict[str, ImageMeta] = {}
 
         def available() -> list[ImageInfo]:
             nonlocal pool
             if pool is None:
                 pool = self.get_image_uris()
-            return [self._image_info(uri) for uri in pool if uri not in short]
+            return [self._image_info(uri) for uri in pool if uri not in left_out]
 
         added = 0
-        # Picks lacking a channel the set reads are left out and replaced by
-        # planning again over the images left.
+        # Picks the set cannot use are left out and replaced by planning again over
+        # the images left.
         while True:
             existing = self.rows
             plan = plan_extension(
@@ -1544,21 +1578,21 @@ class TrainingSet:
                 available,
                 rng_for(self._seed, "extend", len(existing)),
             )
-            left_out = 0
+            missing = 0
             for category, picked in plan.picks.items():
                 images = self.get_images_by_ids(list(picked))
-                found = self._too_few_channels(images)
-                short.update(found)
-                left_out += len(found)
+                found = self._unusable(images)
+                left_out.update(found)
+                missing += len(found)
                 for image in images:
                     if self.image_source.metadata(image).image_uri in found:
                         continue
                     self.rows.extend(self._units_for_image(image, category))
                     added += 1
-            if not left_out:
+            if not missing:
                 break
-        if short:
-            logger.warning(self._channel_shortage_message(short))
+        if left_out:
+            logger.warning(self._left_out_message(left_out))
         for message in plan.warnings():
             logger.warning(message)
             warnings.warn(message, UserWarning, stacklevel=3)

@@ -12,6 +12,7 @@ from omero_annotate_ai.planning import (
     SplitSpec,
     plan_extension,
     plan_split,
+    plan_usable_split,
     rng_for,
     select_indices,
     units_for_image,
@@ -143,6 +144,155 @@ class TestPlanSplit:
     def test_no_shortfall_message_without_stratify(self):
         plan = plan_split(IMAGES, SplitSpec(train_n=1), random.Random(0))
         assert plan.shortfall_message() is None
+
+
+def _wells(n_wells: int, fields: int, conditions: int = 1) -> list[ImageInfo]:
+    """``fields`` images in each of ``n_wells`` wells, the conditions in turn."""
+    return [
+        ImageInfo(
+            f"omero:image:{w * fields + f + 1}",
+            "1",
+            f"A{w + 1}",
+            {"drug": "abcdef"[w % conditions]},
+        )
+        for w in range(n_wells)
+        for f in range(fields)
+    ]
+
+
+def _sides(images, pairs) -> dict[str, set[str]]:
+    """Per well: whether its images are learned from, held out, or both."""
+    well_of = {image.uri: image.well for image in images}
+    sides: dict[str, set[str]] = {}
+    for uri, category in pairs:
+        side = "learn" if category == "training" else "hold out"
+        sides.setdefault(well_of[uri], set()).add(side)
+    return sides
+
+
+@pytest.mark.unit
+class TestWellsApart:
+    """Images of one well look alike: with ``split_unit='image'`` a well is not used
+    both to learn from and to validate or test, as far as there are enough wells."""
+
+    @pytest.mark.parametrize(
+        ("wells", "fields", "conditions", "counts"),
+        [
+            (12, 9, 3, (20, 5, 5)),
+            (24, 9, 3, (20, 5, 5)),
+            (12, 9, 1, (20, 5, 5)),
+            (4, 9, 1, (27, 1, 1)),  # three wells to learn from are needed in full
+            (4, 9, 1, (2, 13, 14)),
+        ],
+    )
+    def test_no_well_is_on_both_sides(self, wells, fields, conditions, counts):
+        images = _wells(wells, fields, conditions)
+        spec = SplitSpec("image", ("drug",), False, *counts)
+        for seed in range(20):
+            plan = plan_split(images, spec, rng_for(seed, "split"))
+            sides = _sides(images, plan.assignment.items())
+            assert all(len(side) == 1 for side in sides.values()), seed
+            dealt = list(plan.assignment.values())
+            categories = ("training", "validation", "test")
+            assert tuple(dealt.count(c) for c in categories) == counts
+            assert not plan.shortfalls
+
+    def test_fractions_of_all_images_too(self):
+        images = _wells(8, 4, 2)
+        spec = SplitSpec(
+            stratify_by=("drug",),
+            segment_all=True,
+            validation_fraction=0.125,
+            test_fraction=0.125,
+        )
+        plan = plan_split(images, spec, rng_for(1, "split"))
+        assert len(plan.assignment) == 32
+        sides = _sides(images, plan.assignment.items())
+        assert all(len(side) == 1 for side in sides.values())
+
+    def test_the_held_out_images_come_from_more_than_one_well(self):
+        images = _wells(12, 9)
+        plan = plan_split(
+            images, SplitSpec(train_n=20, validate_n=5, test_n=5), rng_for(0, "split")
+        )
+        sides = list(_sides(images, plan.assignment.items()).values())
+        assert sides.count({"hold out"}) > 2
+
+    def test_a_seed_that_kept_them_apart_gives_what_it_gave(self):
+        """Recorded with version 0.6.1."""
+        spec = SplitSpec(stratify_by=("drug",), train_n=3, validate_n=1, test_n=1)
+        plan = plan_split(_wells(8, 2, 2), spec, rng_for(0, "split"))
+        assert dict(plan.assignment) == {
+            "omero:image:13": "training",
+            "omero:image:16": "training",
+            "omero:image:14": "training",
+            "omero:image:4": "validation",
+            "omero:image:1": "test",
+        }
+
+    def test_every_condition_in_every_split_goes_first(self):
+        """One well per condition: it is learned from and tested on."""
+        images = _wells(3, 4, 3)
+        spec = SplitSpec(stratify_by=("drug",), train_n=6, validate_n=3, test_n=3)
+        plan = plan_split(images, spec, rng_for(0, "split"))
+        assert not plan.shortfalls
+        assert set(plan.assignment) == {image.uri for image in images}
+
+    def test_too_few_wells_share_as_few_images_as_possible(self):
+        """10 to learn from and 6 held out in 4 wells of 4: 2 cannot be kept apart."""
+        images = _wells(4, 4)
+        spec = SplitSpec(train_n=10, validate_n=3, test_n=3)
+        for seed in range(20):
+            plan = plan_split(images, spec, rng_for(seed, "split"))
+            sides = _sides(images, plan.assignment.items())
+            well_of = {image.uri: image.well for image in images}
+            shared = [
+                uri
+                for uri, category in plan.assignment.items()
+                if category != "training" and "learn" in sides[well_of[uri]]
+            ]
+            assert len(shared) <= 2, seed
+
+    def test_an_extension_respects_the_wells_in_the_set(self):
+        images = _wells(6, 6)
+        existing = [(image, "training") for image in images[:2]]  # A1
+        existing += [(image, "test") for image in images[6:8]]  # A2
+        spec = SplitSpec(train_n=12, validate_n=3, test_n=5)
+        for seed in range(20):
+            plan = plan_extension(
+                existing, spec, lambda: images, rng_for(seed, "extend", 4)
+            )
+            assert {c: len(uris) for c, uris in plan.picks.items()} == {
+                "training": 10,
+                "validation": 3,
+                "test": 3,
+            }
+            pairs = [(image.uri, category) for image, category in existing]
+            pairs += [(uri, c) for c, uris in plan.picks.items() for uri in uris]
+            sides = _sides(images, pairs)
+            assert all(len(side) == 1 for side in sides.values()), seed
+
+
+@pytest.mark.unit
+class TestPlanUsableSplit:
+    def test_only_chosen_images_are_looked_at_and_replaced(self):
+        spec = SplitSpec(train_n=3, validate_n=1)
+        asked: list[list[str]] = []
+
+        def unusable(uris):
+            asked.append(list(uris))
+            return [uri for uri in uris if uri in URIS[:3]]
+
+        plan = plan_usable_split(IMAGES, spec, 42, unusable)
+        assert len(plan.assignment) == 4 and not {*plan.assignment} & {*URIS[:3]}
+        assert asked[0] == list(
+            plan_split(IMAGES, spec, rng_for(42, "split")).assignment
+        )
+        assert asked[-1] == list(plan.assignment)
+
+    def test_none_left_is_an_error(self):
+        with pytest.raises(SelectionError, match="No usable images"):
+            plan_usable_split(IMAGES, SplitSpec(segment_all=True), 1, lambda uris: uris)
 
 
 @pytest.mark.unit

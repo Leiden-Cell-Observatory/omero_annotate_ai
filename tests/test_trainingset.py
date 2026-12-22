@@ -592,6 +592,27 @@ class TestChannelCounts:
         assert ts.extend(train_n=2) == 1
         assert planned_uris(ts) == {"omero:image:1", "omero:image:4"}
 
+    def test_a_set_without_any_unit_is_an_error(self, tmp_path):
+        """Images of one timepoint, asked for timepoint 9: nothing would be left."""
+        config, source, omero = mixed_set(tmp_path, channels=(2, 2))
+        config.sampling.timepoints.values = [9]
+        with pytest.raises(SelectionError, match="No usable images.*timepoint"):
+            create_set(config, source, omero, tmp_path / "home")
+        assert not omero.tables
+
+    def test_images_without_the_timepoint_are_left_out_and_replaced(self, tmp_path):
+        config, source, omero = mixed_set(tmp_path, channels=(2, 2, 2, 2))
+        for i in (2, 4):
+            source.arrays[i] = np.repeat(source.arrays[i], 5, axis=0)
+        config.sampling.timepoints.values = [4]
+        config.training.train_n = 1
+        config.training.test_n = 1
+        config.split.seed = 0
+        with pytest.warns(UserWarning, match=r"Left out \d image.*\(1 timepoint"):
+            ts = create_set(config, source, omero, tmp_path / "home")
+        assert planned_uris(ts) == {"omero:image:2", "omero:image:4"}
+        assert {row.timepoint for row in ts.rows} == {4}
+
     def test_an_older_set_shows_the_image_without_its_missing_context(self, tmp_path):
         config, source, omero = mixed_set(tmp_path, channels=(2,))
         ts = create_set(config, source, omero, tmp_path / "home")
