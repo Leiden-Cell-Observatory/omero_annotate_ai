@@ -6,6 +6,7 @@ The OMERO connection, ``ezomero`` and the image source are faked - no live serve
 import csv
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -45,6 +46,9 @@ class PlaneSource:
 
     def get_image(self, image_uri):
         return image_uri
+
+    def metadata(self, image):
+        return SimpleNamespace(size_y=SIZE_Y, size_x=SIZE_X, size_z=3)
 
     def read_plane(self, image, *, t, c, z, region=None):
         self.reads.append((image, t, c, z, region))
@@ -570,3 +574,18 @@ def test_image_digest_is_checked_only_when_recorded(
     )
     stats = prepare_bia_data_from_table(mock_conn, 1, tmp_path / "out")
     assert stats["n_images"] == 2
+
+
+def test_a_mask_larger_than_its_image_is_not_exported(
+    mock_conn, mock_ezomero, tmp_path
+):
+    def bomb(conn, label_id, folder, **kwargs):
+        path = Path(folder) / "mask.tif"
+        imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
+        return str(path)
+
+    mock_ezomero.get_table.return_value = build_table([annotation()])
+    mock_ezomero.get_file_annotation.side_effect = bomb
+    with pytest.warns(UserWarning, match="Failed to export mask"):
+        prepare_bia_data_from_table(mock_conn, 42, tmp_path)
+    assert not list(tmp_path.rglob("*_mask.tif"))

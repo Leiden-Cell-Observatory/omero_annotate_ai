@@ -65,7 +65,7 @@ from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
 from omero_annotate_ai.core.annotation_config import SessionRecord  # noqa: E402
-from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
+from omero_annotate_ai.errors import ConnectionFailed, IntegrityError  # noqa: E402
 from omero_annotate_ai.rows import Row  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -437,6 +437,14 @@ class TestCache:
         assert found.table[0, 0] == 16 * 16
         assert not mask_path(ts.bundle_dir, ts.rows[0].annotation_id).exists()
         assert omero.calls == before  # nothing uploaded, written, claimed or deleted
+
+    def test_a_mask_larger_than_its_image_is_not_read(self, shared):
+        ts, _, _ = shared
+        path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tifffile.imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
+        with pytest.raises(IntegrityError):
+            load_objects(ts, ts.rows[0])
 
     def test_read_once_then_from_the_cache(self, shared, monkeypatch):
         ts, source, _ = shared

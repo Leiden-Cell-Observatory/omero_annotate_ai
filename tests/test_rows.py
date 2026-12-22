@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from omero_annotate_ai.core.annotation_config import SessionRecord
+from omero_annotate_ai.errors import UnsupportedTableError
 from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     COLUMNS,
@@ -139,6 +140,27 @@ class TestCodec:
 
 
 @pytest.mark.unit
+class TestNamesFromTheTable:
+    """Everybody in an OMERO group can write the table; ids become file names."""
+
+    @pytest.mark.parametrize(
+        "name", ["../../x", "/tmp/x", "C:\\x", "a/b", "a\\b", "..", "", "a.b", "a\n"]
+    )
+    def test_an_id_that_leads_out_of_the_folder_is_refused(self, name):
+        frame = rows_to_frame([_zarr_row()])
+        frame["annotation_id"] = name
+        with pytest.raises(UnsupportedTableError, match="not opened"):
+            rows_from_frame(frame)
+
+    def test_an_infinite_number_is_none(self):
+        frame = rows_to_frame([_zarr_row()]).astype(
+            {"label_id": float, "patch_x": float}
+        )
+        frame["label_id"] = frame["patch_x"] = float("inf")
+        [row] = rows_from_frame(frame)
+        assert row.label_id is None and row.patch_x == 0
+
+
 class TestReports:
     def _rows(self):
         return [

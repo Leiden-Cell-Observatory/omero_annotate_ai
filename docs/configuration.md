@@ -8,7 +8,7 @@ Only `name` is required. Everything else has a default.
 !!! tip "Typos are errors"
     Unknown keys are refused when a config is loaded, in every section, so a misspelt
     setting never falls back to a default unnoticed. Keys from older versions name their
-    replacement.
+    replacement. YAML aliases (`*name`) are refused: write the values out.
 
 ## A minimal example
 

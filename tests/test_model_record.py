@@ -144,6 +144,10 @@ class TestModelInfo:
         with pytest.raises(ValueError):
             ModelInfo.from_json(text)
 
+    def test_a_very_deep_one_is_refused_too(self):
+        with pytest.raises(ValueError, match="Not a model record"):
+            ModelInfo.from_json("[" * 200_000)
+
     @pytest.mark.parametrize(
         "changes",
         [
