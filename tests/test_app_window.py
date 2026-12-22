@@ -744,6 +744,8 @@ class TestLogin:
             text, details = sentence(shown, "log in")
             assert text.startswith("The OMERO server does not answer.")
             assert "ConnectionRefused" in details
+        text, _ = sentence(Ice.ConnectionLostException(), "open the set")
+        assert text.startswith("The OMERO server does not answer.")
 
     def test_split_host(self):
         web = "https://omero.example.org/webclient/"

@@ -1627,6 +1627,38 @@ class TestReconnect:
         rows = table_rows(conn, ts.table_id)
         assert rows["processed"].all() and (rows["label_id"] > 0).all()
 
+    @pytest.mark.parametrize("joined", [False, True])
+    def test_a_session_survives_a_long_network_outage(
+        self, conn, docker_omero_server, joined
+    ):
+        import socket
+
+        from omero_annotate_ai.errors import ConnectionFailed
+        from omero_annotate_ai.omero.simple_connection import (
+            SimpleOMEROConnection,
+            ensure_connected,
+        )
+
+        host, port = docker_omero_server["host"], docker_omero_server["port"]
+        key = conn.getSession().getUuid().val
+        used = conn
+        if joined:  # as a saved login does
+            used = SimpleOMEROConnection().join_session(host, key, port)
+        drop_network(used)
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            used.host = "127.0.0.1"
+            for wrong in (1, 1, silent.getsockname()[1]):  # refused, no answer
+                used.port = wrong
+                with pytest.raises(ConnectionFailed):
+                    ensure_connected(used)
+        used.host, used.port = host, port
+
+        ensure_connected(used)
+
+        assert used.getSession().getUuid().val == key
+        if joined:
+            used.close()
+
     def test_an_ended_session_logs_in_again_from_memory(
         self, conn, docker_omero_server
     ):

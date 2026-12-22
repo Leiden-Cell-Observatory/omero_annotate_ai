@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("qtpy")
 
-from omero_annotate_ai.app import account  # noqa: E402
+from omero_annotate_ai.app import account, sets_page  # noqa: E402
 from omero_annotate_ai.app.account import read_account, switch_group  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
@@ -133,6 +133,19 @@ class TestSwitchGroup:
         monkeypatch.setattr(account, "find_container", lambda *a: 4)
         account.enter_group_of(conn, 42)
         assert conn.current.getName() == "private"
+
+    def test_a_lost_connection_is_restored_first(self, monkeypatch):
+        conn, calls = connection(), []
+        monkeypatch.setattr(account, "ensure_connected", lambda c: calls.append(c))
+        monkeypatch.setattr(sets_page, "ensure_connected", lambda c: calls.append(c))
+        monkeypatch.setattr(sets_page, "find_tables", lambda *a: [])
+        monkeypatch.setattr(account, "find_container", lambda *a: calls and 4)
+        account.enter_group_of(conn, 42)
+        assert calls[0] is conn and conn.current.getName() == "private"
+        calls.clear()
+        account.switch_group(conn, 3)
+        assert calls == [conn]
+        assert sets_page.omero_sets(conn, []) == [] and calls == [conn, conn]
 
 
 class TestSwitchLogin:

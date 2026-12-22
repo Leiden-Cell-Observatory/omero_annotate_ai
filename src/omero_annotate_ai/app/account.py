@@ -22,7 +22,11 @@ from ..omero.omero_utils import (
     find_container,
     group_sharing,
 )
-from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
+from ..omero.simple_connection import (
+    KnownServer,
+    SimpleOMEROConnection,
+    ensure_connected,
+)
 from ..omero.tokens import forget_login
 from ..trainingset import on_server, read_set_config
 from .labels import on_button
@@ -78,6 +82,7 @@ def switch_group(conn: Any, group_id: int) -> None:
     Raises:
         ValueError: OMERO does not let this user work in that group.
     """
+    ensure_connected(conn)
     if conn.setGroupForSession(group_id) is False:  # None: already in it
         raise ValueError("You are not a member of that group.")
     # ezomero pins the group of the last object it read on the connection; left
@@ -89,11 +94,15 @@ def enter_group_of(conn: Any, ref: int | Path) -> None:
     """Switch to the group a set is in, so it opens whatever group is chosen."""
     if isinstance(ref, int):
         table_id = ref
+        ensure_connected(conn)  # the page may have been open for hours
     else:
         config = read_set_config(ref)
         table_id = config.identity.table_id
-        if table_id is None or conn is None or on_server(config, conn) is False:
-            return  # not on this OMERO server
+        if table_id is None or conn is None:
+            return
+        ensure_connected(conn)
+        if on_server(config, conn) is False:
+            return
     group = find_container(conn, "FileAnnotation", table_id)
     if group is not None:
         switch_group(conn, group)

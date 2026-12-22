@@ -296,9 +296,11 @@ class TestConnectGatewayArgs:
 
     def test_gateway_closed_when_connect_returns_false(self, manager, gateway):
         gateway.return_value.connect.return_value = False
+        reason = gateway.return_value.getLastError.return_value = TimeoutError()
 
-        with pytest.raises(ConnectionFailed, match="log in"):
+        with pytest.raises(ConnectionFailed, match="log in") as failed:
             manager.connect("omero.example.org", "alice", "pw", verbose=False)
+        assert failed.value.__cause__ is reason
         gateway.return_value.close.assert_called_once()
 
     def test_gateway_closed_when_connect_raises(self, manager, gateway):
@@ -316,6 +318,7 @@ class FakeGateway:
         self.alive, self.restores, self.raises = alive, restores, keep_alive_raises
         self.resets = self.connects = 0
         self.group, self.switched_to = 5, None
+        self._sessionUuid, self.error = "key", None
         self.c = type(
             "Client", (), {"sf": object(), "enableKeepAlive": lambda _self, s: None}
         )()
@@ -336,7 +339,12 @@ class FakeGateway:
 
     def connect(self):
         self.connects += 1
+        if not self.restores:
+            self._sessionUuid = None
         return self.restores
+
+    def getLastError(self):  # noqa: N802 - BlitzGateway's name
+        return self.error
 
 
 @pytest.mark.unit
@@ -356,6 +364,28 @@ class TestEnsureConnected:
         conn = FakeGateway(alive=False, restores=False)
         with pytest.raises(ConnectionFailed, match="connect again"):
             sc.ensure_connected(conn)
+
+    def test_a_failed_reconnect_is_not_the_last_one(self):
+        # The new client has no session then, and raises when asked for it.
+        class Client:
+            @property
+            def sf(self):
+                raise RuntimeError("No session available")
+
+            def enableKeepAlive(self, seconds):  # noqa: N802 - omero.client's name
+                pass
+
+        conn = FakeGateway(alive=False, restores=False)
+        conn.error = TimeoutError("nobody there")
+        for _ in range(2):
+            with pytest.raises(ConnectionFailed) as failed:
+                sc.ensure_connected(conn)
+            assert failed.value.__cause__ is conn.error  # tells what is the matter
+            assert conn._sessionUuid == "key"  # to join it once there is an answer
+            conn.c = Client()
+        conn.restores = True
+        sc.ensure_connected(conn)
+        assert conn.connects == 3
 
     def test_a_closed_connection_is_not_logged_back_in(self):
         conn = FakeGateway()

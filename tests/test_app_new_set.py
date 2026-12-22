@@ -210,6 +210,17 @@ class TestCounts:
         dialog.per_image.setValue(3)
         assert "36 in all" in dialog.count.text()
 
+    def test_a_connection_lost_in_the_dialog_is_restored(
+        self, qtbot, make, monkeypatch
+    ):
+        dialog, server = make(dataset(12))
+        kept = []
+        monkeypatch.setattr(new_set, "ensure_connected", kept.append)
+        dialog.browser.pick(7)  # off
+        dialog.browser.pick(7)  # and read once more
+        qtbot.waitUntil(lambda: bool(kept), timeout=5000)
+        assert kept[0] is server.conn
+
     def test_no_test_images_is_said(self, make):
         dialog, _ = make(dataset(12))
         dialog.test.setValue(0)

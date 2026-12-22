@@ -65,7 +65,7 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     details = "".join(traceback.format_exception(exc))
     if isinstance(exc, ModelError):
         return str(exc), exc.details or details
-    if isinstance(exc, ConnectionFailed):
+    if isinstance(exc, Ice.LocalException | ConnectionFailed):
         if _no_answer(exc):
             return (
                 "The OMERO server does not answer. Check its address and the network.",

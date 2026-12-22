@@ -60,17 +60,19 @@ def ensure_connected(conn: Any) -> None:
         return
     if conn.c is None:  # closed on purpose (e.g. replaced by another login)
         raise ConnectionFailed("This OMERO connection was closed; connect again")
-    # Without a session factory keepAlive() reconnects by itself but leaves the
-    # client's keep-alive pings off: handle that as a drop too.
-    if getattr(conn.c, "sf", None) is not None:
-        with contextlib.suppress(Exception):
-            if keep_alive():
-                # The group this session works in (cached by the gateway), to
-                # restore it should the session end.
-                conn.oai_session_group = conn.getEventContext().groupId
-                return
+    with contextlib.suppress(Exception):
+        # Without a session factory keepAlive() reconnects by itself but leaves the
+        # client's keep-alive pings off: handle that as a drop too. After a failed
+        # reconnect asking for it raises.
+        if conn.c.sf is not None and keep_alive():
+            # The group this session works in (cached by the gateway), to restore it
+            # should the session end.
+            conn.oai_session_group = conn.getEventContext().groupId
+            return
     logger.debug("The connection to OMERO was lost; reconnecting")
     group = getattr(conn, "oai_session_group", None)
+    session = conn._sessionUuid
+    restored = False
     try:
         # A fresh client: the old one still believes it has a session, so connect()
         # alone would report success. Private omero-py API, pinned by a Docker test.
@@ -82,11 +84,14 @@ def ensure_connected(conn: Any) -> None:
         raise ConnectionFailed(
             f"The connection to OMERO was lost and could not be restored: {e}"
         ) from e
+    finally:
+        if not restored:  # connect() forgets the session when nobody answers
+            conn._sessionUuid = session
     if not restored:
         raise ConnectionFailed(
             "The connection to OMERO was lost and its session has ended; "
             "connect again (with your password)"
-        )
+        ) from conn.getLastError()
     if conn.c is not None:
         conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
     # A warning so a notebook shows it without any logging set up.
@@ -366,6 +371,7 @@ class SimpleOMEROConnection:
 
                 self.last_connection = conn
                 return conn
+            failure = conn.getLastError()  # e.g. a server that never answered
         except CertificateChanged:
             self._close_quietly(conn)
             raise
@@ -375,7 +381,7 @@ class SimpleOMEROConnection:
         self._close_quietly(conn)
         raise ConnectionFailed(
             "Could not log in to OMERO: check the server, username and password"
-        )
+        ) from failure
 
     def join_session(
         self, host: str, session_key: str, port: int | None = None, secure: bool = True
