@@ -70,8 +70,8 @@ a new file per feature.
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/panel.py`, `step.py`, `step_images.py`, `sets.py`, `step_export.py`, `viewer.py`, `image_list.py`, `login.py`, `messages.py` | `test_app_panel.py` |
-| `app/step_label.py` | `test_app_label.py` |
-| `app/training.py`, `step_train.py` | `test_app_train.py` |
+| `app/step_label.py`, `compare.py` | `test_app_label.py` |
+| `app/training.py`, `step_train.py`, `trained.py`, `curve.py` | `test_app_train.py` |
 | `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_results.py` | `test_app_run.py` |
 | `app/<module>.py` | `test_app_<module>.py` |
 | the real mouse on napari's canvas (needs OpenGL: `pixi run -e dev test-canvas`) | `test_app_canvas.py` |

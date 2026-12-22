@@ -19,7 +19,7 @@ from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.step_label import LabelStep  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, read_tiff  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
-from tests.app_lab import KEY, Person  # noqa: E402
+from tests.app_lab import KEY, Person, stand_in_models  # noqa: E402
 from tests.fakes import FakeImageSource, create_set, omero_set  # noqa: E402
 
 pytestmark = [pytest.mark.napari, pytest.mark.canvas]
@@ -33,19 +33,21 @@ def test_this_screen_can_draw_images():
 
 @pytest.fixture
 def lab(tmp_path, monkeypatch):
-    """A set of three images in a folder; opens the window on it, without any model."""
+    """A set of three images with two squares in a folder; opens the window on it."""
     close = QMessageBox.StandardButton.Close
     monkeypatch.setattr(QMessageBox, "question", lambda *_: close)
     monkeypatch.setattr(LabelStep, "ask_to_save", lambda self: False)
     config, _, omero = omero_set(tmp_path)
     config.name, config.storage = "Nuclei", "local"
-    pixels = {i: np.full((1, 1, 1, *SHAPE), 1000 + i, np.uint16) for i in (1, 2, 3)}
+    pixels = {i: np.full((1, 1, 1, *SHAPE), 100 + i, np.uint16) for i in (1, 2, 3)}
+    for image in pixels.values():
+        image[..., 20:60, 20:60] = image[..., 120:160, 200:240] = 2000
     source = FakeImageSource(pixels)
     ts = create_set(config, source, omero, tmp_path)
     there: list[Person] = []
 
-    def open_window() -> Person:
-        person = Person(tmp_path, ModelWorkers(prefix=lambda _: None))
+    def open_window(models: ModelWorkers | None = None) -> Person:
+        person = Person(tmp_path, models or ModelWorkers(prefix=lambda _: None))
         there.append(person)
         person.panel.use_set(
             TrainingSet.open(ts.bundle_dir, home=tmp_path, image_source=source)
@@ -98,6 +100,31 @@ def test_draw_erase_undo_save_and_find_it_again(lab):
     again.click(100, 125)
     again.key(KEY.Key_Delete)
     assert np.unique(again.labels).tolist() == [0, 2]
+
+
+def test_a_box_and_what_is_missing_or_too_much(lab):
+    """micro-SAM with the mouse alone; dragging moves nothing but the box."""
+    person = lab(stand_in_models())
+    person.press(person.step.box)
+    before = person.viewer.camera.center
+    person.draw((10, 10), (40, 40), (70, 70))
+    person.until(lambda: person.labels[40, 40])
+    assert person.viewer.camera.center == before
+    assert np.count_nonzero(person.labels) == 40 * 40
+    person.click(140, 220, Qt.KeyboardModifier.ShiftModifier)  # this too
+    person.until(lambda: person.labels[140, 220])
+    assert np.unique(person.labels).tolist() == [0, 1]
+    person.click(140, 220, Qt.KeyboardModifier.ControlModifier)  # no, not that
+    person.until(lambda: not person.labels[140, 220])
+    assert person.labels[40, 40] == 1
+
+    person.press(person.step.click)
+    person.click(140, 220)
+    person.until(lambda: person.labels[140, 220] == 2)
+    tool(person, "erase")
+    assert person.step.draw.isChecked()
+    person.draw((140, 205), (140, 235))
+    assert not person.labels[140, 220]
 
 
 def answers(monkeypatch, *said):

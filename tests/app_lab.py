@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 import napari
 import numpy as np
@@ -66,23 +67,32 @@ def objects(pixels):
 """
 
 MODELS = {
-    # Outlines the disc that is clicked.
+    # Outlines the discs that are clicked or have a box around them, and all but the
+    # last one of a whole image.
     "microsam": Scripts(
         _BRIGHT
         + """
 def embed(key, pixels):
     images[key] = objects(pixels)
-def outline(key, points, box, out):
+def outline(key, points, labels, box, out):
     if key not in images:
         raise KeyError(f"No embedding for {key}")
-    y, x = points[0] if points else ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
-    found = images[key][int(y), int(x)]
-    out[:] = (images[key] == found) & (found > 0)
-task.export(embed=embed, outline=outline)
+    at = [((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)] if box else []
+    at += [p for p, inside in zip(points, labels) if inside]
+    out[:] = np.isin(images[key], [n for y, x in at if (n := images[key][int(y), int(x)])])
+    for (y, x), inside in zip(points, labels):
+        if not inside:
+            out[images[key] == images[key][int(y), int(x)]] = 0
+task.export(embed=embed, outline=outline, objects=objects)
 """,
         {
             "embed": "embed(key, image.ndarray())",
-            "outline": "outline(key, points, box, out.ndarray())",
+            "outline": "outline(key, points, labels, box, out.ndarray())",
+            "run": """
+found = objects(image.ndarray())
+found[found == found.max()] = 0
+labels.ndarray()[:] = found
+""",
         },
         "numpy, scipy.ndimage",
     ),
@@ -98,6 +108,14 @@ labels.ndarray()[:] = found if own_model else 0
         },
         "numpy, scipy.ndimage",
     ),
+    **{
+        model: Scripts(
+            _BRIGHT + "task.export(objects=objects)",
+            {"run": "labels.ndarray()[:] = objects(image.ndarray())"},
+            "numpy, scipy.ndimage",
+        )
+        for model in ("cellpose3", "stardist")
+    },
 }
 
 
@@ -342,8 +360,10 @@ class Person:
         px, py = scene.transform.map([x, y])[:2]
         return QPoint(round(px), round(py))
 
-    def click(self, y: float, x: float) -> None:
-        QTest.mouseClick(self.canvas, LEFT, pos=self.at(y, x))
+    def click(
+        self, y: float, x: float, held: Any = Qt.KeyboardModifier.NoModifier
+    ) -> None:
+        QTest.mouseClick(self.canvas, LEFT, held, self.at(y, x))
 
     def draw(self, *points: tuple[float, float]) -> None:
         """Press at the first point, and move over the others."""

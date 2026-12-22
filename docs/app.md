@@ -8,7 +8,7 @@ the dataset or plate. [Install it](installation.md#install-the-desktop-app) and 
 ```mermaid
 flowchart LR
   I["<b>1 Images</b><br/>Choose a dataset or plate,<br/>which channel, how many images"]
-  L["<b>2 Label</b><br/>Label the objects:<br/>napari tools, click with micro-SAM,<br/>or Cellpose and correct it"]
+  L["<b>2 Label</b><br/>Label the objects:<br/>click, box or draw,<br/>or let a model do it and correct it"]
   T["<b>3 Train</b><br/>The model learns from<br/>your labels"]
   R["<b>4 Run on all images</b><br/>The model labels<br/>the whole dataset or plate"]
   E["<b>5 Export</b><br/>Measurements, or a copy<br/>to share"]
@@ -16,7 +16,7 @@ flowchart LR
   L -- "images with labels" --> T
   T -- "model + score on<br/>your test images" --> R
   R -- "labels of<br/>all images" --> E
-  T -. "not good enough:<br/>label more images" .-> L
+  T -. "label more images,<br/>with this model" .-> L
   R -. "wrong labels:<br/>correct them" .-> L
 ```
 
@@ -63,9 +63,9 @@ has no label is background.
 flowchart TB
   A["Click an image in the list<br/>(or Save and next)"] --> B["Image and labels<br/>open in napari"]
   B --> C{"How do you<br/>label?"}
-  C -- "Click to label" --> S["micro-SAM labels the object<br/>you click on"]
-  C -- "brush, polygon, eraser" --> N["napari changes the label"]
-  C -- "Run Cellpose 4" --> F["Cellpose adds labels<br/>where there are none"]
+  C -- "Click or Box" --> S["micro-SAM labels<br/>that object"]
+  C -- "Draw" --> N["brush, polygon and eraser<br/>of napari"]
+  C -- "Label all objects" --> F["A model adds labels<br/>where there are none"]
   S --> L["Labels layer<br/>(Ctrl+Z undoes any of these)"]
   N --> L
   F --> L
@@ -76,12 +76,14 @@ flowchart TB
 
 | To | Do this |
 |---|---|
-| Label an object | *Click to label* on, then click on the object |
+| Label an object | *Click*, then click on the object; or *Box*, then draw a box around it |
+| Add what is missing | ++shift++ and click on it. A green point shows it |
+| Take away what is too much | ++ctrl++ and click on it. A red point shows it |
 | Remove a label | Click on it, then ++delete++ |
-| Correct a label | Click on it, then take napari's brush or eraser at the top left |
-| Draw a new object by hand | The brush, or the polygon (double-click to finish it). Press ++m++ before the next object |
-| Let a model find all objects | *Run Cellpose 4*, then correct what is wrong |
-| Use another model or other settings | ⚙ |
+| Draw or correct by hand | *Draw*: the brush, the eraser, or the polygon (double-click to finish it) at the top left. Press ++m++ before the next object |
+| Let a model label the whole image | Choose it in the list, press *Label all objects*, then correct what is wrong |
+| Find out which model is best | *Compare models*, see below |
+| Change the settings of a model | ⚙. Here is also which micro-SAM answers *Click* and *Box*: larger ones are slower and often more exact |
 | Undo | ++ctrl+z++ |
 | See only the edges of the labels | *contour* at the top left: 1 or more |
 | See another channel | Click the eye of its layer |
@@ -93,6 +95,14 @@ Click an image in the list to open it, also to correct labels that were saved be
 a heading sorts the list. When you leave an image with labels that are not saved, the app asks
 whether to save them.
 
+**Compare models** runs every model you tick on the image that is open: Cellpose, StarDist,
+micro-SAM, and the models you trained in step 3. Each result is a layer of its own with coloured
+edges. The table counts the objects of each model and, if you labelled some objects yourself, how many of those it found. *Use these labels*
+puts the result in your labels and chooses that model for the next images. Until then nothing
+changes.
+
+![Three models on one image](images/app_compare.webp)
+
 If *Add micro-SAM* is shown, the model is not on this computer yet. The button opens a window where
 you can add it.
 
@@ -100,10 +110,23 @@ you can add it.
 
 ![Step 3: a test image with what the model found and missed](images/app_train.webp)
 
-*Train* teaches Cellpose 4 your labels. If too few images are labelled, a button opens the ones
-that are missing. Label at least 3 of the test images too, or the test says little.
+1. Choose the *Model*: Cellpose 4, Cellpose 3 or micro-SAM. *Start from* is the version that is
+   trained further; it can also be a model you trained before.
+2. Look at the list: it says which images the model learns from, which ones check it during the
+   training, and which ones test it afterwards. Click on one to see its labels. If there are too
+   few, a button opens the ones that are missing. Label at least 3 test images, or the test says
+   little.
+3. Press *Train*. *Rounds* is how often the model goes over your images; the number that is there
+   is a good start.
 
-Training needs an NVIDIA graphics card, or it takes hours. You can also open the training set in
+While it trains you see how far it is, how long it still takes, and a curve of how wrong the model
+is. Both lines should go down. When the line of the images that check it goes up again, more
+rounds do not help.
+
+![Step 3 while a model is trained](images/app_training.webp)
+
+Training needs an NVIDIA graphics card, or it takes hours. Without one, only the parts of
+micro-SAM that need little memory are trained. You can also open the training set in
 the app on another computer that has one, and train there. Stay in this step while it trains:
 going to another step stops the training, after a question.
 
@@ -112,7 +135,7 @@ label of the model and yours overlap by at least half (intersection over union).
 found, red is missed, yellow is extra, where you have no label. Sometimes the model is right
 and a label was forgotten.
 
-- *Training helped* or *made no clear difference* compares with Cellpose before training.
+- *Training helped* or *made no clear difference* compares with the model it started from.
 - *Expect it to miss 8 to 19 of every 100 objects* is a range, because a few images cannot say it
   exactly. With more test images it gets narrower.
 - **Read it when a condition is named.** The model does worse there. If it misses more objects in
@@ -121,11 +144,9 @@ and a label was forgotten.
 
 Not good enough? *Label more images* opens images of the training set that have no labels yet,
 those of the weakest condition first; when all are labelled, it adds 6 images of the same dataset
-or plate. Then *Train again*.
-
-To let your own model find the objects in the next images, press ⚙ in step 2 and choose, at *Own
-model*, a file in the folder `models` of the training set: the one named after the model, without
-`.json` or `.zip` at the end.
+or plate. The model you just trained is then chosen in step 2, so you only correct what it gets
+wrong. *Train another model* trains again, with more images or another model. The table keeps all
+of them next to each other, tested on the same images. Click on one to see its result.
 
 ## 4 Run on all images
 

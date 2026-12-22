@@ -100,13 +100,12 @@ class ExportStep(Step):
 
         def read() -> Any:
             found = find(self.ts)
-            if not found.models:
-                return None
-            plan = make_plan(self.ts, found, found.models[0])
-            if plan.planned:
+            for model in found.models:  # the newest that labelled them
+                plan = make_plan(self.ts, found, model)
+                if not plan.planned:
+                    return plan.target
                 forget_plan(plan.target)
-                return None
-            return plan.target
+            return None
 
         self.panel.run_io(
             read, self._show, "look for labels", lambda _: self._show(None)

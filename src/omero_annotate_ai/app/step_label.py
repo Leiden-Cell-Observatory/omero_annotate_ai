@@ -104,7 +104,8 @@ class LabelStep(Step):
         self.choice = remembered(self.ts, models)
         pretrained = self.ts.config.ai_model.pretrained_from or ""
         usual = pretrained if pretrained.startswith("hvit_") else DEFAULT_SAM
-        self._sam = str(recall(self.ts, "sam", usual))
+        sam = self.panel.models.available("microsam")
+        self._sam = str(recall(self.ts, "sam", usual)) if sam else usual
         # One of this training set may have to be downloaded: see _show_trained.
         first = usual if Path(self._sam).is_absolute() else self._sam
         self.asking = Asking(panel, first, self.viewer.view)

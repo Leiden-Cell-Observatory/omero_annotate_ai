@@ -123,6 +123,14 @@ def test_from_login_to_a_copy_to_share(
         ada.until(lambda: ada.image is not None)
         key = ada.step.image.annotation_id
         ada.label_all()
+        if number == 1:  # two models next to each other, then one of them
+            ada.press(ada.step.compare_button)
+            compare = ada.step.compare
+            ada.press(compare.run)
+            items = [compare.list.topLevelItem(i) for i in range(4)]
+            ada.until(lambda items=items: all(i.text(2) for i in items))
+            assert {i.text(0): i.text(2) for i in items}["micro-SAM"] == "11 of 12"
+            ada.press(compare.close_button)
         if number == 0:  # napari's undo takes back what micro-SAM did
             ada.key(KEY.Key_Z, CTRL)
             ada.until(lambda: len(np.unique(ada.labels)) == 12)
@@ -159,7 +167,7 @@ def test_from_login_to_a_copy_to_share(
     ada.until(lambda: ada.panel.at == "train" and ada.step.facts is not None)
     ada.press(ada.step.train_button)
     ada.until(lambda: not ada.step.busy and ada.step.model is not None, 120)
-    assert "Training helped." in ada.step.note.text()
+    assert "Training helped." in ada.step.said.text()
     tested = ada.step.mistakes
     ada.pick(tested, tested.topLevelItem(0))
     ada.until(lambda: "Missed" in ada.viewer.layers)

@@ -11,8 +11,10 @@ with one panel, needs no Python, and picks the build that fits the graphics card
 
 1. **Images:** choose a dataset or plate, the channel, and how many images to label. *More
    options* has the division, parts of large images, other channels, and blind labelling.
-2. **Label** with napari's tools, a click with micro-SAM, or Cellpose or StarDist to correct.
-3. **Train** Cellpose on the labels. The model is tested against the one before training, and the
+2. **Label** with micro-SAM (click, box, and clicks that correct), napari's tools, or a model that
+   labels the whole image. *Compare models* shows several models on one image.
+3. **Train** Cellpose 4, Cellpose 3 or micro-SAM on the labels, and use the model in step 2 for the
+   next images. It is tested against the one before training, and the
    app says when it does worse under one condition, which can look like an effect of a treatment.
 4. **Run on all images** of the dataset or plate, and correct where needed.
 5. **Export** the labels with the area and intensity of every object, or a copy to share.
@@ -40,6 +42,8 @@ with one panel, needs no Python, and picks the build that fits the graphics card
   holds what is needed to repeat the training. New extras: `cellpose` and `biapy`.
 - The exported folder is a [documented format](training-data-format.md), checked by
   `load_training_data`, so folders written by other tools work too.
+- `train(folder, "microsam2", output_dir)` trains micro-SAM's SAM2 models, for whole images as well
+  as clicks. The `cellpose` trainer also takes Cellpose 3.
 - Cellpose training starts from `cpsam_v2`, the default of Cellpose 4.2; it was `cpsam`.
 - Trained models stay with their set, also on OMERO (`model_files.attach`, `list_models`,
   `fetch`), with the images they learned from, settings, versions and scores. The outlines found

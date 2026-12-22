@@ -56,12 +56,12 @@ Rules the core keeps:
 | The form of a new training set; the list of sets | `new_set.py`; `sets.py` |
 | Image and labels as napari layers | `viewer.py` |
 | Which image is next, saving, trying again | `loop.py` |
-| micro-SAM's clicks; the settings of the model that finds objects | `asking.py`, `tiles.py`; `model_choice.py` |
+| micro-SAM's clicks and boxes; the model that labels whole images; comparing models | `asking.py`, `tiles.py`; `model_choice.py`; `compare.py` |
 | Processes and environments of the models; installing them | `models.py`, `envs.py`; `models_dialog.py` |
-| What a training or a run does, without Qt | `training.py`, `run_model.py` |
+| What a training or a run does, without Qt; the models of a set | `training.py`, `run_model.py`; `trained.py` |
 | When it does it | `jobs.py` (the training process); `background.py`, `run_job.py` |
 | The two exports | `save_results.py`, `publish.py` |
-| Login, account, messages, small widgets | `login.py`, `account.py`, `messages.py`, `parts.py`, `labels.py`, `image_list.py` |
+| Login, account, messages, small widgets | `login.py`, `account.py`, `messages.py`, `parts.py`, `labels.py`, `image_list.py`, `curve.py` |
 
 - The app never imports PyTorch. A model that crashes does not take the window with it.
 - OMERO and the folder are used on the IO worker, models on the compute worker

@@ -1,6 +1,6 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
 # pyright: reportIndexIssue=false, reportOptionalMemberAccess=false
-"""The five pictures in ``docs/app.md``: one person goes through the whole app, in its
+"""The pictures in ``docs/app.md``: one person goes through the whole app, in its
 real window, with made-up images on the test OMERO and stand-ins for the models.
 
     pixi run start-omero
@@ -59,6 +59,13 @@ EMPTY = 16
 """A well without cells: what to look at after a run."""
 CLICKED = 14
 PLATE = "Drug screen, nuclei"
+
+FIRST_ROUND = 'log("0, train_loss=0.5, test_loss=0.4, LR=0.000000, time 3.10s")'
+ROUNDS = """import time
+        for i in range(0, 46, 5):
+            log("%d, train_loss=%.3f, test_loss=%.3f, LR=0.000001, time %.2fs",
+                i, 0.1 + 0.8 * 0.93**i, 0.25 + 0.6 * 0.94**i, 8 + 9.5 * i)
+        time.sleep(4)"""
 
 # The model processes read the true objects of an image from a file. Cellpose misses
 # every ninth of them, before training every third, and finds a few too many.
@@ -144,16 +151,14 @@ def stand_ins() -> ExitStack:
     for image in range(ROWS * COLUMNS):
         np.save(FOLDER / f"{image}.npy", field(image)[1])
     load = OBJECTS.format(folder=FOLDER)
-    sam, cellpose = (app_lab.MODELS[m] for m in ("microsam", "cellpose4"))
     scripts = {
-        "microsam": replace(sam, load=sam.load.replace(app_lab._BRIGHT, load)),
-        "cellpose4": replace(
-            cellpose,
-            load=cellpose.load.replace(app_lab._BRIGHT, load),
-            calls={"run": CELLPOSE},
-        ),
+        model: replace(made, load=made.load.replace(app_lab._BRIGHT, load))
+        for model, made in app_lab.MODELS.items()
     }
-    (FOLDER / "trainer.py").write_text(TRAINER)
+    for model, before in (("cellpose4", 3), ("cellpose3", 2)):
+        run = CELLPOSE.replace("else 3", f"else {before}")
+        scripts[model] = replace(scripts[model], calls={"run": run})
+    (FOLDER / "trainer.py").write_text(TRAINER.replace(FIRST_ROUND, ROUNDS))
     real = training.arguments
     stack = ExitStack()
     for target, name, value in (
@@ -219,6 +224,14 @@ def go_through(person: app_lab.Person, out: Path) -> None:
                 person.until(lambda y=y, x=x: person.labels[y, x])
             person.until(lambda: person.step.loop.n_unsaved == 0)
             take(person, out, "label")
+            person.press(person.step.compare_button)
+            compare = person.step.compare
+            person.press(compare.run)
+            tops = [compare.list.topLevelItem(i) for i in range(4)]
+            person.until(lambda tops=tops: all(i.text(3) for i in tops))
+            person.pick(compare.list, tops[0])
+            take(person, out, "compare")
+            person.press(compare.close_button)
         person.panel.viewer.labels.data = objects.copy()
         person.save()
     person.until(lambda: person.step.next_step.isVisible())
@@ -228,6 +241,8 @@ def go_through(person: app_lab.Person, out: Path) -> None:
     person.press(person.step.next_step)
     person.until(lambda: person.panel.at == "train" and person.step.facts is not None)
     person.press(person.step.train_button)
+    person.until(lambda: person.step.reading.done > 40)
+    take(person, out, "training")
     person.until(lambda: not person.step.busy and person.step.model is not None, 90)
     person.until(lambda: "Missed" in person.viewer.layers)
     take(person, out, "train")
