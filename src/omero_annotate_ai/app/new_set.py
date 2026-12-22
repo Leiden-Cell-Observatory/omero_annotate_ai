@@ -146,7 +146,7 @@ def read_containers(conn: Any, kind: str, ids: list[int]) -> Found:
         infos.append(info)
     sizes = _image_sizes(conn, images)
     # A single small image, such as an overview, must not stand for all of them.
-    largest = Sizes(*(max(n, default=1) for n in zip(*sizes.values(), strict=True)))
+    largest = Sizes(*map(max, zip(Sizes(1, 1, 1), *sizes.values(), strict=True)))
     all_names = [info["channel_names"] for info in infos if info["channel_names"]]
     names = next((n for n in all_names if len(n) == largest.c), None)
     if names is None and sizes:

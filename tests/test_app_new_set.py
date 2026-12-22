@@ -456,13 +456,17 @@ class TestReading:
                 "get_container_info",
                 lambda conn, kind, cid: {
                     "container_name": f"set {cid}",
-                    "channel_names": labels[containers[cid][0]],
+                    "channel_names": labels.get(next(iter(containers[cid]), 0)),
                     "channel_names_vary": False,
                 },
             )
             return new_set.read_containers(conn, "dataset", list(containers))
 
         return build
+
+    def test_a_container_without_images(self, read):
+        found = read({}, {}, containers={7: []})
+        assert found.images == [] and (found.size_z, found.size_t) == (1, 1)
 
     def test_a_flat_image_first_does_not_hide_the_stacks(self, read):
         found = read(
