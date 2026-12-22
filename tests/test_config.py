@@ -309,6 +309,7 @@ class TestConfigEdgeCases:
         from omero_annotate_ai.core.annotation_config import SessionRecord
 
         config = create_default_config()
+        assert config.created.tzinfo is not None
         config.identity.table_id = 12
         config.sessions.append(
             SessionRecord(id=1, started=datetime(2026, 1, 1), note="nuclei only")
@@ -317,6 +318,8 @@ class TestConfigEdgeCases:
         assert again.identity.table_id == 12
         assert again.sessions[0].note == "nuclei only"
         assert again.sessions[0].status == "open"
+        assert again.sessions[0].started.tzinfo is None  # as older versions wrote it
+        assert again.created == config.created and again.created.tzinfo is not None
 
 
 @pytest.mark.unit

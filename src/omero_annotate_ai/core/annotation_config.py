@@ -371,8 +371,7 @@ class SessionRecord(_Section):
 CONFIG_VERSION = 4
 
 OWN_EXTENSION = "omero_annotate_ai"
-"""Key in ``extensions`` of what this package keeps there. ``checked``: units whose
-outlines a person looked at and left as they were; ``outlined_in``: the set the
+"""Key in ``extensions`` of what this package keeps there. ``outlined_in``: the set the
 outlines drawn by hand of an all-images set come from, and ``run`` the model that
 outlined the rest; ``added_units``: see :meth:`TrainingSet.add_units`."""
 
@@ -450,7 +449,8 @@ class AnnotationConfig(BaseModel):
     name: str = Field(description="Short name of the training set")
     description: str | None = None
     created: datetime = Field(
-        default_factory=datetime.now, description="Creation timestamp"
+        default_factory=lambda: datetime.now().astimezone(),
+        description="Creation timestamp",
     )
     license: Literal["CC-BY-4.0", "CC0-1.0"] = Field(
         default="CC-BY-4.0",
