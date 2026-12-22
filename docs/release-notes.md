@@ -44,6 +44,12 @@ Newest first. The full list of pull requests per version is on
 - **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
   shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
   outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.
+- **The desktop app is clearer and fits small screens.** The filled button of a set's
+  overview is the next step, also when every image is outlined: *Train a model*, or *Run on
+  all images* once there is a good model. A finished set opens on its overview, and the list
+  says which sets a model outlined. *Explore* starts with whole objects, without those the
+  edge of the image cuts off, and shows images without outlines as hollow bars. Its pages
+  and *New set* work at 1024 × 700 and with letters at 150%.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.

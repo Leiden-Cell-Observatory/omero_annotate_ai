@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""The first page: the training sets on this computer and on OMERO.
+"""The first page: the sets on this computer and on OMERO.
 
 Sets with a folder on this computer are listed first, read on the IO worker before
 OMERO is asked, so they show without a server. Sets found only on OMERO follow; the
@@ -68,12 +68,13 @@ def table_on(entry: SetEntry, conn: Any) -> int | None:
 
 
 def progress_words(summary: TrainingSetSummary) -> str:
-    """'14 of 60 images', over all splits (parts for timepoints or patches), and how
-    many only a model has outlined."""
+    """'14 of 60 images', over all splits (parts for timepoints or patches), whether a
+    model outlines them, and how many of its outlines nobody has checked."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
     left = f", {summary.unchecked} not checked" if summary.unchecked else ""
-    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{left}"
+    model = ", outlined by a model" if summary.by_model else ""
+    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{model}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
@@ -171,7 +172,7 @@ class SetsPage(QWidget):
         column.setContentsMargins(48, 32, 48, 24)
         column.setSpacing(16)
         head = QHBoxLayout()
-        heading = QLabel("Training sets")
+        heading = QLabel("Sets")
         heading.setProperty("role", "title")
         self.new_button = QPushButton("New set")
         self.new_button.setProperty("primary", "true")
@@ -207,7 +208,7 @@ class SetsPage(QWidget):
         self._generation += 1
         generation = self._generation
         home, conn = self.window_.home, self.window_.conn
-        self.status.setText("Looking for training sets")
+        self.status.setText("Looking for sets")
 
         def listed(entries: list[SetEntry]) -> None:
             if generation != self._generation:
@@ -303,12 +304,12 @@ class SetsPage(QWidget):
             )
         elif self.window_.conn is None:
             self.status.setText(
-                "No training sets on this computer. Log in to see the sets on OMERO, "
+                "No sets on this computer. Log in to see the sets on OMERO, "
                 "or make a new one."
             )
         else:
             self.status.setText(
-                "No training sets in this group yet. New set makes one; the menu at "
+                "No sets in this group yet. New set makes one; the menu at "
                 "the top right shows the sets of another group."
             )
 

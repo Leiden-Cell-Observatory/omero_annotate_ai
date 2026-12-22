@@ -19,12 +19,13 @@ from qtpy.compat import isalive  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtGui import QPixmap  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
-from qtpy.QtWidgets import QLabel, QWidget  # noqa: E402
+from qtpy.QtWidgets import QLabel, QPushButton, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
 from omero_annotate_ai.app import window as window_module  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
+from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow, sentence  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
@@ -111,8 +112,19 @@ class TestSetsPage:
         assert row.name.textFormat() == Qt.TextFormat.PlainText
 
     def test_timepoints_are_not_called_images(self):
-        parts = Mock(progress={"training": (1, 12)}, noun="part", unchecked=0)
+        parts = Mock(
+            progress={"training": (1, 12)}, noun="part", unchecked=0, by_model=False
+        )
         assert sets_page.progress_words(parts) == "1 of 12 parts"
+
+    def test_a_set_outlined_by_a_model_says_so(self, qtbot, window, tmp_path):
+        ts = local_set(tmp_path, done=3)
+        ts._config.extensions["omero_annotate_ai"] = {"outlined_in": 812}
+        ts.save_config()
+        (row,) = rows(listed(qtbot, window))
+        assert row.progress.text() == "3 of 3 images, outlined by a model"
+        labels = [w.text() for w in window.page.findChildren(QLabel)]
+        assert "Sets" in labels and "Training sets" not in labels
 
     def test_last_used_set_comes_first(self, qtbot, window, tmp_path):
         import os
@@ -160,7 +172,9 @@ class TestSetsPage:
         def summarize(ref, conn=None):
             if ref == 41:
                 rows_from_frame(table)
-            return Mock(progress={"training": (1, 3)}, noun="image", unchecked=0)
+            return Mock(
+                progress={"training": (1, 3)}, noun="image", unchecked=0, by_model=False
+            )
 
         monkeypatch.setattr(sets_page, "summarize", summarize)
         window.conn = Mock(host="omero.example.org")
@@ -183,6 +197,7 @@ class TestSetsPage:
             progress={"training": (14, 50), "validation": (0, 10)},
             noun="image",
             unchecked=3,
+            by_model=False,
         )
         real = sets_page.summarize
         monkeypatch.setattr(
@@ -226,9 +241,7 @@ class TestSetsPage:
     def test_no_sets_says_what_to_do(self, qtbot, window):
         window.go_home()
         page = window.page
-        qtbot.waitUntil(
-            lambda: page.status.text().startswith("No training"), timeout=5000
-        )
+        qtbot.waitUntil(lambda: page.status.text().startswith("No sets"), timeout=5000)
         assert "New set" in page.status.text() or "new one" in page.status.text()
 
 
@@ -361,7 +374,12 @@ class TestSetsOnOtherServers:
 
         def summary(ref, conn=None):
             if isinstance(ref, int):
-                return Mock(progress={"training": (3, 3)}, noun="image", unchecked=0)
+                return Mock(
+                    progress={"training": (3, 3)},
+                    noun="image",
+                    unchecked=0,
+                    by_model=False,
+                )
             return real(ref, conn)
 
         monkeypatch.setattr(sets_page, "summarize", summary)
@@ -480,6 +498,18 @@ class TestOpenSet:
         page._activated(page.list.item(0))  # and again once that is done
         qtbot.waitUntil(lambda: len(servers.opened) == 2, timeout=5000)
 
+    def test_a_finished_set_opens_on_its_overview(self, qtbot, window, servers):
+        """There is no image left to outline: what comes next stands there."""
+        ts = servers.make("local")
+        annotate(ts, limit=2)
+        window.open_set(ts.bundle_dir)
+        qtbot.waitUntil(lambda: len(servers.opened) == 1, timeout=5000)
+        annotate(ts)
+        window.open_set(ts.bundle_dir)
+        qtbot.waitUntil(lambda: isinstance(window.page, OverviewPage), timeout=5000)
+        window.open_set(ts.bundle_dir, review=True)
+        qtbot.waitUntil(lambda: len(servers.opened) == 2, timeout=5000)
+
     def test_a_set_that_cannot_be_opened_can_be_tried_again(
         self, qtbot, window, tmp_path
     ):
@@ -507,7 +537,9 @@ class TestOpenSet:
         def slow(ref, conn=None):
             reading.append(ref)
             go_on.wait(5)
-            return Mock(progress={"training": (1, 2)}, noun="image", unchecked=0)
+            return Mock(
+                progress={"training": (1, 2)}, noun="image", unchecked=0, by_model=False
+            )
 
         monkeypatch.setattr(sets_page, "summarize", slow)
         monkeypatch.setattr(sets_page, "set_access", lambda *a: Mock(write=True))
@@ -752,6 +784,48 @@ class TestTheme:
         theme.apply(qapp, "light")
         assert theme.chosen() == "light"  # read back from <home>/app.ini
         assert theme.apply(qapp) == "light"
+        theme.apply(qapp, "dark")
+
+    @pytest.mark.parametrize("name", ["dark", "light"])
+    def test_the_focus_and_links_that_cannot_be_used_show(self, qtbot, qapp, name):
+        """A ring needs a contrast of 3 with what it lies on."""
+
+        def light(color):
+            parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [
+                p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4
+                for p in parts
+            ]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        def contrast(a, b):
+            low, high = sorted((light(a), light(b)))
+            return (high + 0.05) / (low + 0.05)
+
+        colors = theme.THEMES[name]
+        for below in (colors.background, colors.panel, colors.hover):
+            assert contrast(colors.focus, below) >= 3
+        assert contrast(colors.muted, colors.panel) > 2 * contrast(
+            colors.faint, colors.panel
+        )
+        theme.apply(qapp, name)
+        page = QWidget()
+        qtbot.addWidget(page)
+        link = QPushButton("Prev", page)
+        link.setProperty("role", "link")
+
+        def ink():
+            image = page.grab().toImage()
+            found = {
+                image.pixelColor(x, y).name()
+                for x in range(image.width())
+                for y in range(image.height())
+            }
+            return max(contrast(c, colors.background) for c in found)
+
+        usual = ink()
+        link.setEnabled(False)
+        assert ink() < usual / 1.8
         theme.apply(qapp, "dark")
 
     def test_the_window_toggles_the_theme(self, qapp, window):

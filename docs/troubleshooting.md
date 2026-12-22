@@ -63,7 +63,7 @@ desktop session (VNC or similar), not via SSH or JupyterHub only.
 It waits until you close the last napari window of the batch. That is normal.
 
 **micro-SAM is very slow.**
-Each image needs an embedding before you can click. Without a GPU this takes tens of
+Each image needs an embedding before you can click. Without a graphics card this takes tens of
 seconds per image. Use `hvit_t_cells` (the default), switch on patches, and keep batches
 small.
 
