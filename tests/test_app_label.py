@@ -245,7 +245,7 @@ class TestGoingThrough:
 
     def test_blind_shows_no_names(self, start, lab, tmp_path):
         ts = lab()
-        ts.config.display.blind = True
+        ts._config.display.blind = True
         me = start(ts)
         texts = [me.step.list.topLevelItem(i).text(1) for i in range(4)]
         assert sorted(texts) == [f"Image {i}" for i in range(1, 5)]
@@ -474,6 +474,7 @@ class TestColleagues:
 
         me.until(went_on)
         assert all(ts.lab[1].tables[ts.table_id]["processed"])
+        ts.refresh()  # an image they saved before it was opened here is only left out
         first = {r.label_id for r in theirs.rows if r.label_id}
         assert first and first <= {r.label_id for r in ts.rows}
         assert "on another computer first" in me.panel.message.text.text()
