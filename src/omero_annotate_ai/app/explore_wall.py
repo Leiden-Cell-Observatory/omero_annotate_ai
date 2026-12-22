@@ -307,7 +307,5 @@ class Wall(QAbstractScrollArea):
             painter.setPen(QPen(QColor(INK.ink), 1))
             painter.drawRect(picture.adjusted(-0.5, -0.5, 0.5, 0.5))
         if index == self.current:
-            painter.setPen(
-                QPen(QColor(INK.object if self.hasFocus() else INK.muted), 2)
-            )
+            painter.setPen(QPen(QColor(INK.focus if self.hasFocus() else INK.muted), 2))
             painter.drawRect(picture.adjusted(-4, -4, 4, 4))

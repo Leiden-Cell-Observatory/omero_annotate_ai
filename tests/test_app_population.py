@@ -222,6 +222,13 @@ class TestPopulation:
         assert Population().text(key, value) == expected
 
 
+class TestWords:
+    def test_every_measure_has_its_unit_or_a_few_words_beside_it(self):
+        """ "Solidity" alone says nothing to who never met it."""
+        for measure in pop.MEASURES:
+            assert measure.brief or Population().unit_of(measure.key)
+
+
 class TestUnlikeTheOthers:
     def usual(self, n=40, **changes):
         """``n`` ordinary objects; ``changes`` maps a measure to {object: value}."""

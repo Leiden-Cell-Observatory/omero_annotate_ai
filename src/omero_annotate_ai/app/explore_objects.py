@@ -24,9 +24,9 @@ from qtpy.QtWidgets import (
 )
 
 from . import theme
-from .explore_data import View, facet_label, images, objects
+from .explore_data import WELL, View, facet_label, images, objects
 from .explore_wall import INK, Wall, gray_image
-from .labels import plain, tip, wrapped
+from .labels import tip, wrapped
 from .population import MEASURE, MEASURES, Cut, Group, Population
 
 CUTS_BYTES = 128 * 1024 * 1024
@@ -35,9 +35,12 @@ SIDE = 336
 MARGIN = 16  # left and right of every chart, so their axes line up
 
 
+ALIKE = "Objects in one image are alike: compare images, not objects."
+
+
 def small_font(widget: QWidget) -> QFont:
     font = QFont(widget.font())
-    font.setPixelSize(12)
+    font.setPixelSize(theme.FONT_SIZE_PX - 2)
     return font
 
 
@@ -143,7 +146,7 @@ class Histogram(QWidget):
         self.span: tuple[int, int] | None = None  # first and last bin
         self.headline = ""
         self._from: int | None = None
-        self.setFixedHeight(82)
+        self.setFixedHeight(theme.scaled(82))
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setAccessibleName(MEASURE[key].name)
@@ -175,7 +178,9 @@ class Histogram(QWidget):
         self.update()
 
     def _plot(self) -> QRectF:
-        return QRectF(MARGIN, 26, self.width() - 2 * MARGIN, self.height() - 26 - 18)
+        top, below = theme.scaled(26), theme.scaled(18)
+        width = self.width() - 2 * MARGIN
+        return QRectF(MARGIN, top, width, self.height() - top - below)
 
     def _axis(self) -> _Axis:
         plot = self._plot()
@@ -202,19 +207,23 @@ class Histogram(QWidget):
         if self.active:
             painter.fillRect(QRectF(0, 6, 3, self.height() - 10), QColor(colors.ink))
         name = MEASURE[self.key].name
-        unit = self.population.unit_of(self.key)
-        painter.drawText(QPointF(MARGIN, 18), name)
+        beside = MEASURE[self.key].brief or self.population.unit_of(self.key)
+        line = theme.scaled(18)
+        painter.drawText(QPointF(MARGIN, line), name)
         at = MARGIN + painter.fontMetrics().horizontalAdvance(name) + 6
         painter.setFont(small_font(self))
         painter.setPen(QColor(colors.muted))
+        metrics = painter.fontMetrics()
+        wide = metrics.horizontalAdvance(self.headline)
+        painter.drawText(QPointF(self.width() - MARGIN - wide, line), self.headline)
         if len(self.population):
-            painter.drawText(QPointF(at, 18), unit)
-        wide = painter.fontMetrics().horizontalAdvance(self.headline)
-        painter.drawText(QPointF(self.width() - MARGIN - wide, 18), self.headline)
+            room = self.width() - MARGIN - wide - 8 - at
+            beside = metrics.elidedText(beside, Qt.TextElideMode.ElideRight, int(room))
+            painter.drawText(QPointF(at, line), beside)
         if len(self.population):
             self._axis().draw(painter, plot.bottom() + 1, colors)
         if self.hasFocus():
-            painter.setPen(QPen(QColor(colors.object), 2))
+            painter.setPen(QPen(QColor(colors.focus), 2))
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(3, 2, -3, -1), 6, 6)
 
     def _brush(self, first: int, last: int) -> None:
@@ -272,10 +281,11 @@ class GroupChart(QWidget):
     """
 
     picked = Signal(str)
-    ROW = 46
 
     def __init__(self) -> None:
         super().__init__()
+        self.row = theme.scaled(46)
+        """Height of a group."""
         self.key = "area"
         self.population = Population()
         self.groups: list[Group] = []
@@ -297,7 +307,7 @@ class GroupChart(QWidget):
         self.population, self.key, self.groups = population, key, groups
         self.chosen, self.picks = chosen, picks
         self.current = min(self.current, max(0, len(groups) - 1))
-        self.setFixedHeight(self.ROW * len(groups) + 20)
+        self.setFixedHeight(self.row * len(groups) + theme.scaled(20))
         self.update()
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802
@@ -309,12 +319,12 @@ class GroupChart(QWidget):
         edges = self.population.edges(self.key)
         values = self.population.values(self.key)
         axis = _Axis(edges, MEASURE[self.key].log, MARGIN, self.width() - 2 * MARGIN)
-        small = small_font(self)
+        small, line = small_font(self), theme.scaled(14)
         for i, group in enumerate(self.groups):
-            top = i * self.ROW
+            top = i * self.row
             if group.name in self.picks:
                 painter.fillRect(
-                    QRectF(8, top, self.width() - 16, self.ROW - 2),
+                    QRectF(8, top, self.width() - 16, self.row - 2),
                     QColor(colors.hover),
                 )
             here = values[group.members]
@@ -325,17 +335,17 @@ class GroupChart(QWidget):
             facts = f"median {number}, {images(group.images)}"
             wide = metrics.horizontalAdvance(facts)
             painter.setPen(QColor(colors.muted))
-            painter.drawText(QPointF(self.width() - MARGIN - wide, top + 14), facts)
+            painter.drawText(QPointF(self.width() - MARGIN - wide, top + line), facts)
             painter.setPen(QColor(colors.ink))
             painter.drawText(
-                QPointF(MARGIN, top + 14),
+                QPointF(MARGIN, top + line),
                 metrics.elidedText(
                     group.name,
                     Qt.TextElideMode.ElideRight,
                     int(self.width() - 2 * MARGIN - wide - 8),
                 ),
             )
-            plot = QRectF(axis.left, top + 19, axis.width, self.ROW - 24)
+            plot = QRectF(axis.left, top + line + 5, axis.width, self.row - line - 10)
             _bars(
                 painter,
                 plot,
@@ -344,19 +354,19 @@ class GroupChart(QWidget):
                 colors,
             )
             x = axis.x(median)
-            line = QRectF(x - 1, plot.top() - 2, 2, plot.height() + 5)
-            painter.fillRect(line.adjusted(-2, 0, 2, 0), QColor(colors.panel))
-            painter.fillRect(line, QColor(colors.ink))
+            middle = QRectF(x - 1, plot.top() - 2, 2, plot.height() + 5)
+            painter.fillRect(middle.adjusted(-2, 0, 2, 0), QColor(colors.panel))
+            painter.fillRect(middle, QColor(colors.ink))
             if self.hasFocus() and i == self.current:
-                painter.setPen(QPen(QColor(colors.object), 2))
+                painter.setPen(QPen(QColor(colors.focus), 2))
                 painter.drawRoundedRect(
-                    QRectF(7, top + 1, self.width() - 14, self.ROW - 3), 6, 6
+                    QRectF(7, top + 1, self.width() - 14, self.row - 3), 6, 6
                 )
         painter.setFont(small)
-        axis.draw(painter, self.ROW * len(self.groups) + 1, colors)
+        axis.draw(painter, self.row * len(self.groups) + 1, colors)
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
-        row = int(event.position().y() // self.ROW)
+        row = int(event.position().y() // self.row)
         if row < len(self.groups):
             group = self.groups[row]
             n = objects(int(group.members.sum()))
@@ -364,14 +374,13 @@ class GroupChart(QWidget):
                 event.globalPosition().toPoint(),
                 tip(
                     f"{group.name}: {n} in {images(group.images)}.\n"
-                    "Objects of one image are alike, so count the images, not the "
-                    "objects.\nEach row is scaled to its own highest bar."
+                    f"{ALIKE}\nEach row is scaled to its own highest bar."
                 ),
                 self,
             )
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802
-        row = int(event.position().y() // self.ROW)
+        row = int(event.position().y() // self.row)
         if row < len(self.groups):
             self.current = row
             self.picked.emit(self.groups[row].name)
@@ -412,7 +421,6 @@ class ObjectWall(Wall):
     population."""
 
     wanted = Signal(object)  # units (entries of the population) whose cut-outs lack
-    CAPTION = 20
     LARGEST = 300  # px; larger objects are shown reduced, and say so
     HEAD = Wall.GAP
 
@@ -421,6 +429,8 @@ class ObjectWall(Wall):
         self.population = Population()
         self.order = np.zeros(0, int)
         self.caption: Callable[[int], str] = lambda _: ""
+        self.below = theme.scaled(20)
+        """Room for the caption."""
         self.cuts: OrderedDict[str, list[Cut | _Picture]] = OrderedDict()
         """Per image (by its ID)."""
         self._sizes: dict[str, int] = {}  # of the cut-outs, in bytes
@@ -476,14 +486,14 @@ class ObjectWall(Wall):
             cell = max(w, 86)  # room for the caption
             if x + cell > self.GAP + room and i > row_start:
                 self._end_row(row_start, y, row_height)
-                y += row_height + self.CAPTION + self.GAP
+                y += row_height + self.below + self.GAP
                 x, row_height, row_start = self.GAP, 0, i
             cells.append((x, h, cell, 0))
             x += cell + self.GAP
             row_height = max(row_height, h)
         if cells:
             self._end_row(row_start, y, row_height)
-            y += row_height + self.CAPTION + self.GAP
+            y += row_height + self.below + self.GAP
         self._widths, self._heights = widths, heights
         return y
 
@@ -496,7 +506,7 @@ class ObjectWall(Wall):
 
     def rect(self, index: int) -> QRect:
         x, top, cell, height = self._rects[index]
-        return QRect(x, top, cell, height + self.CAPTION)
+        return QRect(x, top, cell, height + self.below)
 
     def visible(self, top: int, bottom: int) -> range:
         if not self._row_tops:
@@ -585,7 +595,7 @@ class ObjectWall(Wall):
             strong = index in self.selected or i == self.current
             painter.setPen(QColor(INK.ink if strong else INK.muted))
             painter.drawText(
-                QRectF(x - 4, y + row + 5, cell + 8, 16),
+                QRectF(x - 4, y + row + 5, cell + 8, self.below - 4),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 text,
             )
@@ -641,7 +651,7 @@ class ObjectsPanel(QFrame):
     def __init__(self, kind: QWidget) -> None:
         super().__init__()
         self.setProperty("role", "panel")
-        self.setFixedWidth(SIDE)
+        self.setFixedWidth(theme.scaled(SIDE))
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 6, 0, 0)
         column.setSpacing(0)
@@ -650,13 +660,29 @@ class ObjectsPanel(QFrame):
         top.addWidget(kind)
         top.addStretch(1)
         column.addLayout(top)
+        # All below the kind of objects scrolls: five charts and the groups are more
+        # than fits in a low window.
+        holder = QFrame()
+        holder.setProperty("role", "panel")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        scroll.setWidget(holder)
+        column.addWidget(scroll, 1)
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
         self.histograms = {m.key: Histogram(m.key) for m in MEASURES}
         for key, histogram in self.histograms.items():
             histogram.brushed.connect(lambda r, k=key: self.brushed.emit(k, r))
             histogram.activated.connect(lambda k=key: self.activated.emit(k))
             column.addWidget(histogram)
-        self.compared = plain(role="strong")
-        self.compared.setContentsMargins(MARGIN, 10, MARGIN, 6)
+        self.compared = wrapped(role="strong")
+        self.compared.setContentsMargins(MARGIN, 10, MARGIN, 2)
+        self.alike = wrapped(ALIKE, "muted")
+        self.alike.setFont(small_font(self))
+        self.alike.setContentsMargins(MARGIN, 0, MARGIN, 6)
         self.fairness = wrapped(role="muted")
         self.fairness.setFont(small_font(self))
         self.fairness.setContentsMargins(MARGIN, 0, MARGIN, 4)
@@ -668,22 +694,13 @@ class ObjectsPanel(QFrame):
         line.addWidget(self.only_shared)
         line.addStretch(1)
         column.addWidget(self.compared)
+        column.addWidget(self.alike)
         column.addWidget(self.fairness)
         column.addLayout(line)
         self.chart = GroupChart()
         self.chart.picked.connect(self.picked)
-        holder = QFrame()
-        holder.setProperty("role", "panel")
-        inside = QVBoxLayout(holder)
-        inside.setContentsMargins(0, 0, 0, 0)
-        inside.addWidget(self.chart)
-        inside.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(holder)
-        column.addWidget(scroll, 1)
+        column.addWidget(self.chart)
+        column.addStretch(1)
 
     def show_data(
         self,
@@ -700,8 +717,15 @@ class ObjectsPanel(QFrame):
             histogram.set_data(population, every, here, view.ranges.get(key))
         by = view.group_by or ""
         name = MEASURE[view.measure].name
-        self.compared.setText(f"{name} per {facet_label(by).lower()}" if by else "")
-        self.compared.setVisible(bool(by))
+        # The plate's own word as it is written there. And what to look at, not
+        # "area per drug", which reads as if a difference had been found.
+        label = facet_label(by)
+        label = label if by.startswith(WELL) else label.lower()
+        self.compared.setText(
+            f"A first look at {name.lower()}, by {label}" if by else ""
+        )
+        for widget in (self.compared, self.alike):
+            widget.setVisible(bool(by))
         groups = population.groups(by, among) if by else []
         picks = view.filter.chosen.get(by, set())
         self.chart.set_data(population, view.measure, groups, here, picks)

@@ -77,7 +77,8 @@ class Layout:
         self.size = size
         room = max(size, width - 2 * MARGIN)
         self.columns = max(1, (room + GAP) // (size + GAP))
-        self.row_height = size + CAPTION + GAP
+        self.caption = theme.scaled(CAPTION)
+        self.row_height = size + self.caption + GAP
         self.sections: list[_Section] = []
         top = first = 0
         for group in groups:
@@ -99,7 +100,7 @@ class Layout:
             MARGIN + column * (self.size + GAP),
             section.top + HEAD + row * self.row_height,
             self.size,
-            self.size + CAPTION,
+            self.size + self.caption,
         )
 
     def visible(self, top: int, bottom: int) -> range:
@@ -337,7 +338,7 @@ class Skyline(QWidget):
     """One bar per image in the order of the wall, as high as its number of objects.
 
     The part of the wall on screen is marked, and a click goes there: it is the wall's
-    scroll bar with the content visible. Images without outlines are short stubs.
+    scroll bar with the content visible. Images without outlines are low hollow bars.
     What a filter hides stays, in grey, so the picture of the set never changes.
     """
 
@@ -423,11 +424,11 @@ class Skyline(QWidget):
                 here = entry.id in self._shown
                 width = max(1.0, slot[0] - (0.6 if thin else 2.0))
                 count = self._counts.get(entry.id) if entry.state == DONE else None
-                if count is None:
-                    painter.fillRect(
-                        QRectF(x, floor - 3, width, 3),
-                        QColor(palette.muted if here else palette.line),
-                    )
+                quiet = QColor(palette.muted if here else palette.line)
+                if entry.state != DONE:
+                    self._hollow(painter, QRectF(x, floor - 10, width, 10), quiet)
+                elif count is None:  # not counted yet
+                    painter.fillRect(QRectF(x, floor - 3, width, 3), quiet)
                 else:
                     high = max(1.0, room * min(count, top) / top)
                     painter.fillRect(
@@ -447,6 +448,16 @@ class Skyline(QWidget):
             if len(name) > 2 or name == group.name:  # not just an ellipsis
                 painter.setPen(QColor(palette.muted))
                 painter.drawText(QPointF(left, self.height() - 3), name)
+
+    @staticmethod
+    def _hollow(painter: QPainter, bar: QRectF, color: QColor) -> None:
+        """Only the edge of ``bar``. Side by side, bars too thin for that are one."""
+        left, top, width = bar.left(), bar.top(), bar.width()
+        painter.fillRect(QRectF(left, top, width, 1), color)
+        painter.fillRect(QRectF(left, bar.bottom() - 1, width, 1), color)
+        if width >= 4:
+            for side in (left, bar.right() - 1):
+                painter.fillRect(QRectF(side, top, 1, bar.height()), color)
 
     def mousePressEvent(self, event: Any) -> None:  # noqa: N802
         if self._entries:

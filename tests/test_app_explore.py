@@ -75,6 +75,7 @@ from tests.fakes import (  # noqa: E402
     omero_set,
     reopen,
 )
+from tests.layouts import SIZES, cut_off, letters  # noqa: E402
 
 KEY = Qt.Key
 LEFT = Qt.MouseButton.LeftButton
@@ -126,8 +127,9 @@ def annotate_rest(ts, limit=None):
     ts.annotate(ScriptedAnnotator(cells, limit=limit))
 
 
-def cell_set(tmp_path, n_images=6, annotated=None):
-    """A set on the fake OMERO with 9 cells per image; image 2 has a speck as well."""
+def cell_set(tmp_path, n_images=6, annotated=None, *, cut=False):
+    """A set on the fake OMERO with 9 cells per image; image 2 has a speck as well, and
+    with ``cut`` image 1 one that its edge cuts off."""
     config, _, omero = omero_set(tmp_path, n_images)
     yy, xx = np.mgrid[:SIDE, :SIDE]
     arrays = {}
@@ -139,6 +141,8 @@ def cell_set(tmp_path, n_images=6, annotated=None):
             plane[np.hypot(yy - y, xx - x) < rng.uniform(13, 17)] = 2000
         if i == 2:
             plane[53:55, 53:55] = 2000
+        if i == 1 and cut:
+            plane[:6, :6] = 2000
         arrays[i] = plane[None, None, None]
     source = FakeImageSource(arrays)
     ts = create_set(config, source, omero, tmp_path / "home")
@@ -321,7 +325,7 @@ class TestOrder:
     def test_tally_in_words(self):
         entries = [entry("a", 3), entry("b", 9), entry("c")]
         assert tally(entries, {"a": 3, "b": 9}) == (
-            "3 images, 2 done, 12 objects, 6 per image"
+            "3 images, 2 outlined, 12 objects, 6 per image"
         )
         assert tally(entries[:2], {"a": 1}) == "2 images, 1 object in 1 of them"
 
@@ -731,6 +735,26 @@ class TestSkyline:
         skyline.show_groups((), counts, {}, set())
         assert skyline.top == 60
 
+    @pytest.mark.parametrize("many", [1, 300])
+    def test_images_without_outlines_are_hollow(self, qtbot, qapp, many):
+        """An empty bar, not a low one: that would be an image with few objects."""
+        theme.apply(qapp, "light")
+        skyline = Skyline()
+        qtbot.addWidget(skyline)
+        skyline.resize(600, 80)
+        rows = [entry(str(i), 1 if i == 0 else None) for i in range(1 + many)]
+        group = Group("", tuple(rows))
+        skyline.show_groups([group], {"0": 1}, {}, {e.id for e in rows})
+        picture = skyline.grab().toImage()
+        shown = {
+            y: picture.pixelColor(int(skyline._slot()[0] * 1.5), y).name()
+            for y in range(20, 70)
+        }
+        muted = [y for y, color in shown.items() if color == theme.LIGHT.muted]
+        assert len(muted) == 2 and muted[1] - muted[0] == 9
+        assert shown[muted[0] + 4] != theme.LIGHT.muted
+        assert picture.pixelColor(0, muted[0] + 4).name() == theme.LIGHT.object
+
 
 class TestImages:
     @pytest.fixture
@@ -753,7 +777,7 @@ class TestImages:
         before = everything_on(omero, tmp_path)
         rows = [r.model_copy() for r in ts.rows]
         page = explore(qtbot, window, ts)
-        assert page.summary.text().startswith("12 images, 9 done, 9 objects")
+        assert page.summary.text().startswith("12 images, 9 outlined, 9 objects")
         assert {e.person for e in page.entries} == {"tester", "jonas", ""}
         for key in (Qt.Key.Key_Right, Qt.Key.Key_Space, Qt.Key.Key_Right):
             qtbot.keyClick(page.image_wall, key)
@@ -1084,6 +1108,39 @@ class TestObjects:
         assert wall.caption(first) == "4 pixels"
         assert page.summary.text() == "55 objects in 6 images"
 
+    def test_whole_objects_come_first_and_the_others_on_request(
+        self, qtbot, window, tmp_path
+    ):
+        """What the edge cuts off is smaller than it was."""
+        page = objects_shown(qtbot, window, cell_set(tmp_path, cut=True)[0])
+        assert page.kind_button.text().startswith("Whole objects")
+        assert page.summary.text() == (
+            "55 objects in 6 images, 1 cut off by the edge left out"
+        )
+        assert page.everything.isHidden()  # nothing was chosen that could be undone
+        page._set_kind("all")
+        assert page.summary.text() == "56 objects in 6 images"
+        page._set_kind("cut")
+        assert page.summary.text() == "Showing 1 of 56 objects"
+        page.everything.click()
+        assert len(page.object_wall.keys) == 56
+
+    def test_the_groups_are_no_result(self, qtbot, window, tmp_path):
+        """The heading says what to look at, in the plate's own word, and what may be
+        compared stands below it."""
+        ts, _, _ = cell_set(tmp_path)
+        for i, row in enumerate(ts.rows):
+            row.well_metadata = {"Drug": "AB"[i % 2]}
+        ts.write_table(ts.rows)
+        page = objects_shown(qtbot, window, ts)
+        panel = page.panel
+        assert panel.compared.text() == "A first look at area, by Drug"
+        assert panel.alike.isVisible()
+        assert "compare images, not objects" in panel.alike.text()
+        assert page.filters["Condition"].text().startswith("Drug")
+        page._set_group("")
+        assert panel.compared.isHidden() and panel.alike.isHidden()
+
     def test_left_out_and_open_images_are_not_read(
         self, qtbot, window, tmp_path, monkeypatch
     ):
@@ -1258,7 +1315,7 @@ class TestMeasures:
         page = objects_shown(qtbot, window, ts)
         chart = page.panel.chart
         assert [g.name for g in chart.groups] == ["maria", "tom"]
-        qtbot.mouseClick(chart, LEFT, pos=QPoint(40, chart.ROW + 5))
+        qtbot.mouseClick(chart, LEFT, pos=QPoint(40, chart.row + 5))
         people = page.population
         assert {people.entry(i).person for i in page.object_wall.keys} == {"tom"}
         assert [g.name for g in chart.groups] == ["maria", "tom"]  # still compared
@@ -1532,6 +1589,31 @@ class TestLook:
             page.show_view(objects=objects)
             qtbot.wait(50)
             assert window.width() == 1240 and page.minimumSizeHint().width() <= 1240
+
+    @pytest.mark.parametrize(("width", "height", "size"), SIZES)
+    def test_every_button_can_be_reached(
+        self, qtbot, window, tmp_path, width, height, size
+    ):
+        """On a small window and with large letters, with every filter there is."""
+        ts, _, _ = cell_set(tmp_path, n_images=6, annotated=2)
+        annotate_rest(ts, limit=3)
+        ts._config.name = "Organoids of patient 12, brightfield, second batch"
+        ts._config.sessions[0].user, ts._config.sessions[1].user = "maria", "tom"
+        for row, drug in zip(ts.rows, "ABCABC", strict=True):
+            row.well_metadata = {"Compound": f"{drug} 10 µM", "Time": f"{drug} hours"}
+        ts.write_table(ts.rows)
+        with letters(size):
+            window.resize(width, height)
+            page = objects_shown(qtbot, window, ts)
+            page.window_.say("One image could not be measured.", "details")
+            for objects in (True, False):
+                page.show_view(objects=objects)
+                page._choose(PERSON, "maria", True)
+                page.toggle_preview()
+                qtbot.wait(50)
+                assert cut_off(window) == []
+                assert (window.width(), window.height()) == (width, height)
+                page.toggle_preview()
 
     def test_ticks_are_round_and_few(self):
         ticks = explore_objects._ticks
