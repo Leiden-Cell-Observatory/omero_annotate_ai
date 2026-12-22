@@ -106,15 +106,18 @@ jobs:
           name: windows
           path: dist/OMERO-Annotate-Setup.exe
       - name: Install silently
+        timeout-minutes: 45
         run: |
           $done = Start-Process dist\OMERO-Annotate-Setup.exe -Wait -PassThru -ArgumentList `
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=setup.log", `
             "/DIR=`"$env:TARGET`"", "/COMPONENTS=microsam,cellpose4,cellpose3,stardist"
           if ($done.ExitCode) { throw "Setup ended with $($done.ExitCode)" }
       - name: Logs
-        if: failure()
+        if: always()
         run: |
           Get-Content setup.log -Tail 60 -ErrorAction SilentlyContinue
+          Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*OMERO*" } |
+            Select-Object ProcessId, CommandLine | Format-List
           Get-Content "$env:TARGET\install.log" -Tail 200 -ErrorAction SilentlyContinue
       - name: Try the window and every model
         run: |
