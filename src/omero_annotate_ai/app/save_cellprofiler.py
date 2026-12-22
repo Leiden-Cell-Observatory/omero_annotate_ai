@@ -125,7 +125,7 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
         )
     if not config.training.segment_all:
         said.append(f"{PART_OF_ALL} Run on all images outlines the others.")
-    open_ = unchecked(rows, config)
+    open_ = unchecked(rows, config, ts.history.checked())
     if open_:
         said.append(
             f"Nobody has checked the outlines of {len(open_)} of them: there "

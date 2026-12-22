@@ -430,17 +430,15 @@ class TrainPage(QWidget):
         self.job = None
         self._step(
             "Testing",
-            lambda: training.score(
-                self._folder, self.window_.models.propose, self._tell
-            ),
+            lambda: training.score(self._folder, self.window_.models, self._tell),
             self._keep,
             "test the model",
             compute=True,
         )
 
-    def _keep(self, tested: tuple[training.Scores, training.Wrong]) -> None:
+    def _keep(self, tested: training.Tested) -> None:
         def keep() -> ModelInfo:
-            info = training.keep(self.ts, self._folder, *tested)
+            info = training.keep(self.ts, self._folder, tested)
             if self._ours:
                 training.remove(self._folder)
             return info

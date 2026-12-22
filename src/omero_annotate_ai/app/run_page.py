@@ -881,7 +881,7 @@ class RunPage(QWidget):
             self._show_running(job)
         elif plan is not None:
             may = not target.read_only
-            open_ = unchecked(rows, target.config)
+            open_ = unchecked(rows, target.config, target.history.checked())
             self.check.setText(f"Check at a glance ({len(open_)})")
             for button in (self.check, self.one):
                 button.setVisible(may and not planned and bool(open_))
@@ -960,7 +960,9 @@ class RunPage(QWidget):
         """What the model does worse under one condition, for as long as nobody has
         checked its outlines there: it can pass for an effect of the condition."""
         weakest = weakest_kept(target.config)
-        concerns = weakest.concerns(unchecked(rows, target.config))
+        concerns = weakest.concerns(
+            unchecked(rows, target.config, target.history.checked())
+        )
         self.weak.say(weakest.words if concerns else "", muted=False)
 
     def _show_warnings(self, plan: Plan, weak: str = "") -> None:
@@ -1093,7 +1095,7 @@ class RunPage(QWidget):
     def _show_conditions(self, target: TrainingSet) -> None:
         """During and after: what was found in each condition, and what is checked."""
         key = self.key.currentText()
-        checked = checked_by_person(target.config)
+        checked = checked_by_person(target.config, target.history.checked())
         table = self.conditions
         table.clear()
         table.add(
@@ -1136,14 +1138,15 @@ class RunPage(QWidget):
             )
         )
         sample = (
-            None
-            if planned or self.job is not None
-            else run_model.random_sample(target.units(), target.config)
+            None if planned or self.job is not None else run_model.random_sample(target)
         )
         self.first.setVisible(bool(groups) or sample is not None)
         self.sampled.say(_sample_words(sample), muted=False)
         self.groups.clear()
-        open_ = {r.annotation_id for r in unchecked(target.rows, target.config)}
+        open_ = {
+            r.annotation_id
+            for r in unchecked(target.rows, target.config, target.history.checked())
+        }
         for group in groups:
             left = [i for i in group.ids if i in open_]
             button = _button(
@@ -1236,7 +1239,7 @@ class RunPage(QWidget):
         """What needs a human eye most first, then condition by condition."""
         target, key = self._target(), self.key.currentText()
         weak = self.plan.weakest.condition if self.plan is not None else None
-        rows = unchecked(target.rows, target.config)
+        rows = unchecked(target.rows, target.config, target.history.checked())
         rows.sort(
             key=lambda r: (condition(r, key) if key else "", _in_order(r.image_name))
         )

@@ -47,6 +47,9 @@ class Source(FakeImageSource):
         name = self.names.get(found.image_id, found.name)
         return _Image(found.image_id, name, self.channels, self.plate)
 
+    def channel_names(self, image):  # of each image itself, as OMERO's source does
+        return list(image.getChannelLabels())
+
 
 def two_objects(pixels):
     """Two objects with labels that are not consecutive."""
@@ -481,10 +484,9 @@ class TestChecked:
         ts, _, _ = self._model_set(tmp_path)
         assert self.checked(ts, tmp_path) == ["yes", "no", "no"]
 
-    def test_accepted_unchanged_images_in_the_checked_list(self, tmp_path):
+    def test_a_model_outline_somebody_looked_at_is_checked(self, tmp_path):
         ts, _, _ = self._model_set(tmp_path)
-        listed = [ts.rows[1].annotation_id]
-        ts.describe(extensions={"omero_annotate_ai": {"checked": listed}})
+        ts.save_checked([ts.rows[1].annotation_id])
         assert self.checked(ts, tmp_path) == ["yes", "yes", "no"]
 
     def test_a_corrected_model_outline_is_checked(self, tmp_path):

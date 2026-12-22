@@ -33,12 +33,14 @@ from qtpy.QtWidgets import (
 )
 
 from .. import claims, rows
+from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from ..trainingset import needs_omero
 from .account import AccountButton
 from .explore_cache import count_objects
 from .labels import NameLabel, on_button, wrapped
+from .publish import PublishDialog
 from .run_model import outlined_in
 
 if TYPE_CHECKING:
@@ -68,6 +70,9 @@ class Facts:
     """Images whose outlines somebody looked at and left as they were."""
     unchecked: int = 0
     """Images outlined by a model that nobody has looked at."""
+    history: dict[str, Sequence[Event]] = field(
+        default_factory=dict[str, Sequence[Event]]
+    )
 
 
 def known(ts: Any) -> Facts:
@@ -76,13 +81,15 @@ def known(ts: Any) -> Facts:
     # Copies: a claim changes a row in place, and the page compares with what it shows.
     units = [r.model_copy() for r in ts.units()]
     sessions = [s.model_copy() for s in config.sessions]
+    checked = ts.history.checked()
     return Facts(
         ts.user,
         units,
         sessions,
         float(config.workflow.claim_hours),
-        checked=frozenset(config.own_extension().get("checked", ())),
-        unchecked=len(rows.unchecked(units, config)),
+        checked=frozenset(checked),
+        unchecked=len(rows.unchecked(units, config, checked)),
+        history={r.annotation_id: ts.history.of(r.annotation_id) for r in units},
     )
 
 
@@ -219,6 +226,9 @@ class OverviewPage(QWidget):
         self.account = AccountButton(window)
         bar.addWidget(self.back)
         bar.addWidget(NameLabel(ts.name), 1)
+        self.publish = _button("For publication", self.for_publication, link=True)
+        self.publish.hide()
+        bar.addWidget(self.publish)
         bar.addWidget(self.account)
 
         self.summary = QLabel()
@@ -424,6 +434,7 @@ class OverviewPage(QWidget):
         self.note.setVisible(
             not self.ts.read_only and self._my_session(facts) is not None
         )
+        self.publish.setVisible(may_write)
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -642,6 +653,9 @@ class OverviewPage(QWidget):
                 lambda _: None if self._closed else self.refresh(),
                 "save the note",
             )
+
+    def for_publication(self) -> None:
+        PublishDialog(self.window_, self.ts).open()
 
     # --- window hooks -------------------------------------------------------------------
 

@@ -116,7 +116,7 @@ class Job(QObject):
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log = self._log_path.open("a", encoding="utf-8")
         self._note(
-            f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {self._model}: "
+            f"--- {datetime.now().astimezone():%Y-%m-%d %H:%M:%S %z} {self._model}: "
             f"{shlex.join([str(python), *self._args])}"
         )
         self._process.start(str(python), self._args)

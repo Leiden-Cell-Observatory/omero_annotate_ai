@@ -325,9 +325,9 @@ class TestRun:
             r.segmented_with.startswith(f"cellpose4:{lab.info.file_name} diameter=31")
             for r in by_model
         )
-        checked = checked_by_person(target.config)
+        checked = checked_by_person(target.config, target.history.checked())
         assert {r.image_id for r in target.rows if checked(r)} == {1, 2, 3}
-        assert len(unchecked(target.rows, target.config)) == 7
+        assert len(unchecked(target.rows, target.config, target.history.checked())) == 7
         assert sorted(calls(lab)) == sorted(f"{i} 31" for i in range(4, 11))
 
     def test_a_run_that_was_stopped_goes_on_and_makes_nothing_twice(
@@ -375,7 +375,7 @@ class TestRun:
         first, second, _ = sorted(lab.ts.rows, key=lambda r: r.image_id or 0)
         first.mark_excluded(first.session)
         lab.ts._config.sessions[0].tool = "Cellpose 4.2"
-        lab.ts.mark_checked([second.annotation_id])
+        lab.ts.history.check([second.annotation_id])
         run = make_run(lab, workers)
         run_all(run)
         rows = {r.image_id: r for r in run.target.rows}
@@ -462,7 +462,10 @@ class TestChecking:
         run = make_run(lab, workers)
         run_all(run)
         target = run.target
-        left = [r.annotation_id for r in unchecked(target.rows, target.config)]
+        left = [
+            r.annotation_id
+            for r in unchecked(target.rows, target.config, target.history.checked())
+        ]
         session = target.start_session(review=True, ids=left, batch_size=1)
         for change in (False, True):
             batch = session.next_batch()
@@ -476,8 +479,8 @@ class TestChecking:
         again = TrainingSet.open(
             target.bundle_dir, home=target.home, image_source=lab.source
         )
-        assert len(unchecked(again.rows, again.config)) == 5
-        assert len(again.config.own_extension()["checked"]) == 1
+        assert len(unchecked(again.rows, again.config, again.history.checked())) == 5
+        assert len(again.history.checked()) == 1
 
     def test_two_computers_checking_at_once_keep_both(
         self, lab, workers, monkeypatch, tmp_path
@@ -490,7 +493,10 @@ class TestChecking:
         anna = reopen(run.target, lab.source, lab.omero, home=tmp_path / "a")
         host[0] = "ben-pc"
         ben = reopen(run.target, lab.source, lab.omero, user="ben", home=tmp_path / "b")
-        left = [r.annotation_id for r in unchecked(anna.rows, anna.config)]
+        left = [
+            r.annotation_id
+            for r in unchecked(anna.rows, anna.config, anna.history.checked())
+        ]
 
         def check(ts, ids):
             session = ts.start_session(review=True, ids=ids)
@@ -507,10 +513,7 @@ class TestChecking:
         # Ben publishes between Anna's reading and writing, and is overwritten.
         lab.omero.hooks["replace_config"] = theirs.finish
         ours.finish()
-        theirs = check(ben, left[2:4])  # not lost for good: Ben's copy has them
-        theirs.finish()
-        published = lab.omero.read_config(None, run.target.table_id)
-        assert set(left[:4]) <= set(published.own_extension()["checked"])
+        assert set(left[:4]) <= lab.omero.checked(run.target.table_id)
 
 
 class TestLookFirst:
@@ -674,7 +677,7 @@ class TestRunPage:
         assert set(asked["ids"]) == {
             r.annotation_id for r in target.rows if r.image_id > 3
         }
-        target.mark_checked(asked["ids"][:2])
+        target.history.check(asked["ids"][:2])
         target.save_config()
         asked["back"]()
         page = window.page
@@ -937,7 +940,7 @@ class TestWorseInOneCondition:
         qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
         assert page.weak.text() == words
         nutlin = [r for r in target.rows if r.well_metadata["drug"] == "Nutlin"]
-        page.plan.target.mark_checked([r.annotation_id for r in nutlin])
+        page.plan.target.save_checked([r.annotation_id for r in nutlin])
         page._show()
         assert page.weak.isHidden()
         for text in self.saved(qtbot, window, page, tmp_path, monkeypatch):
@@ -1035,7 +1038,10 @@ class TestGlance:
         def open_it(storage="local", n=30, values=None, before=lambda target: None):
             target = outlined_set(lab(storage, n=n, values=values), workers)
             before(target)
-            ids = [r.annotation_id for r in unchecked(target.rows, target.config)]
+            ids = [
+                r.annotation_id
+                for r in unchecked(target.rows, target.config, target.history.checked())
+            ]
             page = GlancePage(
                 window,
                 target,
@@ -1053,7 +1059,7 @@ class TestGlance:
 
     def recorded(self, window, page) -> int:
         window.io.run(lambda: None, lambda _: None, lambda _: None).result(10)
-        return len(page.ts.config.own_extension().get("checked", ()))
+        return len(page.ts.history.checked())
 
     def test_the_others_are_recorded_one_sheet_later(self, qtbot, window, glance):
         page = glance()
@@ -1069,7 +1075,7 @@ class TestGlance:
         qtbot.waitUntil(page.good.isEnabled, timeout=10_000)
         page.good.click()
         assert self.recorded(window, page) == 7
-        assert marked not in page.ts.config.own_extension()["checked"]
+        assert marked not in page.ts.history.checked()
 
     def test_back_takes_a_sheet_back(self, qtbot, window, glance):
         page = glance()
@@ -1131,7 +1137,7 @@ class TestGlance:
             ids=ids[:1],
         )
         assert run_model.marked(target) == ids[1:]
-        target.mark_checked(ids[1:])
+        target.save_checked(ids[1:])
         assert run_model.marked(target) == []
 
     def test_a_marked_image_needs_correcting(self, qtbot, window, glance, monkeypatch):
@@ -1147,7 +1153,7 @@ class TestGlance:
 
     def test_an_image_that_cannot_be_shown_is_not_checked(self, qtbot, window, glance):
         def lose_one(target):
-            row = unchecked(target.rows, target.config)[0]
+            row = unchecked(target.rows, target.config, target.history.checked())[0]
             run_model.picture_path(target, row).unlink()
             next(
                 target.bundle_dir.glob(f"annotation_output/{row.annotation_id}*")
@@ -1159,7 +1165,7 @@ class TestGlance:
         assert self.left == [True]
         window.go_home()
         assert self.recorded(window, page) == 4
-        assert page.ids[0] not in page.ts.config.own_extension()["checked"]
+        assert page.ids[0] not in page.ts.history.checked()
 
     def test_another_computer_draws_the_pictures(self, window, glance):
         def other_computer(target):
@@ -1173,12 +1179,11 @@ class TestGlance:
         page.good.click()
         window.go_home()
         assert self.recorded(window, page) == 5
-        published = page.ts.omero_writes.read_config(None, page.ts.table_id)
-        assert len(published.own_extension()["checked"]) == 5
+        assert len(page.ts.omero_writes.checked(page.ts.table_id)) == 5
 
     def test_corrected_outlines_get_a_new_picture(self, lab, workers):
         target = outlined_set(lab(), workers)
-        row = unchecked(target.rows, target.config)[0]
+        row = unchecked(target.rows, target.config, target.history.checked())[0]
         old = run_model.kept_picture(target, row)
         target.review(
             ScriptedAnnotator(
@@ -1203,25 +1208,25 @@ class TestGlance:
 class TestSample:
     def test_the_same_images_whatever_was_checked_before(self, lab, workers):
         target = outlined_set(lab(n=60), workers)
-        before = run_model.random_sample(target.units(), target.config)
+        before = run_model.random_sample(target)
         assert len(before.ids) == len(before.unchecked) == 20
         drawn = run_model.drawn_by_model(target.units(), target.config)
         assert set(before.ids) < {r.annotation_id for r in drawn}
 
-        target.mark_checked(before.ids[:5])
+        target.history.check(before.ids[:5])
         target.review(
             ScriptedAnnotator(
                 np.zeros_like, review_fn=lambda p, m: np.eye(*m.shape, dtype=m.dtype)
             ),
             ids=before.ids[5:8],
         )
-        after = run_model.random_sample(target.units(), target.config)
+        after = run_model.random_sample(target)
         assert after.ids == before.ids
         assert len(after.unchecked) == 12 and after.corrected == 3
 
     def test_no_sample_of_a_few_images(self, lab, workers):
         target = outlined_set(lab(n=30), workers)
-        assert run_model.random_sample(target.units(), target.config) is None
+        assert run_model.random_sample(target) is None
 
     @pytest.mark.parametrize(
         ("corrected", "limits"), [(0, (0, 17)), (3, (5, 37)), (20, (83, 100))]
@@ -1241,8 +1246,8 @@ class TestSample:
             "20 not checked",
         ]
         assert page.sampled.isHidden()
-        sample = run_model.random_sample(target.units(), target.config)
-        target.mark_checked(sample.ids)
+        sample = run_model.random_sample(target)
+        target.history.check(sample.ids)
         page._show()
         assert "a person corrected none" in page.sampled.text()
         assert "between 0 and 17" in page.sampled.text()

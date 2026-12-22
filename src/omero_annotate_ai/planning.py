@@ -2,7 +2,8 @@
 
 Everything here is pure: inputs (including the seed) in, plan out; no config, OMERO
 or disk access. :func:`rng_for` derives a separate random stream per purpose from the
-training set's seed, so each choice is reproducible on its own.
+training set's seed, so each choice is reproducible on its own. A change that makes a
+seed choose otherwise raises :data:`PLANNER`.
 """
 
 from __future__ import annotations
@@ -18,6 +19,13 @@ from typing import Literal
 from .errors import SelectionError
 from .sources.base import ImageMeta, Region
 from .sources.uri import annotation_id as make_annotation_id
+
+PLANNER = 3
+"""Which images a seed chooses. Raise it with any change here, in the order images are
+listed in, or in how patches are drawn, that lets a seed choose other images, planes or
+patches; every set records it. 2: images are always sorted before the draw.
+3: a well is kept on one side of the split, and images without the timepoints and slices
+asked for are left out."""
 
 Category = Literal["training", "validation", "test"]
 CATEGORIES: tuple[Category, ...] = ("training", "validation", "test")

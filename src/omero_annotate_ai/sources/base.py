@@ -19,6 +19,11 @@ if TYPE_CHECKING:
 # (x, y, width, height) in pixels, as OMERO's getTile takes it.
 Region = tuple[int, int, int, int]
 
+PixelSize = tuple[float | None, float | None, float | None]
+"""Size of a pixel along (z, y, x) in micrometres; None where the image does not say."""
+
+UNKNOWN_SIZE: PixelSize = (None, None, None)
+
 PROJECTIONS = ("max", "min", "focus")
 """How a z-stack can be projected to one plane (``AnnotationConfig.projection``)."""
 
@@ -35,6 +40,7 @@ class ImageMeta:
     size_y: int
     size_x: int
     dtype: str  # numpy dtype name, e.g. "uint16" or "float32"
+    pixel_size: PixelSize = UNKNOWN_SIZE
 
 
 def clamp_region(region: Region, size_y: int, size_x: int) -> Region:
@@ -61,6 +67,10 @@ class ImageSource(Protocol):
 
     def metadata(self, image: Any) -> ImageMeta:
         """Return the name and sizes of ``image``."""
+        ...
+
+    def channel_names(self, image: Any) -> list[str]:
+        """Return the names of the channels, or nothing when the image has none."""
         ...
 
     def read_plane(

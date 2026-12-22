@@ -60,7 +60,8 @@ at full size instead.
 
 ## What "checked" means
 
-An image is checked when a person drew its outlines, corrected them, or accepted them.
+An image is checked when a person drew its outlines, corrected them, or accepted them. Who did
+so and when is in the set's [history](concepts.md#who-drew-what-and-earlier-outlines).
 **Accepting from the small picture counts as well**, and is not recorded differently: use
 ++space++ or *One by one* when small mistakes matter for what you measure.
 

@@ -92,7 +92,7 @@ Schema sections (models from `bioimage_annotation_schema.datamodel`):
 
 Description sections (change later with `ts.describe(**fields)`; allowed names in
 `omero_annotate_ai.trainingset.DESCRIPTION_FIELDS`): `description`, `license`
-(`CC-BY-4.0` default, or `CC0-1.0`), `version`, `url`, `changes`, `previous_version`,
+(`CC-BY-4.0` or `CC0-1.0`, no default; exports for others need it), `version`, `url`, `changes`, `previous_version`,
 `authors` (`first_name`, `last_name`, `email`, `orcid`, `affiliations: [{name, ror}]`,
 `roles`), `keywords`, `links` (`url`, `description`), `ai_models_trained`, `study`
 (`title` required, `description`, `organism`, `imaging_method`, `funding_statement`,
@@ -161,8 +161,10 @@ workflow: {batch_size: 4}
 | `ts.set_session_note(session_id, note)`, `ts.describe(**fields)` | locally and on OMERO |
 | `ts.units()` | copies of the rows (`omero_annotate_ai.Row`) |
 | `ts.start_session(...)` -> `AnnotationSession` | step by step: `next_batch()`, `commit(batch, {id: mask_path})`, `exclude(batch, ids)`, `revise(id, mask)`, `release(batch)`, `finish(note)` |
-| `ts.reconcile(prune_duplicates=False)`, `ts.write_ro_crate()` | repair again; RO-Crate |
-| `ts.write_croissant()`, `ts.write_bioimageio_dataset()` | `croissant.json`, `rdf.yaml` in the set's folder |
+| `ts.reconcile(prune_duplicates=False)` | repair again |
+| `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()` (`folder=None`) | copy for others in `ts.shared_dir()` with `ro-crate-metadata.json`, `croissant.json`, `rdf.yaml`; returns that file |
+| `ts.name_me(person or None)`, `ts.share_notes(bool)` | be named in exports; include session notes |
+| `ts.candidates()`, `ts.check_choice()` | images the set was chosen from; `.same`, `.words` after choosing again (`omero_annotate_ai.candidates.check_folder(folder)` without OMERO) |
 | `ts.table_id`, `ts.bundle_dir`, `ts.name`, `ts.is_local`, `ts.config` (copy) | |
 
 Read-only helpers in `omero_annotate_ai.trainingset`: `summarize(ref, conn=None)`
@@ -175,10 +177,13 @@ returns `{annotation_id: mask file}`; micro-SAM writes `seg_{i:05}.tif` per batc
 ## Folder layout
 
 `<home>/<server-slug>/<table_id>_<name-slug>/` (OMERO) or `<home>/local/<8 hex>_<name>/`;
+copy for others: `<home>/exports/<name>_<id>_shared/`;
 server slug e.g. `omero.example.org-4064`, websocket hosts keep host and path.
 ```
 config.yaml                    config + identity + sessions; source for resume
 tracking_table.csv             rows, plus local-only column `error`
+history.csv, history/          one line per event (drawn, changed, checked, excluded, returned: who,
+                               when, with what, mask checksum); masks a correction replaced
 annotation.log                 per session: batches, saved units, failed uploads, reconnects (timed)
 annotation_input/{id}.tif      image as annotated (native dtype)
 model_input/{id}.tif           training channel(s), only if input_channels != label_channel
@@ -187,8 +192,7 @@ annotation_output/conflicts/{id}_session{n}.tif   masks that lost to another com
 external_output/               masks from external tools, until collect_masks
 well_matching.csv              Zarr: wells seen, matched, metadata
 .scratch/s{session}-b{batch}/  one batch's micro-SAM masks and embeddings; removed after
-annotation-set.yaml, annotation-records.csv, split-report.yaml, ro-crate-metadata.json
-                               written by ts.write_ro_crate()
+candidates.csv                 every image the set was chosen from, why left out
 ```
 Unit ID: `{sha1(image_uri)[:8]}_{t}_{z}`, `_{t}_3d` for volumes, plus `_{patch}`.
 `image_uri` = `omero:image:<id>` or the normalised Zarr URL/absolute path. Files are
@@ -201,6 +205,7 @@ written atomically.
 | tracking table (title = `name`, ns bulk annotations, description marker `omero-annotate-ai table v3`) | primary container, linked to all `container_ids` | `create`; rows updated in place per batch / `extend` |
 | config `annotation_config_table_<id>.yaml`, ns `openmicroscopy.org/omero/annotate/config` | primary container | `create`, session start/end, `describe`, notes; newest replaces older |
 | label TIFF `<name>_<id>_mask.tif` (zlib), ns `openmicroscopy.org/omero/annotate/labels` | image | per unit at commit |
+| history table `history_table_<id>` and replaced label TIFFs | the tracking table's own annotation (not the images) | per save / correction; events are only appended |
 | polygon ROI `<name>_ROIs` (z/t/c, patch offset applied) | image | per unit, after the label |
 
 Label and ROI descriptions carry `omero-annotate-ai:<table_id>:<annotation_id>`.
@@ -232,10 +237,14 @@ that no longer exists.
 
 `ts.review()` reopens annotated (not excluded) units with their masks; unchanged masks
 (also same labels in a wider dtype) keep their upload; a changed one is uploaded first,
-then the old label and ROI deleted. Exclude: napari plugin button, or
+then the old label moves to the set's table and the old ROI is deleted. Exclude: napari plugin button, or
 `session.exclude(batch, ids)` (not in review sessions). An excluded unit has
 `processed` true, `annotation_type: excluded`, no mask or uploads, is never shown again
 and is left out of all exports; committing a mask for it in the same session undoes it.
+
+Who did what: `ts.history.of(annotation_id)` lists its events (`time`, `who`, `session`,
+`action`, `mask`, `made_with`, `tool`); `ts.history.mask(annotation_id, event.mask)` gives
+earlier outlines and `ts.restore(annotation_id, event.mask)` makes them current again.
 
 ## External tools (Cellpose, Fiji, QuPath, scripts)
 
@@ -291,6 +300,7 @@ from omero_annotate_ai.schema_export import save_bia_package
 
 ts = TrainingSet.open(table_id, conn)
 ts.describe(
+    license="CC-BY-4.0",  # the person's choice
     version="1",
     keywords=["nuclei"],
     links=[{"url": "https://example.org"}],
@@ -306,7 +316,7 @@ Bundle: `metadata/Study_<acc>.yaml`, `Annotations_<acc>.yaml`, `Version_<acc>.ya
 `source_dataset.identifier` > set name. Only annotated units. A mask changed on OMERO
 raises `IntegrityError`. Exporting OMERO images needs `omero_server` in the config:
 open an older set once with a connection. `ts.write_ro_crate()` writes the schema
-documents and `ro-crate-metadata.json` into the set folder; `bas validate --mifa
+documents and `ro-crate-metadata.json` into the shared folder; `bas validate --mifa
 <folder>` (schema library CLI) checks it.
 
 ## Deleting a set

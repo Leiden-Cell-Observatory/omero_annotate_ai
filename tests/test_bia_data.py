@@ -6,7 +6,6 @@ The OMERO connection, ``ezomero`` and the image source are faked - no live serve
 import csv
 import warnings
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -14,12 +13,14 @@ import pytest
 import yaml
 from tifffile import imread, imwrite
 
+from omero_annotate_ai.bundle import input_path, read_pixel_size
 from omero_annotate_ai.core.annotation_config import (
     create_default_config,
 )
 from omero_annotate_ai.processing.bia_data import prepare_bia_data_from_table
 from omero_annotate_ai.rows import Row, rows_to_frame
 from omero_annotate_ai.schema_export import save_bia_package
+from omero_annotate_ai.sources import ImageMeta
 from tests.fakes import make_mifa_ready
 
 # --------------------------------------------------------------------------- #
@@ -48,7 +49,7 @@ class PlaneSource:
         return image_uri
 
     def metadata(self, image):
-        return SimpleNamespace(size_y=SIZE_Y, size_x=SIZE_X, size_z=3)
+        return ImageMeta(image, "a", 1, 1, 3, SIZE_Y, SIZE_X, "", (None, 0.65, 0.65))
 
     def read_plane(self, image, *, t, c, z, region=None):
         self.reads.append((image, t, c, z, region))
@@ -205,9 +206,9 @@ def test_uint16_image_is_written_at_native_dtype(
 
     stats = prepare_bia_data_from_table(mock_conn, 42, tmp_path)
 
-    written = imread(
-        str(tmp_path / "annotation_input" / f"{stats['rows'][0].annotation_id}.tif")
-    )
+    path = input_path(tmp_path, stats["rows"][0].annotation_id)
+    assert read_pixel_size(path)[1] == pytest.approx(0.65)
+    written = imread(path)
     assert written.dtype == np.uint16
     assert written.max() == plane.max()
     np.testing.assert_array_equal(written, plane)  # (y, x), values unchanged

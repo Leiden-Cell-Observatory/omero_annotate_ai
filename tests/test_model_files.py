@@ -1,10 +1,13 @@
 """Models kept with their set: on disk, and attached to it on OMERO (docker)."""
 
 import hashlib
+import io
 import json
+import zipfile
 from dataclasses import replace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from omero_annotate_ai.errors import IntegrityError, RemoteError
@@ -123,6 +126,10 @@ class TestOnOmero:
         self, omero_conn, omero_seed, table_id, trained
     ):
         info = info_for()
+        found = {"a_0_0": np.ones((8, 8), np.uint16)}
+        trained = model_files.save_model(
+            trained.parent / "models", trained, info, found
+        )
         file_id = model_files.attach(omero_conn, table_id, trained, info)
         for kind, container in (
             ("Dataset", omero_seed.dataset_id),
@@ -133,15 +140,22 @@ class TestOnOmero:
                 for a in omero_conn.getObject(kind, container).listAnnotations()
             }
             assert linked[file_id].getFile().getName() == info.file_name
-            (record,) = (
-                a
-                for a in linked.values()
-                if getattr(a, "getFile", None)
-                and a.getFile().getName() == f"{info.file_name}.json"
+            (outlines, record) = (
+                next(
+                    a
+                    for a in linked.values()
+                    if getattr(a, "getFile", None)
+                    and a.getFile().getName() == f"{info.file_name}{end}"
+                )
+                for end in (".found.zip", ".json")
             )
         about = linked[file_id].getDescription()
         assert about.startswith(f"omero-annotate-ai:{table_id}:model:organoids-v1_")
         assert "trained on 20 images" in about
+        with zipfile.ZipFile(
+            io.BytesIO(b"".join(outlines.getFileInChunks()))
+        ) as archive:
+            assert archive.namelist() == ["a_0_0.tif"]
         text = json.loads(b"".join(record.getFileInChunks()))
         assert text["file_id"] == file_id and text["score"]["matched"] == 83
 

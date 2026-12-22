@@ -52,7 +52,7 @@ from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs
-from .models import PARAMS, ModelError, ModelWorkers, defaults, describe
+from .models import PARAMS, ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +84,7 @@ def all_images_config(ts: TrainingSet) -> AnnotationConfig:
     for name in ("description", "version", "url", "changes", "previous_version"):
         setattr(config, name, None)
     config.name = f"{ts.name}, all images"
-    config.created = datetime.now()
+    config.created = datetime.now().astimezone()
     config.identity, config.sessions = Identity(), []
     config.selection = None
     config.sampling.patches = None
@@ -290,7 +290,7 @@ def cover(target: TrainingSet, source: TrainingSet | None) -> Cover:
     found = Cover()
     theirs: dict[tuple[Any, ...], Row] = {}
     if source is not None:
-        seen = checked_by_person(source.config)
+        seen = checked_by_person(source.config, source.history.checked())
         theirs = {
             _where(r): r
             for r in source.units()
@@ -368,6 +368,8 @@ class Item:
     labels: np.ndarray | None = None
     n_objects: int = 0
     picture: bytes = b""
+    made_with: str | None = None
+    """The model that made the outlines, as ``Row.segmented_with`` stores it."""
     seconds: float = 0.0
     """To read and outline it, or only to outline it during a run."""
 
@@ -403,7 +405,9 @@ def marked(ts: TrainingSet) -> list[str]:
         kept = json.loads(_marks_path(ts).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    open_ = {r.annotation_id for r in unchecked(ts.rows, ts.config)}
+    open_ = {
+        r.annotation_id for r in unchecked(ts.rows, ts.config, ts.history.checked())
+    }
     return [key for key in kept if key in open_]
 
 
@@ -568,13 +572,7 @@ class Run:
         connection: call it again later."""
         if self._row(item.id).processed:  # asked twice, while the app closes
             return
-        self._commit(
-            item,
-            describe(
-                self.settings["family"],
-                {**self.settings["params"], "own_model": str(self._path)},
-            ),
-        )
+        self._commit(item, item.made_with)
 
     def give_back(self, item: Item, error: BaseException) -> None:
         """The model could not outline this image: leave it open."""
@@ -656,7 +654,7 @@ class Run:
         tried = self._tried.pop(item.id, None)
         if tried is not None:
             item.labels, item.n_objects = tried.labels, tried.n_objects
-            item.picture = tried.picture
+            item.picture, item.made_with = tried.picture, tried.made_with
             return
         for left in reversed(range(TRIES)):
             try:
@@ -675,6 +673,7 @@ def outline(
     started = time.perf_counter()
     params = {**settings["params"], "own_model": str(path)}
     item.outlined(workers.propose(settings["family"], item.pixels, params))
+    item.made_with = workers.made_with(settings["family"], params)
     item.seconds += time.perf_counter() - started
     return item
 
@@ -768,11 +767,12 @@ SAMPLE = 20
 """Images drawn at random to judge a run by."""
 
 
-def random_sample(rows: Sequence[Row], config: AnnotationConfig) -> Sample | None:
+def random_sample(ts: TrainingSet) -> Sample | None:
     """The same images on every computer, whatever was checked before: a sample of only
     what is left would leave out the ones that looked worst. None if the model outlined
     too few images for a sample to save work."""
-    drawn = drawn_by_model(rows, config)
+    config = ts.config
+    drawn = drawn_by_model(ts.units(), config)
     if len(drawn) < 2 * SAMPLE:
         return None
     drawn.sort(key=lambda r: hashlib.sha256(r.annotation_id.encode()).digest())
@@ -780,7 +780,7 @@ def random_sample(rows: Sequence[Row], config: AnnotationConfig) -> Sample | Non
     people = {s.id for s in config.sessions if s.tool is None}
     return Sample(
         tuple(r.annotation_id for r in chosen),
-        tuple(r.annotation_id for r in unchecked(chosen, config)),
+        tuple(r.annotation_id for r in unchecked(chosen, config, ts.history.checked())),
         sum(r.session in people for r in chosen),
     )
 
