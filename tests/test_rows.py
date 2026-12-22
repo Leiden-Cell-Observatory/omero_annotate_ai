@@ -25,6 +25,7 @@ from omero_annotate_ai.rows import (
     since,
     split_report,
     split_summary,
+    unit_noun,
 )
 
 
@@ -226,6 +227,17 @@ def _unit(number: int, session: int = -1, compound: str = "DMSO", **fields) -> R
         annotation_updated_at=_ago(1) if done else None,
         **fields,
     )
+
+
+@pytest.mark.unit
+class TestUnitNoun:
+    def test_an_image_annotated_once_is_an_image(self):
+        assert unit_noun([_unit(1), _unit(2)]) == "image"
+        assert unit_noun([]) == "image"
+
+    def test_several_timepoints_or_patches_are_parts(self):
+        second = _unit(1).model_copy(update={"annotation_id": "1_1_0", "timepoint": 1})
+        assert unit_noun([_unit(1), second, _unit(2)]) == "part"
 
 
 @pytest.mark.unit

@@ -26,6 +26,7 @@ from .tokens import (
     login_for,
     save_login,
     saved_logins,
+    stored_port,
 )
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,16 @@ class JoinedGateway(BlitzGateway):
 
     def close(self, hard: bool = False) -> None:
         super().close(hard=hard)
+
+
+def _is_entry(entry: dict[str, Any], host: str, username: str, port: Any) -> bool:
+    """Whether a history entry is this user on this server: one machine can have
+    several, on different ports."""
+    return (entry["host"], entry["username"], stored_port(entry.get("port"))) == (
+        host,
+        username,
+        stored_port(port),
+    )
 
 
 @dataclass(frozen=True)
@@ -561,10 +572,9 @@ class SimpleOMEROConnection:
             }
 
             # Check if connection already exists
-            connection_key = f"{host}:{username}"
             existing_index = None
             for i, conn in enumerate(connections):
-                if f"{conn['host']}:{conn['username']}" == connection_key:
+                if _is_entry(conn, host, username, port):
                     existing_index = i
                     break
 
@@ -617,12 +627,15 @@ class SimpleOMEROConnection:
             logger.error(f"Error loading connection history: {e}")
             return []
 
-    def delete_connection(self, host: str, username: str) -> bool:
+    def delete_connection(
+        self, host: str, username: str, port: int | None = None
+    ) -> bool:
         """Delete a connection from history.
 
         Args:
             host: OMERO server host
             username: OMERO username
+            port: OMERO server port (default 4064)
 
         Returns:
             True if deleted successfully, False otherwise
@@ -637,12 +650,11 @@ class SimpleOMEROConnection:
                 connections = json.load(f)
 
             # Find and remove connection
-            connection_key = f"{host}:{username}"
             original_count = len(connections)
             connections = [
                 conn
                 for conn in connections
-                if f"{conn['host']}:{conn['username']}" != connection_key
+                if not _is_entry(conn, host, username, port)
             ]
 
             if len(connections) < original_count:
@@ -688,5 +700,5 @@ class SimpleOMEROConnection:
     def forget_server(self, server: KnownServer) -> bool:
         """Remove the server from the history and forget its saved login (that also
         ends the login's session on the server; returns whether it did)."""
-        self.delete_connection(server.host, server.username)
+        self.delete_connection(server.host, server.username, server.port)
         return server.login is not None and forget_login(server.login)

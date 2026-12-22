@@ -1,24 +1,30 @@
 """The overview of a set: conditions, people, claims and what one may do."""
 
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 pytest.importorskip("qtpy")
 
-from qtpy.QtWidgets import QWidget  # noqa: E402
+from qtpy.QtCore import Qt  # noqa: E402
+from qtpy.QtWidgets import QProgressBar, QWidget  # noqa: E402
 
-from omero_annotate_ai import claims  # noqa: E402
+from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import overview  # noqa: E402
+from omero_annotate_ai.app.labels import NameLabel  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.forms import NewSetForm, Planes  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
 from omero_annotate_ai.rows import rows_to_frame  # noqa: E402
 from tests import fakes  # noqa: E402
 from tests.fakes import (  # noqa: E402
+    FakeImageSource,
     annotate,
     create_set,
     image_mask,
@@ -158,6 +164,12 @@ class TestConditions:
         page = shown(qtbot, window, uncounted)
         qtbot.wait(100)
         assert "objects not counted" in page.summary.text()
+        # Read again: tried again, but nothing is drawn for it.
+        bars = page.conditions.findChildren(QProgressBar)
+        page.refresh()
+        qtbot.waitUntil(lambda: not page._reading, timeout=5000)
+        qtbot.wait(100)
+        assert page.conditions.findChildren(QProgressBar) == bars
 
     def test_a_set_without_wells_shows_one_line(self, qtbot, window, tmp_path):
         config, source, omero = omero_set(tmp_path)
@@ -166,6 +178,159 @@ class TestConditions:
         )
         assert lines(page.conditions) == ["All images | 0 of 3 images"]
         assert page.key.isHidden()
+
+    def test_names_are_shown_as_typed(self, qtbot, window, tmp_path):
+        """Not as HTML, and one long name does not widen the window."""
+        config, source, omero = omero_set(tmp_path, n_images=4)
+        config.name = long = "organoids_" * 20
+        ts = create_set(config, source, omero, tmp_path / "home")
+        for i, row in enumerate(ts.rows):
+            row.well_metadata = {"drug": ("<b>5 uM</b>", long)[i % 2]}
+        window.resize(1240, 800)
+        window.show()
+        page = shown(qtbot, window, ts)
+        qtbot.wait(50)
+        assert window.width() == 1240
+        assert page.width() <= 1240
+        names = page.findChildren(NameLabel)
+        assert {long, "<b>5 uM</b>"} <= {n.text() for n in names}
+        plain = Qt.TextFormat.PlainText
+        assert {n.textFormat() for n in names} == {plain}
+        for label in (page.news, page.warning, window.message.text):
+            assert label.textFormat() == plain
+
+    def test_a_large_plate_is_shown_quickly(self, qtbot, window, tmp_path):
+        """384 wells with 9 outlined images each took seconds, every minute again."""
+        config, source, omero = omero_set(tmp_path, n_images=1)
+        config.storage = "local"
+        ts = create_set(config, source, omero, tmp_path / "home")
+        ts.rows = [
+            ts.rows[0].model_copy(
+                update={
+                    "annotation_id": f"{well}_{field}",
+                    "well": f"{'ABCDEFGHIJKLMNOP'[well // 24]}{well % 24 + 1}",
+                    "processed": True,
+                    "n_objects": 5,
+                }
+            )
+            for well in range(384)
+            for field in range(9)
+        ]
+        page = shown(qtbot, window, ts)
+        calls = []
+        real = rows.condition
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(rows, "condition", lambda *a: (calls.append(1), real(*a))[1])
+            page._show()
+            assert len(calls) < 10 * len(ts.rows)
+            calls.clear()
+            qtbot.waitUntil(  # those of the first drawing are deleted later
+                lambda: len(page.conditions.findChildren(QProgressBar)) == 384
+            )
+            bars = page.conditions.findChildren(QProgressBar)
+            page.refresh()
+            qtbot.waitUntil(lambda: not page._reading, timeout=5000)
+            # Nothing new: one pass for the summary, and the same bars.
+            assert len(calls) <= len(ts.rows)
+            assert page.conditions.findChildren(QProgressBar) == bars
+
+
+class TestParts:
+    """Timepoints or patches of an image are not images."""
+
+    @pytest.fixture
+    def movie(self, tmp_path):
+        source = FakeImageSource(
+            {i: np.full((4, 1, 1, 16, 16), i, np.uint16) for i in (1, 2, 3)}
+        )
+        form = NewSetForm(
+            name="movie",
+            container_type="dataset",
+            container_ids=[1],
+            timepoints=Planes("all"),
+            counts={"training": 3},
+        )
+        _, _, omero = omero_set(tmp_path)
+        return create_set(form.to_config(), source, omero, tmp_path / "home")
+
+    def test_are_counted_as_parts(self, qtbot, window, movie):
+        annotate(movie, limit=2)
+        page = shown(qtbot, window, movie)
+        assert page.summary.text() == "2 of 12 parts of 3 images done, 2 objects"
+        assert "2 of 12 parts" in lines(page.conditions)[0]
+        assert "2 parts done" in lines(page.people)[0]
+        shown_lines = [*lines(page.conditions), *lines(page.people)]
+        assert "image" not in "\n".join(shown_lines).replace("All images", "")
+
+    def test_one_part_of_each_image_is_an_image(self, qtbot, window, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        assert "0 of 3 images done" in shown(qtbot, window, ts).summary.text()
+
+    def test_wells_of_several_plates_share_a_line_and_that_is_said(
+        self, qtbot, window, shared
+    ):
+        """A set's rows do not know their plate."""
+        said = "Wells with the same name on different plates are counted together."
+        page = shown(qtbot, window, shared.ben)
+        page.key.setCurrentText("well")
+        assert said not in lines(page.conditions)
+        shared.ben._config.omero.container_type = "plate"
+        shared.ben._config.omero.container_ids = [1, 2]
+        page = shown(qtbot, window, shared.ben)
+        assert said not in lines(page.conditions)  # by drug it does not matter
+        page.key.setCurrentText("well")
+        assert lines(page.conditions)[-1] == said
+
+
+class TestReadingAgain:
+    def test_goes_on_after_a_failure_and_says_how_old_the_counts_are(
+        self, qtbot, window, tmp_path
+    ):
+        config, source, omero = omero_set(tmp_path)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        page = shown(qtbot, window, ts)
+
+        def again():
+            page.refresh()
+            qtbot.waitUntil(lambda: not page._reading, timeout=5000)
+
+        for _ in range(2):
+            omero.fail = {"read": omero.calls["read"] + 1}
+            again()
+            assert page.timer.isActive()
+            assert page.old.text().startswith("The set could not be read again.")
+            assert "today" in page.old.text()
+            assert "0 of 3 images" in page.summary.text()
+            window.say(window.message.text.text() and "seen")
+        assert window.message.text.text() == "seen"  # told once
+        again()
+        assert page.old.isHidden()
+
+    def test_a_first_reading_that_fails_is_tried_again(self, qtbot, window, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        omero.fail = {"read": omero.calls.get("read", 0) + 1}
+        window.overview(ts)
+        page = window.page
+        qtbot.waitUntil(lambda: "could not be" in page.summary.text(), timeout=5000)
+        assert page.timer.isActive()
+
+    def test_a_claim_made_meanwhile_shows_while_a_button_has_the_focus(
+        self, qtbot, window, shared
+    ):
+        claim(shared.ben, shared.keys[6], "9@ben/microscope-pc")
+        window.show()
+        page = shown(qtbot, window, shared.ben)
+        # In a visible window Qt shows a new button in the next round of events.
+        qtbot.waitUntil(lambda: bool(button(page.people, "Free this image")))
+        button(page.people, "Free this image")[0].setFocus()
+        claim(shared.anna, shared.keys[7], "9@anna/anna-pc")
+        page.refresh()
+        qtbot.waitUntil(
+            lambda: "Nobody else gets this image" in "\n".join(lines(page.people)),
+            timeout=5000,
+        )
 
 
 class TestPeople:
@@ -328,6 +493,19 @@ class TestWhatOneMayDo:
         access = SetAccess(True, True, "Anna", "lab", sharing)
         assert access_words(access).startswith(words)
 
+    @pytest.mark.parametrize("source", ["omero", "zarr"])
+    def test_another_login_leaves_a_local_set_with_images_on_omero(
+        self, qtbot, window, tmp_path, source
+    ):
+        config, images, omero = omero_set(tmp_path)
+        config.storage = "local"
+        ts = create_set(config, images, omero, tmp_path / "home")
+        ts._config.zarr.uris = ["https://example.org/a.zarr"]
+        ts._config.source = source
+        page = shown(qtbot, window, ts)
+        window.set_connection(omero.conn(), "ben @ fake.omero")
+        assert (window.page is page) == (source == "zarr")
+
     def test_another_login_leaves_the_overview(self, qtbot, window, shared):
         shown(qtbot, window, shared.ben)
         window.set_connection(None, "")
@@ -369,6 +547,24 @@ class TestFairComparison:
         page.balance.click()
         assert window.asked == [{"ids": shared.keys[6:]}]
 
+    def test_a_long_condition_fits_on_the_button(self, qtbot, window, shared):
+        frame = shared.omero.tables[shared.ben.table_id]
+        name = "R&D " + "x" * 300
+        frame["well_metadata"] = ['{"drug": "DMSO"}'] * 3 + [
+            f'{{"drug": "{name}"}}'
+        ] * 6
+        ts = reopen(
+            shared.anna,
+            shared.source,
+            shared.omero,
+            user="anna",
+            home=shared.home / "d",
+        )
+        page = shown(qtbot, window, ts)
+        text = page.balance.text()
+        assert text.startswith("Outline images of R&&D x") and text.endswith("… next")
+        assert page.balance.sizeHint().width() < 700
+
 
 class TestSinceYouWereHere:
     def test_what_the_others_did_and_wrote(self, qtbot, window, shared):
@@ -408,3 +604,15 @@ class TestWords:
         assert overview.when(now - timedelta(days=9), now) == "12 December"
         assert overview.when(now - timedelta(days=400), now).endswith(" 2025")
         assert overview.when(None) == ""
+
+    def test_times_are_those_of_this_computer(self, monkeypatch):
+        """A claim is stored in UTC."""
+        monkeypatch.setenv("TZ", "Europe/Amsterdam")
+        time.tzset()
+        try:
+            until = datetime(2026, 7, 1, 23, 30, tzinfo=UTC)
+            now = datetime(2026, 7, 1, 23, 0, tzinfo=UTC).astimezone()
+            assert overview.clock(until, now) == "today 1:30"
+        finally:
+            monkeypatch.undo()
+            time.tzset()
