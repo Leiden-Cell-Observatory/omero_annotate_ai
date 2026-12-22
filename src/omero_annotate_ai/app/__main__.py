@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     theme.apply(app, args.theme)
     window = MainWindow()
+    sys.excepthook = window.unexpected
     window.go_home()
     window.show()
     return app.exec()

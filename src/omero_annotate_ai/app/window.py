@@ -31,7 +31,7 @@ from qtpy.QtWidgets import (
 
 from ..bundle import home_dir
 from ..errors import ConnectionFailed, OmeroAnnotateAIError
-from ..napari_plugin._workers import Worker
+from ..napari_plugin._workers import Worker, is_gone
 from . import theme
 from .models import ModelError, ModelWorkers
 
@@ -101,7 +101,10 @@ class MessageLine(QFrame):
         if clipboard is not None:
             clipboard.setText(self.details)
         self.copy.setText("Copied")
-        QTimer.singleShot(1500, lambda: self.copy.setText("Copy details"))
+        QTimer.singleShot(1500, self._copy_again)  # a method: not called once deleted
+
+    def _copy_again(self) -> None:
+        self.copy.setText("Copy details")
 
 
 class MainWindow(QMainWindow):
@@ -249,7 +252,7 @@ class MainWindow(QMainWindow):
 
         def on_error(exc: BaseException) -> None:
             self.problem(exc, doing)
-            if failed is not None:
+            if failed is not None and not is_gone(failed):
                 failed(exc)
 
         self.io.run(fn, done, on_error)
@@ -263,6 +266,22 @@ class MainWindow(QMainWindow):
         text, details = sentence(exc, doing)
         logger.error("Could not %s", doing, exc_info=exc)
         self.say(text, details)
+
+    def unexpected(self, kind: type[BaseException], exc: BaseException, _: Any) -> None:
+        """``sys.excepthook`` of the app: an error nobody handled becomes a message.
+
+        Without it PyQt ends the process when a slot raises, with every outline that
+        is not saved yet. The details name code lines, not the values in them.
+        """
+        if issubclass(kind, KeyboardInterrupt):  # Ctrl+C in the terminal
+            self.close()
+            return
+        logger.error("Unexpected error", exc_info=exc)
+        self.say(
+            "Something went wrong, but the app is still running. Copy the details and "
+            "send them to whoever looks after the app.",
+            "".join(traceback.format_exception(exc)),
+        )
 
     def toggle_theme(self) -> None:
         app = QApplication.instance()

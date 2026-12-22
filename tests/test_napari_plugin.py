@@ -2,6 +2,7 @@
 
 import inspect
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -1500,3 +1501,40 @@ def test_spare_height_after_the_dock_above_got_shorter(make_napari_viewer, qtbot
     below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
     give_spare_height(viewer, below)
     qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
+
+
+class TestWorker:
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_an_answer_for_a_deleted_widget_is_dropped(self, qtbot, fails):
+        from qtpy.compat import isalive
+        from qtpy.QtWidgets import QLabel
+
+        from omero_annotate_ai.napari_plugin._workers import Worker
+
+        class Page(QLabel):
+            def show_answer(self, value):
+                self.setText(str(value))
+
+        gone, here = Page(), Page()
+        qtbot.addWidget(here)
+        asked, answered = threading.Event(), []
+
+        def ask():
+            asked.wait(5)
+            if fails:
+                raise ValueError("no answer")
+            return "answer"
+
+        worker = Worker("test-io")
+        for show in (gone.show_answer, lambda value: gone.setText(str(value))):
+            worker.run(ask, show, show)
+        worker.run(ask, here.show_answer, here.show_answer)
+        worker.run(lambda: None, answered.append, answered.append)
+        gone.deleteLater()
+        qtbot.waitUntil(lambda: not isalive(gone), timeout=5000)
+        with qtbot.capture_exceptions() as errors:
+            asked.set()
+            qtbot.waitUntil(lambda: bool(answered), timeout=5000)
+        assert errors == []
+        assert here.text() == ("no answer" if fails else "answer")
+        worker.shutdown()

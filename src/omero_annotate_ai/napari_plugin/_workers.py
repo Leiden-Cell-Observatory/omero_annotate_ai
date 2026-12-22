@@ -13,10 +13,12 @@ Two single-thread executors, so nothing runs concurrently that must not:
 
 Callbacks (``on_done``/``on_error``) always run on the main thread: results travel
 back through a Qt signal, which Qt queues onto the thread of the receiving object.
+An answer for a widget that was deleted meanwhile is dropped (see :func:`is_gone`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -25,6 +27,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import numpy as np
+from qtpy.compat import isalive
 from qtpy.QtCore import QObject, Signal
 
 from ..events import Event
@@ -33,6 +36,16 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 ErrorHandler = Callable[[BaseException], None]
+
+
+def is_gone(callback: Callable[..., Any]) -> bool:
+    """Whether a Qt object that ``callback`` works on was deleted: the object of a
+    method, or one a nested function uses."""
+    used = [getattr(callback, "__self__", None)]
+    for cell in getattr(callback, "__closure__", None) or ():
+        with contextlib.suppress(ValueError):  # a variable not assigned yet
+            used.append(cell.cell_contents)
+    return any(isinstance(o, QObject) and not isalive(o) for o in used)
 
 
 class _Delivery(QObject):
@@ -46,7 +59,8 @@ class _Delivery(QObject):
         self.ready.connect(self._call)
 
     def _call(self, callback: Callable[[Any], None], value: Any) -> None:
-        if not self.closed:  # the widget the callback updates may be gone
+        # Calling a deleted widget raises, and PyQt ends the process on that.
+        if not self.closed and not is_gone(callback):
             callback(value)
 
 

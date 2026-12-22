@@ -2,13 +2,19 @@
 
 import subprocess
 import sys
+import textwrap
+import threading
+import time
 from unittest.mock import Mock
 
 import pytest
 
 pytest.importorskip("qtpy")
 
-from omero_annotate_ai.app import sets_page, theme  # noqa: E402
+from qtpy.compat import isalive  # noqa: E402
+from qtpy.QtWidgets import QWidget  # noqa: E402
+
+from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
@@ -79,7 +85,6 @@ class TestSetsPage:
 
     def test_last_used_set_comes_first(self, qtbot, window, tmp_path):
         import os
-        import time
 
         old = local_set(tmp_path, done=0, name="older")
         local_set(tmp_path, done=1, name="newer")
@@ -234,6 +239,87 @@ class TestMessages:
         assert qapp.clipboard().text() == "Traceback ..."
         window.say("")
         assert not window.message.isVisibleTo(window)
+
+
+def run_app(code: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    """Start the real app in a process of its own; ``code`` defines ``act(window)``,
+    called once the window shows."""
+    script = (
+        "import sys, threading, time\n"
+        "from qtpy.QtCore import QTimer\n"
+        "from omero_annotate_ai.app import window as app\n"
+        "from omero_annotate_ai.app.__main__ import main\n"
+        + textwrap.dedent(code)
+        + "\nhome = app.MainWindow.go_home\n"
+        "def go_home(window):\n"
+        "    home(window)\n"
+        "    QTimer.singleShot(200, lambda: act(window))\n"
+        "app.MainWindow.go_home = go_home\n"
+        "sys.exit(main([]))\n"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+class TestLateAnswers:
+    """Answers that come after their page is gone, and errors nobody expected."""
+
+    @pytest.fixture
+    def slow_omero(self, window, monkeypatch):
+        """OMERO answers nothing until the returned event is set."""
+        answer = threading.Event()
+
+        def wait(value):
+            answer.wait(5)
+            return value
+
+        me = account.Account("maria", "Maria", account.Group(1, "lab", "write"), ())
+        monkeypatch.setattr(sets_page, "omero_sets", lambda *a: wait([]))
+        monkeypatch.setattr(account, "read_account", lambda conn: wait(me))
+        window.conn, window.server = Mock(host="omero.example.org"), "maria @ x"
+        yield answer
+        answer.set()
+
+    def test_leaving_the_sets_page_before_omero_answers(
+        self, qtbot, window, slow_omero
+    ):
+        window.go_home()
+        page = window.page
+        window.show_page(QWidget())
+        qtbot.waitUntil(lambda: not isalive(page), timeout=5000)
+        with qtbot.capture_exceptions() as errors:
+            slow_omero.set()
+            window.io.run(lambda: None, lambda _: None, print).result(5)
+            qtbot.wait(20)
+        assert errors == []
+
+    def test_an_error_nobody_expected_does_not_end_the_app(self):
+        """It is told, with details that hold no password."""
+        out = run_app(
+            f"""
+            def fail(password):
+                raise RuntimeError("a bug")
+
+            def told(window):
+                print(window.message.text.text())
+                print("details:", window.message.details)
+                window.close()
+
+            def act(window):
+                QTimer.singleShot(0, lambda: fail({PASSWORD[::-1]!r}[::-1]))
+                QTimer.singleShot(200, lambda: told(window))
+            """
+        )
+        assert out.returncode == 0, out.stderr
+        said, _, details = out.stdout.partition("details:")
+        assert "went wrong" in said and "a bug" not in said
+        assert "RuntimeError: a bug" in details
+        assert PASSWORD not in out.stdout + out.stderr
 
 
 class TestNoModelsInTheApp:
