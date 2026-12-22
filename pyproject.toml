@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omero-annotate-ai"
-version = "0.6.1"
+version = "0.7.0.dev0"
 description = "OMERO integration for AI-powered image annotation and segmentation workflows"
 readme = "README.md"
 license = "GPL-2.0-or-later"
@@ -121,7 +121,7 @@ where = ["src"]
 include = ["omero_annotate_ai*"]
 
 [tool.setuptools.package-data]
-omero_annotate_ai = ["py.typed", "napari_plugin/napari.yaml", "app/assets/*"]
+omero_annotate_ai = ["py.typed", "COMMIT", "napari_plugin/napari.yaml", "app/assets/*"]
 
 [tool.ruff]
 line-length = 88
