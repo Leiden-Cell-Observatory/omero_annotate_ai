@@ -92,10 +92,12 @@ def _signed(address: str, seen: str) -> bool:
     for this name. Ice does not say, so Python asks the server for it once more."""
     url = urlsplit(address if "://" in address else f"//{address}")
     host = url.hostname or ""
+    trusted = ssl.create_default_context()
+    trusted.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         with (
             socket.create_connection((host, url.port or 443), timeout=10) as raw,
-            ssl.create_default_context().wrap_socket(raw, server_hostname=host) as tls,
+            trusted.wrap_socket(raw, server_hostname=host) as tls,
         ):
             shown = tls.getpeercert(binary_form=True) or b""
     except (OSError, ValueError):  # an SSLError is an OSError

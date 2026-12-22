@@ -86,23 +86,25 @@ def try_model(workers: Any, model: str) -> dict[str, Any]:
 
 
 def try_window() -> dict[str, Any]:
-    from napari.components import ViewerModel
     from qtpy.QtCore import Qt
     from qtpy.QtWidgets import QApplication
 
     from omero_annotate_ai.app.opengl import missing_opengl
-    from omero_annotate_ai.app.panel import Panel, dock
 
     app = QApplication([])
+    problem = missing_opengl()  # before anything of napari is imported, as in the app
+    import napari
+    from napari.components import ViewerModel
+
+    from omero_annotate_ai.app.panel import Panel, dock
+
     if app.platformName() == "offscreen":  # no screen, so no OpenGL to try either
         panel = Panel(ViewerModel())
         panel.go_to("images")
         panel.shut_down()
         return {"ok": True, "image": None}
-    if problem := missing_opengl():
+    if problem:
         return {"ok": False, "problem": problem, "image": False}
-    import napari  # after missing_opengl()
-
     viewer = napari.Viewer(show=False)
     panel = Panel(viewer)
     dock(panel, viewer)
