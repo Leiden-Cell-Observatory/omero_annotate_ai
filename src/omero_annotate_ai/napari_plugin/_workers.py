@@ -21,7 +21,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -70,6 +70,7 @@ class Worker:
     def __init__(self, name: str) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
         self._delivery = _Delivery()
+        self._jobs: set[Future[Any]] = set()  # queued or running
 
     def run(
         self,
@@ -89,12 +90,18 @@ class Worker:
             self._delivery.ready.emit(on_done, value)
             return value
 
-        return self._executor.submit(job)
+        future = self._executor.submit(job)
+        self._jobs.add(future)
+        future.add_done_callback(self._jobs.discard)
+        return future
 
-    def shutdown(self) -> None:
-        """Stop: drop queued jobs, wait for the running one, ignore late results."""
+    def shutdown(self, timeout: float | None = None) -> bool:
+        """Stop: drop queued jobs, ignore late results, and wait for the running one,
+        at most ``timeout`` seconds. False if it runs on: Python then waits for it
+        when it exits."""
         self._delivery.closed = True
-        self._executor.shutdown(wait=True, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        return not wait(list(self._jobs), timeout).not_done
 
 
 class EventBridge(QObject):

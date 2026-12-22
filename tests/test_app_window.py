@@ -322,6 +322,50 @@ class TestLateAnswers:
         assert PASSWORD not in out.stdout + out.stderr
 
 
+class TestClosing:
+    def test_the_window_goes_first_and_what_is_being_saved_is_finished(
+        self, qtbot, window
+    ):
+        saved, seen = [], []
+
+        class Page(QWidget):
+            def close_page(self):
+                seen.append(window.isVisible())
+                window.io.run(
+                    lambda: (time.sleep(0.2), saved.append("claims released")),
+                    lambda _: None,
+                    print,
+                )
+
+        window.show()
+        window.show_page(Page())
+        window.io.run(
+            lambda: (time.sleep(0.2), saved.append("outlines")), lambda _: None, print
+        )
+        window.close()
+        assert seen == [False]  # nobody looks at a frozen window meanwhile
+        assert saved == ["outlines", "claims released"]
+        assert not window.unfinished
+
+    def test_a_network_that_is_gone_does_not_keep_the_app(self):
+        """Python itself waits for its worker threads at the end, for ever."""
+        out = run_app(
+            """
+            app.CLOSE_SECONDS = 0.5
+            stuck = threading.Event()
+
+            def act(window):
+                for worker in (window.io, window.compute):
+                    worker.run(stuck.wait, print, print)
+                window.io.run(lambda: print("never"), print, print)
+                window.close()
+            """,
+            timeout=30,
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout == ""
+
+
 class TestNoModelsInTheApp:
     def test_the_window_loads_no_model_library(self):
         code = (

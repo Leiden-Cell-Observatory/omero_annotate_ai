@@ -9,8 +9,10 @@ window to go elsewhere (:meth:`MainWindow.open_set`, :meth:`MainWindow.go_home`,
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 from collections.abc import Callable
+from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +40,9 @@ from .models import ModelError, ModelWorkers
 logger = logging.getLogger(__name__)
 
 APP_NAME = "OMERO Annotate"
+CLOSE_SECONDS = 15
+"""How long a closed (hidden) window waits for what OMERO is still saving. An upload
+takes a second or two; one cut off here is repaired when the set is opened again."""
 Ref = int | Path
 """A training set as the core opens it: a tracking-table ID or a set folder."""
 
@@ -124,6 +129,8 @@ class MainWindow(QMainWindow):
         self.server = ""  # "user @ host" of the connection
         self._closing = False
         self._closed = False
+        self.unfinished = False
+        """After closing: a call to OMERO or a model never ended (see ``__main__``)."""
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -310,6 +317,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._closing = True
+        self.hide()  # gone at once, whatever the network does
+        until = time.monotonic() + CLOSE_SECONDS
         if page is not None:
             self._close_page(page)
         # The IO worker runs jobs in order: once the connection is closed, whatever
@@ -317,13 +326,13 @@ class MainWindow(QMainWindow):
         last = self.io.run(
             lambda: _close_quietly(self.conn), lambda _: None, lambda _: None
         )
-        try:
-            last.result(timeout=30)
-        except Exception:  # noqa: BLE001 - quitting; the next open repairs the set
-            logger.warning("Closing: the last OMERO calls did not finish in time")
-        self.io.shutdown()
-        self.compute.shutdown()
-        self.models.close()
+        wait([last], CLOSE_SECONDS)
+        done = self.io.shutdown(timeout=0)
+        self.models.close()  # ends the call the compute worker may be waiting for
+        done &= self.compute.shutdown(timeout=max(0, until - time.monotonic()))
+        self.unfinished = not done
+        if not done:  # the next open repairs the set
+            logger.warning("Closing: the last calls did not finish in time")
         self._closed = True
         super().closeEvent(event)
 
