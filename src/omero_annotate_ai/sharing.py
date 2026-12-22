@@ -42,6 +42,9 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
+DESCRIPTIONS = ("ro-crate-metadata.json", "croissant.json", "rdf.yaml")
+"""What is written next to the shared files, each on request."""
+
 # The start of a full path: a slash, a drive, a server or a home folder, but not the
 # slashes of a web address.
 _START = (
@@ -147,7 +150,7 @@ def public_config(config: AnnotationConfig) -> AnnotationConfig:
     data = config.to_dict()
     for session in data["sessions"]:
         session.pop("host", None)
-        if "user" in session:
+        if session.get("user"):
             session["user"] = names[session["user"]]
         if not publish.get("notes"):
             session.pop("note", None)
@@ -275,6 +278,12 @@ def write_shared_files(ts: TrainingSet, folder: Path) -> list[ModelInfo]:
     }
     if candidates:
         texts[CANDIDATES_FILE] = to_csv(public_candidates(candidates, config))
+    old = {name: folder / name for name in texts}
+    if any(p.exists() and p.read_text("utf-8") != texts[n] for n, p in old.items()):
+        # A description of the set as it was could still name a person who changed
+        # their mind since.
+        for name in DESCRIPTIONS:
+            (folder / name).unlink(missing_ok=True)
     for name, text in texts.items():
         atomic_write(
             folder / name,

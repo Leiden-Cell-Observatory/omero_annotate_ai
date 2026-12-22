@@ -160,8 +160,12 @@ class TestSharedFolder:
         crate = json.loads((folder / "ro-crate-metadata.json").read_text("utf-8"))
         person = next(e for e in crate["@graph"] if e.get("name") == "Ada Example")
         assert person["identifier"] == ORCID
+        (folder / "croissant.json").write_text('"Ada Example"')  # an earlier export
+        ts.write_ro_crate()
+        assert (folder / "croissant.json").exists()  # nothing changed
         ts.name_me(None)
         folder = ts.write_ro_crate().parent
+        assert not (folder / "croissant.json").exists()
         assert read_set(folder).sessions[0].annotator == "annotator 1"
         assert "Example" not in "".join(_texts(folder).values())
 
