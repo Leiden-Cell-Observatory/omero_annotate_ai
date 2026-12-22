@@ -44,7 +44,7 @@ from .explore_cache import count_objects
 from .flow import FlowLayout
 from .labels import NameLabel, on_button, wrapped
 from .publish import PublishDialog
-from .run_model import models_of, outlined_in
+from .run_model import looked_at, models_of, outlined_in
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -88,7 +88,7 @@ def known(ts: Any) -> Facts:
     # Copies: a claim changes a row in place, and the page compares with what it shows.
     units = [r.model_copy() for r in ts.units()]
     sessions = [s.model_copy() for s in config.sessions]
-    checked = ts.history.checked()
+    checked = looked_at(ts)
     return Facts(
         ts.user,
         units,

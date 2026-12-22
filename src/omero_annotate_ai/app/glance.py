@@ -1,9 +1,10 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
 """*Check at a glance*: outlined images side by side, eight at a time.
 
-The person marks the images whose outlines need correcting. The others are recorded
-as checked, one sheet later: until then *Back* can still take it back. An image that
-could not be shown is never recorded as checked.
+The person marks the images whose outlines need correcting; the marks stay on this
+computer until those are corrected. The others are recorded as checked, one sheet later:
+until then *Back* can still take it back. An image that could not be shown is never
+recorded as checked.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from . import theme
 from .account import AccountButton
 from .labels import NameLabel
 from .overview import _bar, _button, _muted, count
-from .run_model import kept_picture
+from .run_model import keep_marked, kept_picture, marked
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -62,7 +63,7 @@ class GlancePage(QWidget):
         self.key = key
         self.leave = back
         self.first = 0  # of the sheet shown
-        self.marked: list[str] = []
+        self.marked = marked(ts)
         self._good: list[str] = []  # of the sheet before, not recorded yet
         self._pictures: dict[str, bytes | None] = {}  # None: it could not be shown
         self._reading = False
@@ -172,19 +173,19 @@ class GlancePage(QWidget):
         self.good.setText(
             "Next"
             if not good
-            else f"The other {len(good)} are good"
+            else f"Save the other {len(good)} as checked"
             if marked
-            else f"All {len(good)} are good"
+            else f"Save all {len(good)} as checked"
             if len(good) > 1
-            else "It is good"
+            else "Save as checked"
         )
         self.good.setEnabled(all(k in self._pictures for k in shown))
         self.before.setEnabled(self.first > 0)
         self.correct.setVisible(bool(self.marked))
         self.correct.setText(f"Correct {count(len(self.marked), 'marked image')}")
         self.hint.setText(
-            "Click or Enter: needs correcting. Space: larger. Ctrl+Enter: the others "
-            "are good."
+            "Click or Enter: needs correcting. Space: larger. Ctrl+Enter: save "
+            "the others as checked."
         )
 
     def _good_ones(self) -> list[str]:
@@ -201,6 +202,7 @@ class GlancePage(QWidget):
             self.marked.append(key)
         elif not on and key in self.marked:
             self.marked.remove(key)
+        keep_marked(self.ts, self.marked)
         self._words()
 
     # --- one image, larger -------------------------------------------------------------------
@@ -379,20 +381,19 @@ class Tile(QAbstractButton):
             painter.setPen(QColor(theme.DARK.muted))  # the image area is always dark
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter, self._state)
         caption = QRect(area.left(), area.bottom() + 1, area.width(), line)
-        words = self.text()
+        words, cut = self.text(), Qt.TextElideMode.ElideMiddle
         painter.setPen(QColor(p.muted))
         if self.isChecked():  # below the image, so it hides nothing of it
             painter.fillRect(caption, QColor(p.button))
             painter.setPen(QColor(p.button_text))
             caption.adjust(8, 0, -8, 0)
-            words = f"Correct: {words}"
+            words = f"Needs correcting: {words}"
+            cut = Qt.TextElideMode.ElideRight  # the number of objects goes first
         painter.drawText(
             caption,
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            self.fontMetrics().elidedText(
-                words, Qt.TextElideMode.ElideMiddle, caption.width()
-            ),
+            self.fontMetrics().elidedText(words, cut, caption.width()),
         )
         if self.hasFocus():
-            painter.setPen(QPen(QColor(p.object), 2))
+            painter.setPen(QPen(QColor(p.focus), 2))
             painter.drawRect(area)

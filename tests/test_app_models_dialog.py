@@ -6,6 +6,8 @@ import pytest
 
 pytest.importorskip("qtpy")
 
+from qtpy.QtWidgets import QMessageBox  # noqa: E402
+
 from omero_annotate_ai.app import envs, models_dialog  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.models_dialog import ModelsDialog, state_words  # noqa: E402
@@ -90,6 +92,23 @@ class TestModelsDialog:
         assert row.button.text() == "Remove"
         assert "2.1 GB" in shown.rows["stardist"].state.text()
         assert shown.rows["stardist"].button.text() == "Add"
+
+    def test_removing_asks_with_what_adding_costs(
+        self, qtbot, window, folder, monkeypatch
+    ):
+        asked, answer = [], [QMessageBox.StandardButton.Cancel]
+        monkeypatch.setattr(
+            QMessageBox, "question", lambda *a: asked.append(a[2]) or answer[0]
+        )
+        shown = dialog(qtbot, window, folder, status(cellpose4={"test": GOOD}))
+        row = shown.rows["cellpose4"]
+        row.button.click()
+        assert "Adding it again takes about 2.1 GB" in asked[0]
+        assert "models you trained do not run here" in asked[0]
+        assert row.button.isEnabled() and row.button.text() == "Remove"
+        answer[0] = QMessageBox.StandardButton.Yes
+        row.button.click()
+        qtbot.waitUntil(lambda: row.button.text() == "Add", timeout=10000)
 
     def test_add_a_model(self, qtbot, window, folder):
         shown = dialog(qtbot, window, folder, status())
@@ -201,7 +220,7 @@ class TestWords:
         entry["installed"] = {"test": {"ok": False, "problem": "no weights."}}
         assert "did not work when tried: no weights." in state_words(entry)
         entry["installed"] = {"test": {"ok": True, "device": "mps", "seconds": 1}}
-        assert "on the Mac's GPU" in state_words(entry)
+        assert "on the Mac's graphics chip" in state_words(entry)
 
     def test_the_script_is_next_to_the_environments(self, monkeypatch, tmp_path):
         monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path / "envs"))

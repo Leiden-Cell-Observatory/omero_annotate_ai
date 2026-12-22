@@ -286,6 +286,9 @@ def _made_up_image(row: Any) -> tuple[Any, Any]:
     return pixels, mask.astype(np.uint16)
 
 
+LEARNED = [{"split": "training"}] * 20 + [{"split": "validation"}] * 5
+
+
 def _trained(name: str, score: tuple[int, int, int], **changes: Any) -> Any:
     """A made-up model: 5 test images, 2 of them under Nutlin-3a 10 µM."""
     from dataclasses import asdict, replace
@@ -316,7 +319,7 @@ def _trained(name: str, score: tuple[int, int, int], **changes: Any) -> Any:
         counts(*score),
         counts(91, 70, 9),
         "0" * 64,
-        {"images": images, "scoring": {"untrained": counts(91, 52, 21)}},
+        {"images": images + LEARNED, "scoring": {"untrained": counts(91, 52, 21)}},
     )
     return replace(info, **changes)
 
@@ -330,7 +333,7 @@ def train(
     from omero_annotate_ai.app import mistakes, training
 
     ts = _made_up_set(window)
-    window.run_model = lambda ts: None  # type: ignore[attr-defined]
+    window.run_model = lambda ts, model: None  # type: ignore[attr-defined]
     page = TrainPage(window, ts)
     page._read = lambda do, then: then(do())  # noqa: SLF001 - without the IO worker
     facts = training.Facts(ts.units(), 20, 5, 5, "", "", (), True, "", True, models=())
@@ -354,7 +357,7 @@ def train_refused(window: MainWindow) -> QWidget:
     return train(
         window,
         problem="Training needs at least 5 outlined images to learn from and 1 to "
-        "check itself with. This set has 3 and 0.",
+        "steer. This set has 3 and 0.",
         outline=("a", "b", "c"),
     )
 
@@ -366,7 +369,7 @@ def train_running(window: MainWindow) -> QWidget:
     page.busy_reason = lambda: ""  # or closing the window would ask
     page._since -= 1520  # noqa: SLF001
     page._tick()  # noqa: SLF001
-    page.stage.setText("Training on all outlined images")
+    page.stage.setText("Training on 20 images")
     page._line(">>> n_epochs=100,")  # noqa: SLF001
     for done, at in ((0, 14), (5, 88), (10, 160), (20, 312)):
         page._line(f"{done}, train_loss=0.1, time {at}.0s")  # noqa: SLF001
@@ -392,10 +395,12 @@ def train_away(window: MainWindow) -> QWidget:
         return train(window, no_gpu=NO_GPU)
 
 
-def train_result(window: MainWindow, **changes: Any) -> QWidget:
+def train_result(
+    window: MainWindow, score: tuple[int, int, int] = (91, 83, 6), **changes: Any
+) -> QWidget:
     from omero_annotate_ai.app.training import Model
 
-    second = _trained("Organoids, brightfield 2", (91, 83, 6), **changes)
+    second = _trained("Organoids, brightfield 2", score, **changes)
     rows = _made_up_set(window).units()
     wrong = ([2, 5, 9], [[560, 900], [540, 1000], [620, 1040], [650, 930]]), ([4], [])
     for image, row, (missed, extra) in zip(
@@ -409,6 +414,19 @@ def train_result(window: MainWindow, **changes: Any) -> QWidget:
     return train(
         window, models=(Model(second, True, True, ""), Model(first, False, True, ""))
     )
+
+
+def train_weak(window: MainWindow) -> QWidget:
+    """A model that misses more in treated wells."""
+
+    def image(drug: str, matched: int) -> dict[str, Any]:
+        score = {"truth": 20, "matched": matched, "extra": 1}
+        return {"split": "test", "conditions": {"Compound": drug}, "score": score}
+
+    images = [image("DMSO", 19)] * 3 + [image("Nutlin-3a 10 µM", 10)] * 2
+    before = {"images": 5, "truth": 100, "matched": 40, "extra": 9}
+    record = {"images": images + LEARNED, "scoring": {"untrained": before}}
+    return train_result(window, (100, 77, 5), record=record, score_half=None)
 
 
 def train_broken(window: MainWindow) -> QWidget:
@@ -479,8 +497,9 @@ def _cells(image_id: int, count: int) -> Any:
     return np.clip(cv2.GaussianBlur(image, (0, 0), 2) + noise, 1, 65535)
 
 
-def _plate(window: MainWindow) -> tuple[Any, Any]:
-    """A set on 12 of 60 images of a plate with four conditions, with a model."""
+def _plate(window: MainWindow, *, weak: bool = False) -> tuple[Any, Any]:
+    """A set on 12 of 60 images of a plate with four conditions, with a model; a
+    ``weak`` one misses many objects in one of them."""
     from omero_annotate_ai.annotators import ScriptedAnnotator
     from omero_annotate_ai.processing.model_record import ModelInfo
     from omero_annotate_ai.trainingset import TrainingSet
@@ -504,19 +523,21 @@ def _plate(window: MainWindow) -> tuple[Any, Any]:
     for row in ts.rows:
         row.well_metadata = drugs[row.image_id]
     ts.annotate(ScriptedAnnotator(lambda p: window.models.propose("", p, {})))
+
+    def counts(row: Any) -> dict[str, int]:
+        missed = 18 if weak and "10 µM" in row.well_metadata["Compound"] else 4
+        return {"truth": 40, "matched": 40 - missed, "extra": 2}
+
+    tested = (0, 1) if weak else (0,)
     images = [
         {
             "annotation_id": r.annotation_id,
             "image": r.image_uri,
-            "split": "test" if n % 3 == 0 else "training",
+            "split": "test" if n % 3 in tested else "training",
             "used": True,
             "conditions": dict(r.well_metadata),
             "mask_digest": r.mask_digest,
-            **(
-                {"score": {"truth": 40, "matched": 36, "extra": 2}}
-                if n % 3 == 0
-                else {}
-            ),
+            **({"score": counts(r)} if n % 3 in tested else {}),
         }
         for n, r in enumerate(ts.rows)
     ]
@@ -537,8 +558,8 @@ def _plate(window: MainWindow) -> tuple[Any, Any]:
     return ts, info
 
 
-def run_ready(window: MainWindow) -> QWidget:
-    ts, _ = _plate(window)
+def run_ready(window: MainWindow, *, weak: bool = False) -> QWidget:
+    ts, _ = _plate(window, weak=weak)
     window.run_model(ts)
     page: Any = window.page
     page.account.setText("maria @ omero.example.org, Organoid lab")
@@ -568,14 +589,44 @@ def run_stopped(window: MainWindow) -> QWidget:
     return window
 
 
-def run_done(window: MainWindow) -> QWidget:
-    run_ready(window)
+def run_done(window: MainWindow, *, weak: bool = False) -> QWidget:
+    run_ready(window, weak=weak)
     page: Any = window.page
     page.run.click()
     _until(lambda: window.job is None and page.save.isVisibleTo(page))
     target = page.plan.target
     target.mark_checked([r.annotation_id for r in target.rows if r.image_id in (31, 8)])
     page._show()  # noqa: SLF001 - with some outlines checked
+    return window
+
+
+def run_marked(window: MainWindow) -> QWidget:
+    """Two images were marked at a glance, in a set with one doubtful condition."""
+    from omero_annotate_ai.app import run_model
+    from omero_annotate_ai.rows import unchecked
+
+    run_done(window, weak=True)
+    page: Any = window.page
+    target = page.plan.target
+    open_ = unchecked(target.rows, target.config)
+    run_model.keep_marked(target, [r.annotation_id for r in open_[:2]])
+    page._show()  # noqa: SLF001
+    return window
+
+
+def run_broken(window: MainWindow) -> QWidget:
+    from omero_annotate_ai.processing.model_record import ModelInfo
+
+    ts, info = _plate(window)
+    path = ts.bundle_dir / "models" / f"{info.file_name}.json"
+    info = ModelInfo.from_json(path.read_text("utf-8"))
+    info.score.update(matched=0, extra=0)
+    learned = {"images": 5, "truth": 88, "matched": 0, "extra": 0}
+    info.record["scoring"]["learned"] = learned
+    path.write_text(info.to_json(), "utf-8")
+    window.run_model(ts)
+    page: Any = window.page
+    _until(lambda: page.plan and not page.plan.trying)
     return window
 
 
@@ -860,7 +911,10 @@ SHOTS: dict[str, Shot] = {
     "run-running": run_running,
     "run-elsewhere": run_elsewhere,
     "run-stopped": run_stopped,
+    "run-weak": lambda window: run_ready(window, weak=True),
+    "run-broken": run_broken,
     "run-done": run_done,
+    "run-marked": run_marked,
     "run-judged": run_judged,
     "run-glance": run_glance,
     "run-glance-large": run_glance_large,
@@ -877,10 +931,12 @@ SHOTS: dict[str, Shot] = {
     "train-refused": train_refused,
     "train-ready": train,
     "train-no-gpu": lambda window: train(window, no_gpu=NO_GPU),
+    "train-not-installed": lambda window: train(window, installed=False),
     "train-elsewhere": train_away,
     "train-running": train_running,
     "train-failed": train_failed,
     "train-result": train_result,
+    "train-weak": train_weak,
     "train-broken": train_broken,
     "explore": explore,
     "explore-filtered": explore_filtered,

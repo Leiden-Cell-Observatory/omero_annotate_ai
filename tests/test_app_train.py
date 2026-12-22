@@ -14,10 +14,12 @@ import tifffile
 
 pytest.importorskip("qtpy")
 
+from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtWidgets import QFileDialog, QLabel, QMessageBox  # noqa: E402
 
 from omero_annotate_ai.app import envs, training  # noqa: E402
 from omero_annotate_ai.app.background import Awake  # noqa: E402
+from omero_annotate_ai.app.models_dialog import ModelsDialog  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
@@ -171,8 +173,8 @@ class TestReady:
         )
         page = shown(qtbot, window, ts)
         assert page.said.text() == (
-            "Training needs at least 5 outlined images to learn from and 1 to check "
-            f"itself with. This set has {learn} and {check}."
+            "Training needs at least 5 outlined images to learn from and 1 to "
+            f"steer. This set has {learn} and {check}."
         )
         assert not visible(page, "form")
         page.outline.click()
@@ -248,6 +250,27 @@ class TestReady:
         page = shown(qtbot, window, make_set(tmp_path))
         assert "Cellpose 4 is not installed" in page.about.text()
         assert not visible(page, "train_button")
+        assert page.add.text() == "Add Cellpose 4" and visible(page, "add")
+        assert page.add.property("primary") == "true"
+        assert visible(page, "make") and page.make.property("primary") == "false"
+        page.add.click()
+        dialog = window.findChild(ModelsDialog)
+        assert dialog.isVisible()
+        monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
+        dialog.close()  # added meanwhile: the page sees it
+        qtbot.waitUntil(lambda: visible(page, "train_button"), timeout=5000)
+        assert not visible(page, "add")
+
+    def test_which_images_do_what_before_and_after(
+        self, qtbot, window, tmp_path, trainer
+    ):
+        page = shown(qtbot, window, make_set(tmp_path, learn=6, check=1, test=2))
+        aside = "Set aside, and never learned from: 2 to test the model and 1 to steer."
+        assert page.about.text().startswith("Cellpose 4 learns from 6 outlined images.")
+        assert aside in page.about.text()
+        page.train_button.click()
+        trained(qtbot, page)
+        assert f"It learned from 6 images. {aside}" in text(page.scores)
 
 
 class TestTraining:
@@ -260,7 +283,7 @@ class TestTraining:
         trained(qtbot, page)
         (model,) = page.facts.models
         assert page.title.text() == (
-            "On 2 test images: 2 of 2 objects found, 0 found that are not there."
+            "On 2 test images: 2 of 2 objects found; 0 drawn, but not there."
         )
         info = model.info
         assert (info.name, info.trained_on, info.score_half) == ("Organoids 1", 6, None)
@@ -313,11 +336,50 @@ class TestTraining:
         page = shown(qtbot, window, make_set(tmp_path))
         page.train_button.click()
         qtbot.waitUntil(lambda: page.bar.value() == 6, timeout=30000)
-        assert page.how_far.text() == (
-            "6 of 100 rounds over the images, the last 5 took 1 min. "
-            "It runs on the processor, which is slow."
-        )
+        # 5 rounds took a minute, and 94 are left
+        assert page.how_far.text().startswith("6% done. About 19 minutes left, ready ")
+        assert page.how_far.text().endswith("It runs on the processor, which is slow.")
+        assert page.stage.text() == "Training on 6 images"
         assert page.bar.maximum() == 100
+        page._read_at -= 9 * 60
+        page._tick()
+        assert "About 10 minutes left" in page.how_far.text()
+
+    def test_half_of_the_images_first(self, qtbot, window, tmp_path, trainer):
+        trainer("wait")
+        page = shown(qtbot, window, make_set(tmp_path))
+        page.halve.setChecked(True)
+        page.train_button.click()
+        qtbot.waitUntil(lambda: page.bar.value() == 6, timeout=30000)
+        assert page.stage.text() == "Training on 3 images, half of them, to compare"
+        assert "About 39 minutes left" in page.how_far.text()  # with the other training
+
+    def test_space_does_not_stop_it_and_stop_says_what_is_lost(
+        self, qtbot, window, tmp_path, trainer, monkeypatch
+    ):
+        trainer("wait")
+        page = shown(qtbot, window, make_set(tmp_path))
+        window.show()
+        page.train_button.setFocus()
+        qtbot.keyClick(page.train_button, Qt.Key.Key_Space)
+        qtbot.waitUntil(lambda: page.bar.value() == 6, timeout=30000)
+        focus = window.focusWidget()
+        assert focus is page.bar
+        for key in (Qt.Key.Key_Space, Qt.Key.Key_Return):
+            qtbot.keyClick(focus, key)
+        assert not page._stop.is_set()
+
+        page._since -= 80 * 60
+        asked, answer = [], [QMessageBox.StandardButton.Cancel]
+        monkeypatch.setattr(
+            QMessageBox, "question", lambda *a: asked.append(a[2]) or answer[0]
+        )
+        page.stop.click()
+        assert "The 1 h 20 min of training so far are lost" in asked[0]
+        assert page.job.running and not page._stop.is_set()
+        answer[0] = QMessageBox.StandardButton.Yes
+        page.stop.click()
+        qtbot.waitUntil(lambda: not page.busy, timeout=10000)
 
     def test_the_computer_stays_awake_until_it_ends(
         self, qtbot, window, tmp_path, trainer, monkeypatch
@@ -329,6 +391,8 @@ class TestTraining:
         page = shown(qtbot, window, make_set(tmp_path))
         page.train_button.click()
         assert told == ["on"] and page.clock_words.text().endswith("Keep the app open.")
+        yes = QMessageBox.StandardButton.Yes
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: yes)
         page.stop.click()
         qtbot.waitUntil(lambda: not page.busy, timeout=10000)
         assert told == ["on", "off"]
@@ -345,8 +409,10 @@ class TestTraining:
         window.job = None
 
     def test_stopping_ends_the_process_and_keeps_nothing(
-        self, qtbot, window, tmp_path, trainer
+        self, qtbot, window, tmp_path, trainer, monkeypatch
     ):
+        yes = QMessageBox.StandardButton.Yes
+        monkeypatch.setattr(QMessageBox, "question", lambda *a: yes)
         trainer("wait")
         ts = make_set(tmp_path)
         page = shown(qtbot, window, ts)
@@ -627,7 +693,7 @@ def model(score, /, half=None, before=None, images=(), **changes) -> ModelInfo:
 class TestWords:
     def test_the_sentence(self):
         assert training.sentence(model((91, 83, 6))) == (
-            "On 5 test images: 83 of 91 objects found, 6 found that are not there."
+            "On 5 test images: 83 of 91 objects found; 6 drawn, but not there."
         )
         none = replace(model((0, 0, 0)), score={"images": 0, **asdict(Score())})
         assert "nobody knows" in training.sentence(none)
@@ -670,6 +736,17 @@ class TestWords:
         assert "In images it learned from it finds 80 of 88" in strange
         assert "broken" not in strange
 
+    def test_the_verdict_is_the_same_for_every_page(self):
+        def verdict(*args, **kwargs):
+            return training.verdict(model(*args, **kwargs))
+
+        assert verdict((91, 83, 6), before=(91, 40, 20)) == ("Training helped.", True)
+        words, usable = verdict((91, 40, 20), before=(91, 83, 6))
+        assert "worse than before training" in words and not usable
+        words, usable = verdict((160, 0, 0), before=(160, 20, 0))
+        assert "finds none" in words and not usable
+        assert verdict((9, 8, 1)) == ("", True)  # nothing to compare with
+
     def test_a_broken_model_is_noticed_without_test_images(self):
         info = replace(model((0, 0, 0)), score={"images": 0, **asdict(Score())})
         assert training.advice(info, []).run
@@ -700,6 +777,10 @@ class TestWords:
         advice = training.advice(info, rows)
         assert advice.outline == ("1", "2") and not advice.run
         assert advice.outline_words == "Outline more images of Nutlin"
+        # no range for all images: Nutlin is far outside it
+        said = " ".join(advice.words)
+        assert "misses most where drug is Nutlin: it found 16 of 40 objects" in said
+        assert "come out too low there" in said and "of every 100" not in said
         advice = training.advice(info, rows[:1])
         assert (
             "All images of that condition in this set are outlined"
@@ -708,11 +789,14 @@ class TestWords:
 
 
 class TestReading:
-    def words(self, *lines):
-        reading = training.Reading()
+    def read(self, *lines, after=0):
+        reading = training.Reading(after)
         for line in lines:
             reading.line(line)
-        return reading.words
+        return reading
+
+    def words(self, *lines):
+        return self.read(*lines).words
 
     def test_what_cellpose_prints(self):
         """Lines of Cellpose 4.2.1.1, as the command line's log shows them."""
@@ -728,14 +812,16 @@ class TestReading:
         )
         assert self.words(download) == "Downloading the model to start from: 12%"
         assert self.words(flows) == "Cellpose is starting"
-        assert self.words(start) == "The first round over the images"
+        assert self.words(start) == "0% done"
         first = step.format(0, "8.25")
-        assert self.words(start, first) == (
-            "1 of 100 rounds over the images, it took 8 s"
-        )
-        assert self.words(start, first, step.format(5, "3700.00")) == (
-            "6 of 100 rounds over the images, the last 5 took 1 h 01 min"
-        )
+        assert self.words(start, first) == "1% done"
+        assert self.read(start, first).left is None  # it also took what starting takes
+        lines = start, first, step.format(5, "58.25")
+        assert self.words(*lines) == "6% done"
+        assert self.read(*lines).left == pytest.approx(94 * 10)
+        assert self.read(*lines, after=1).left == pytest.approx(194 * 10)
+        later = step.format(20, "508.25")  # it became slower
+        assert self.read(*lines, later).left == pytest.approx(79 * 25)
 
 
 class TestModels:
@@ -755,8 +841,6 @@ class TestModels:
         page = shown(qtbot, window, ts)
         labels = page.models.findChildren(QLabel)
         assert name in [label.text() for label in labels]
-        from qtpy.QtCore import Qt
-
         assert all(
             label.textFormat() == Qt.TextFormat.PlainText
             for label in page.findChildren(QLabel)
@@ -778,18 +862,26 @@ class TestModels:
         assert "broken" in page.words.text()
         assert not visible(page, "more")
         assert page.again.property("primary") == "true"
+        assert not visible(page, "run_all")
+
+    def test_run_takes_the_model_that_is_shown(self, qtbot, window, tmp_path):
+        ts = make_set(tmp_path)
+        old = self.save(ts, created="2026-12-20T10:00:00+00:00")
+        new = self.save(ts, b"newer")
+        window.run_model = lambda ts, **kwargs: window.asked.append(kwargs)
+        page = shown(qtbot, window, ts)
+        page.run_all.click()
+        page.show_model(next(m for m in page.facts.models if m.info == old))
+        page.run_all.click()
+        assert window.asked == [{"model": new.digest}, {"model": old.digest}]
 
     def test_delete_and_run(self, qtbot, window, tmp_path, monkeypatch):
         ts = make_set(tmp_path)
         self.save(ts)
         (model,) = training.model_files.local_models(training.folder_of_models(ts))
         (training.folder_of_models(ts) / f"{model.file_name}.found.zip").touch()
-        with monkeypatch.context() as without:
-            without.delattr(MainWindow, "run_model")
-            page = shown(qtbot, window, ts)
-            assert not visible(page, "run_all")
-        window.run_model = lambda ts: window.asked.append("run")
-        page._show()
+        window.run_model = lambda ts, model: window.asked.append("run")
+        page = shown(qtbot, window, ts)
         assert page.run_all.property("primary") == "true"
         page.run_all.click()
         assert window.asked == ["run"]
@@ -818,7 +910,7 @@ class TestMistakes:
         assert len(pictures) == 2 and visible(page, "gallery_words")
         qtbot.waitUntil(lambda: all(p.drawing for p in pictures.values()), timeout=9000)
         (key, picture), _ = pictures.items()
-        assert picture.words == "1 not there"
+        assert picture.words == "1 drawn, but not there"
         assert (len(picture.drawing.found), len(picture.drawing.missed)) == (1, 0)
         assert picture.grab().toImage().width() == picture.width()
         picture.click()
@@ -854,7 +946,7 @@ class TestMistakes:
         images = [image("a", [1]), image("b", []), image("c", [1, 2], [[[0, 0]]])]
         info = model((9, 6, 1), images=[*images, {"annotation_id": "old"}])
         assert [m.annotation_id for m in training.mistakes_of(info)] == ["c", "a"]
-        assert training.mistakes_of(info)[0].words == "2 missed, 1 not there"
+        assert training.mistakes_of(info)[0].words == "2 missed; 1 drawn, but not there"
 
 
 def disc(shape, *centres, radius=6):

@@ -36,7 +36,9 @@ Newest first. The full list of pull requests per version is on
   model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
   micro-SAM, Cellpose or BiaPy on the export.
 - **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
-  computer. It is tested against the same model before training, with the same settings.
+  computer. It is tested against the same model before training, with the same settings. The
+  page says when the model does worse under one condition, which can look like an effect of a
+  treatment; *Save for CellProfiler*, its `methods.txt` and the copy for others repeat it.
 - **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
 - **Trained models stay with their training set.** `model_files.attach` puts a model on
   OMERO next to the set's table, with a record of the images it learned from (and their
@@ -58,7 +60,8 @@ Newest first. The full list of pull requests per version is on
   macOS only you can open the folder with saved logins.
 - **Run a trained model on all images in the desktop app**
   ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
-  it was, and the page says what to look at first.
+  it was, and the page says what to look at first. Images marked at a glance stay marked, and
+  count as not checked, until they are corrected.
 - **A set keeps the history of every outline** ([how](concepts.md#who-drew-what-and-earlier-outlines)):
   who drew, corrected, checked or left it out, when, and with which model. Correcting an
   outline no longer deletes the earlier one: `ts.history` finds it and `ts.restore()` brings

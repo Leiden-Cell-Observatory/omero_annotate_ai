@@ -58,7 +58,7 @@ from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
-from . import theme
+from . import theme, training
 from .account import switch_group
 from .flow import FlowLayout
 from .pick import (
@@ -884,8 +884,7 @@ class NewSetDialog(QDialog):
         self.pick_view.setVisible(self.pick is not None and on_plate)
         counts = self._counts()
         self.aside.setText(
-            f"Set aside, and never learned from: {counts['test']} to test the model "
-            f"and {counts['validation']} to steer."
+            training.set_aside(counts["validation"], counts["test"])
             if self.test.value()
             else "Without images set aside, nobody can tell how good a model is."
         )

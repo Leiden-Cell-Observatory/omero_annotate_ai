@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import math
 import shutil
@@ -24,7 +25,7 @@ import statistics
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,11 +43,19 @@ from ..core.annotation_config import (
     Identity,
     TrainingConfig,
 )
+from ..history import by_time
 from ..omero import model_files
 from ..planning import rng_for
 from ..processing.cellprofiler import outlined
-from ..processing.model_record import ModelInfo
-from ..rows import EXTERNAL_TOOL, Row, checked_by_person, condition, unchecked
+from ..processing.model_record import ModelInfo, weakest_condition
+from ..rows import (
+    EXTERNAL_TOOL,
+    Row,
+    as_moment,
+    checked_by_person,
+    condition,
+    unchecked,
+)
 from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
@@ -216,7 +225,8 @@ def fetch_model(
 
 def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
     """How the model is run, as kept with the set: the model family, the settings its
-    test score was measured with, the channel, and the exact file.
+    test score was measured with, the channel, the exact file, and the condition it
+    does worst under.
 
     Raises:
         ModelError: The app cannot run this model on these images.
@@ -241,6 +251,7 @@ def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
         )
     scored = info.record.get("scoring", {}).get("params") or {}
     known = {k: v for k, v in defaults(family).items() if k != "own_model"}
+    weakest = weakest_condition(info)
     return {
         "model": info.file_name,
         "name": info.name,
@@ -248,6 +259,9 @@ def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
         "family": family,
         "params": {**known, **{k: v for k, v in scored.items() if k in known}},
         "channel": channels[0],
+        # Kept with the outlines (see model_record.weakest_kept): the model may be
+        # deleted, and whoever measures them still has to know.
+        **({"weakest": asdict(weakest)} if weakest.condition else {}),
     }
 
 
@@ -386,6 +400,55 @@ def picture_path(ts: TrainingSet, row: Row) -> Path:
     """Named after the outlines too: once they are corrected, it is not used again."""
     name = f"{row.annotation_id}-{(row.mask_digest or '')[:12]}.jpg"
     return ts.bundle_dir / ".scratch" / "pictures" / name
+
+
+def _marks_path(ts: TrainingSet) -> Path:
+    return ts.bundle_dir / ".scratch" / "to_correct.json"
+
+
+def marked(ts: TrainingSet) -> list[str]:
+    """The images somebody marked on this computer as needing correcting, and that
+    nobody has corrected, left out or accepted at full size since. Saved as checked from
+    the small picture does not count: a mark wins over that, also when it came first."""
+    return list(_marks(ts))
+
+
+def _marks(ts: TrainingSet) -> dict[str, list[str]]:
+    """Per marked image its outlines (their digest) and the time of the mark."""
+    try:
+        kept = json.loads(_marks_path(ts).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    now = {r.annotation_id: r.mask_digest for r in ts.rows if not r.excluded}
+
+    def accepted(key: str, time: str) -> bool:
+        """In a session, where the outlines are seen at full size."""
+        since = as_moment(time)
+        return since is not None and any(
+            e.action == "checked"
+            and e.session >= 0
+            and by_time(e) > (True, since.timestamp())
+            for e in ts.history.of(key)
+        )
+
+    return {
+        key: [mask, time]
+        for key, (mask, time) in kept.items()
+        if now.get(key) == mask and not accepted(key, time)
+    }
+
+
+def keep_marked(ts: TrainingSet, ids: Sequence[str]) -> None:
+    """Remember these marks, and no others."""
+    earlier, masks = _marks(ts), {r.annotation_id: r.mask_digest for r in ts.rows}
+    time = datetime.now().astimezone().isoformat()
+    text = json.dumps({key: earlier.get(key, [masks[key], time]) for key in ids})
+    atomic_write(_marks_path(ts), lambda p: p.write_text(text, encoding="utf-8"))
+
+
+def looked_at(ts: TrainingSet) -> set[str]:
+    """The images whose outlines a person accepted, without those marked as wrong."""
+    return ts.history.checked().difference(marked(ts))
 
 
 def kept_picture(ts: TrainingSet, row: Row) -> bytes:
@@ -752,7 +815,7 @@ def random_sample(ts: TrainingSet) -> Sample | None:
     people = {s.id for s in config.sessions if s.tool is None}
     return Sample(
         tuple(r.annotation_id for r in chosen),
-        tuple(r.annotation_id for r in unchecked(chosen, config, ts.history.checked())),
+        tuple(r.annotation_id for r in unchecked(chosen, config, looked_at(ts))),
         sum(r.session in people for r in chosen),
     )
 
@@ -782,7 +845,7 @@ def look_first(
         name, value = weak
         groups.append(
             Group(
-                f"{name} {value}, where the model missed most on the test images",
+                f"{name} {value}, where the model did worst on the test images",
                 tuple(
                     r.annotation_id for r in drawn if r.well_metadata.get(name) == value
                 ),

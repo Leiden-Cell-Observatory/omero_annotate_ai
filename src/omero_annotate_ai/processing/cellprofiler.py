@@ -17,7 +17,7 @@ from __future__ import annotations
 import csv
 import re
 from collections import Counter
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,12 +32,17 @@ from ..sources import PixelSize, read_unit
 from ..sources.zarr_discovery import discover_zarr_images
 from ..trainingset import _software_version
 from .bia_data import changed_input
+from .model_record import weakest_kept
 
 if TYPE_CHECKING:
     from ..rows import Row
     from ..trainingset import TrainingSet
 
 CSV_NAME = "load_data.csv"
+PART_OF_ALL = (
+    "This set holds only the images chosen to train and test on, which need not be "
+    "all of the plate or dataset."
+)
 _MAX_OBJECTS = int(np.iinfo(np.uint16).max)
 
 _TILE, _CAPTION, _COLUMNS, _PER_PAGE = 320, 22, 5, 30
@@ -65,7 +70,9 @@ def save_for_cellprofiler(
             progress(done, total)
 
 
-def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Path]:
+def saving(
+    ts: TrainingSet, folder: Path, wrong: Collection[str] = ()
+) -> Generator[tuple[int, int], None, Path]:
     """Save for CellProfiler one image at a time, so that whoever runs it can do
     other work in between, or stop: yields ``(done, total)``, returns the CSV.
 
@@ -74,7 +81,8 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     channels by their maximum. A file named after a channel holds that channel, also
     where an image has its channels in another order. Sets of several timepoints,
     slices or patches get columns for them. ``Metadata_Checked`` is ``yes`` when a person drew,
-    corrected or accepted the outlines, ``no`` when only a model did. Files of the
+    corrected or accepted the outlines, ``no`` when only a model did, or for the ids in
+    ``wrong``, which a person found to need correcting. Files of the
     same name are replaced; the CSV is written last.
 
     Raises:
@@ -126,7 +134,7 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     places = _places(rows)
     used = {"image", "plate", "well", "checked", *(name.lower() for name in places)}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
-    checked = checked_by_person(config, ts.history.checked())
+    checked = checked_by_person(config, ts.history.checked().difference(wrong))
     drawn = {config.label_channel(), *config.training_channels()}
 
     folder = Path(folder).expanduser().resolve()
@@ -362,6 +370,13 @@ def _methods(
         sentences.append(f"Images left out on purpose: {excluded}.")
     if pending := sum(not r.processed for r in units):
         sentences.append(f"Images not outlined, so not included: {pending}.")
+    if not config.training.segment_all:
+        sentences.append(PART_OF_ALL)
+    weakest = weakest_kept(config)
+    if weakest.concerns(
+        r for r, checked in zip(rows, seen, strict=True) if not checked
+    ):
+        sentences.append(f"{weakest.words} Not all outlines there were checked.")
     if projections := sorted({r.projection for r in rows if r.projection}):
         sentences.append(
             f"Z-stacks were projected ({', '.join(projections)}) for the outlined "

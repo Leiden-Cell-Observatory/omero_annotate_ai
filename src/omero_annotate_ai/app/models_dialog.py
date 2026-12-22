@@ -23,12 +23,14 @@ from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
 
 from . import envs
+from .training import MODEL
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -65,7 +67,7 @@ def methods_text(status: dict[str, Any]) -> str:
         engine = {"torch": "PyTorch", "tensorflow": "TensorFlow"}[library]
         number = versions.get(library) or versions.get(f"{library}-cpu", "")
         device = record["test"].get("device", "")
-        where = {"cpu": "on the processor", "mps": "on the GPU of a Mac"}.get(
+        where = {"cpu": "on the processor", "mps": "on the graphics chip of a Mac"}.get(
             device, f"on a graphics card, {record['build_name']}"
         )
         models.append(
@@ -94,7 +96,7 @@ def state_words(entry: dict[str, Any]) -> str:
     test = record["test"]
     if not test["ok"]:
         return f"Installed, but it did not work when tried: {test['problem']}"
-    place = {"cpu": "the processor", "mps": "the Mac's GPU"}.get(
+    place = {"cpu": "the processor", "mps": "the Mac's graphics chip"}.get(
         test["device"], "the graphics card"
     )
     return f"Installed. {test['seconds']:.1f} seconds for a small image on {place}."
@@ -112,6 +114,7 @@ class ModelRow(QFrame):
         self.state.setProperty("role", "muted")
         self.button = QPushButton()
         self.button.hide()
+        self.gb = 0.0  # what adding it takes
         name = QLabel(envs.NAMES[model])
         name.setProperty("role", "strong")
         purpose = QLabel(PURPOSE[model])
@@ -217,6 +220,7 @@ class ModelsDialog(QDialog):
             if record is not None:
                 action = "Remove" if record["test"]["ok"] else "Try again"
             row = self.rows[entry["model"]]
+            row.gb = entry["gb"]
             row.show_state(state_words(entry), action if status["writable"] else "")
 
     def _copy_versions(self) -> None:
@@ -230,6 +234,8 @@ class ModelsDialog(QDialog):
     def _act(self, row: ModelRow) -> None:
         name = envs.NAMES[row.model]
         if row.button.text() == "Remove":
+            if not self._sure_to_remove(row, name):
+                return
             arguments, doing = ["--remove", row.model], f"Removing {name}"
         else:
             arguments, doing = ["--models", row.model, "--attended"], f"Adding {name}"
@@ -241,6 +247,22 @@ class ModelsDialog(QDialog):
             lambda _: self._start(arguments, doing),
             lambda _: self._start(arguments, doing),
         )
+
+    def _sure_to_remove(self, row: ModelRow, name: str) -> bool:
+        without = (
+            " Until then, models you trained do not run here; they are not deleted."
+            if row.model == MODEL
+            else ""
+        )
+        answer = QMessageBox.question(
+            self,
+            f"Remove {name}",
+            f"Remove {name} from this computer? Adding it again takes about "
+            f"{row.gb:.1f} GB and an internet connection.{without}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _start(self, arguments: list[str], doing: str) -> None:
         self._doing, self._stopped, self._last_line = doing, False, ""
