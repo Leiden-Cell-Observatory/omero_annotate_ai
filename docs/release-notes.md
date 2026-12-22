@@ -13,7 +13,8 @@ with one panel, needs no Python, and picks the build that fits the graphics card
 2. **Label** with napari's tools, a click with micro-SAM, or Cellpose or StarDist to correct.
 3. **Train** Cellpose on the labels. The model is tested against the one before training, and the
    app says when it does worse under one condition, which can look like an effect of a treatment.
-4. **Run on all images** of the dataset or plate, and correct where needed.
+4. **Run on all images** of the dataset or plate: try the model on a few first, watch it work, and
+   correct where needed.
 5. **Export** for CellProfiler, or as a copy to share.
 
 **Breaking**

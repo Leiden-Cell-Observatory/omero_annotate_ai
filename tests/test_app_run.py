@@ -3,6 +3,7 @@ result for CellProfiler. The model is a stand-in, in a process like the real one
 
 import sys
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,11 +26,18 @@ from omero_annotate_ai.app import (  # noqa: E402
     run_job,
     run_model,
     save_cellprofiler,
+    step_run,
 )
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
-from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # noqa: E402
+from omero_annotate_ai.app.models import (  # noqa: E402
+    PARAMS,
+    ModelError,
+    ModelWorkers,
+    Scripts,
+)
 from omero_annotate_ai.app.panel import Panel  # noqa: E402
 from omero_annotate_ai.app.run_job import interrupted  # noqa: E402
+from omero_annotate_ai.app.viewer import read_pixels  # noqa: E402
 from omero_annotate_ai.errors import ConfigError, ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.processing.model_record import (  # noqa: E402
@@ -89,7 +97,9 @@ def lab(tmp_path, monkeypatch):
     Images 1-5 are DMSO, the others Nutlin. ``make(storage=...)`` makes it.
     """
 
-    def make(storage="local", n=10, outlined=3, patches=False, values=None):
+    def make(
+        storage="local", n=10, outlined=3, patches=False, values=None, stack=False
+    ):
         config, source, omero = omero_set(tmp_path, n_images=n)
         config.storage = storage
         config.split.seed = 3
@@ -97,6 +107,11 @@ def lab(tmp_path, monkeypatch):
             config.sampling.patches = {"per_image": 1, "width": 8, "height": 8}
         for image, value in (values or {}).items():
             source.arrays[image][:] = value
+        if stack:  # each slice has its own row of pixels
+            config.projection = "max"
+            for i in source.arrays:
+                source.arrays[i] = np.zeros((1, 1, 3, 16, 16), np.uint16)
+                source.arrays[i][0, 0, range(3), range(3)] = i
         config.training.train_n = outlined
 
         drugs = {
@@ -279,6 +294,14 @@ class TestSettings:
         assert settings["params"]["flow_threshold"] == 0.4  # not in this old record
         assert settings["family"] == "cellpose4" and settings["channel"] == 0
 
+    def test_a_family_with_one_version_is_found_by_its_name(self, lab, monkeypatch):
+        lab = lab()
+        trained = {"trainer": "microsam", "version": "1.8.2", "params": {}}
+        info = train(lab.ts, weights=b"other", training=trained)
+        monkeypatch.setitem(PARAMS, "microsam", {"own_model": "file"})
+        settings = run_model.run_settings(info, lab.ts.config)
+        assert settings["family"] == "microsam"
+
     @pytest.mark.parametrize(
         ("changes", "words"),
         [
@@ -391,6 +414,21 @@ class TestRun:
         run = make_run(lab, workers)
         run_all(run)
         assert "42 31" in calls(lab) and all(r.processed for r in run.target.rows)
+
+    def test_a_planned_image_looks_as_the_run_reads_it(self, lab, workers, storage):
+        """In the viewer and when the model is tried: here the brightest of a stack."""
+        lab = lab(storage, stack=True)
+        run = make_run(lab, workers)
+        row = next(r for r in run.target.units() if r.image_id == 7)
+        shown = read_pixels(run.target, row)
+        tried = run_model.read_for(run.target, row, run.settings).pixels
+        assert shown.max() == 7 and shown.min() == 0 and row.projection == "max"
+        run.start()
+        run.todo = deque([row.annotation_id])
+        item = run.load()
+        run.end(stopped=True)
+        np.testing.assert_array_equal(shown, item.pixels)
+        np.testing.assert_array_equal(tried, item.pixels)
 
     def test_images_on_omero_do_not_fill_the_disk(self, lab, workers, storage):
         lab = lab(storage)
@@ -601,6 +639,24 @@ def ended(qtbot, panel) -> None:
     qtbot.waitUntil(lambda: panel.job is None, timeout=30_000)
 
 
+def on_screen(panel) -> tuple[int, int | None]:
+    """The image that is shown (its pixels are its ID) and its labels; None without."""
+    layers = panel.viewer.napari.layers
+    image = int(np.max(layers["Image"].data)) if "Image" in layers else 0
+    labels = panel.viewer.labels
+    return image, None if labels is None else int(np.max(labels.data))
+
+
+def shows(qtbot, panel, image, labels) -> None:
+    qtbot.waitUntil(lambda: on_screen(panel) == (image, labels), timeout=10_000)
+
+
+def pick(step, image) -> None:
+    """Click on an image in the list."""
+    row = next(r for r in step.target.rows if r.image_id == image)
+    step.list.setCurrentItem(step.list._items[row.annotation_id])
+
+
 def says(qtbot, step, words) -> None:
     qtbot.waitUntil(lambda: words in step.about.text(), timeout=10_000)
 
@@ -628,6 +684,78 @@ class TestRunStep:
         step.list.chosen.emit(step.target.rows[-1].annotation_id)
         qtbot.waitUntil(lambda: panel.viewer.labels is not None, timeout=5000)
         assert not panel.viewer.labels.editable
+
+    @pytest.mark.parametrize("storage", ["local", "omero"])
+    def test_all_images_are_there_before_a_run(
+        self, qtbot, panel, lab, opened, storage
+    ):
+        step = opened(lab(storage).ts)
+        shown = {
+            row.image_id: (item.text(0), item.text(3))
+            for row in step.target.rows
+            for item in [step.list._items[row.annotation_id]]
+        }
+        assert shown == {i: ("✓", "1") if i < 4 else ("", "") for i in range(1, 11)}
+        shows(qtbot, panel, 1, 1)
+        pick(step, 7)
+        shows(qtbot, panel, 7, None)
+
+    @pytest.mark.parametrize("storage", ["local", "omero"])
+    def test_trying_the_model_saves_nothing(
+        self, qtbot, panel, lab, opened, hold, storage
+    ):
+        lab = lab(storage, values={8: 66})
+        step = opened(lab.ts)
+        sets = set(lab.ts.home.glob("*/*")), dict(lab.omero.titles)
+        pick(step, 7)
+        step.trial.click()
+        qtbot.waitUntil(lambda: "finds 1 object here." in step.tried.text())
+        assert on_screen(panel) == (7, 7) and not panel.viewer.labels.editable
+        step.trial.click()  # take them away
+        shows(qtbot, panel, 7, None)
+        pick(step, 2)
+        step.trial.click()
+        qtbot.waitUntil(lambda: "1 object here, you labelled 1" in step.tried.text())
+        pick(step, 8)
+        step.trial.click()
+        said = panel.message.text
+        qtbot.waitUntil(lambda: "this image is too odd" in said.text(), timeout=5000)
+        assert step.tried.text() == "" and step.trial.isEnabled()
+        assert (set(lab.ts.home.glob("*/*")), lab.omero.titles) == sets
+
+        hold(0)  # the user goes on to another image before the model is done
+        pick(step, 5)
+        step.trial.click()
+        qtbot.waitUntil(lambda: panel.compute.busy_since is not None, timeout=5000)
+        pick(step, 6)
+        shows(qtbot, panel, 6, None)
+        hold.go()
+        qtbot.waitUntil(lambda: calls(lab)[-1] == "5 31", timeout=5000)
+        qtbot.wait(100)
+        assert on_screen(panel) == (6, None) and step.tried.text() == ""
+
+    def test_the_run_is_followed_until_an_image_is_clicked(
+        self, qtbot, panel, lab, opened, hold, monkeypatch
+    ):
+        monkeypatch.setattr(step_run, "EVERY", 0.0)
+        step = opened(lab().ts)
+        hold(2)
+        step.start.click()
+        done(qtbot, panel, 5)
+        last = panel.job.last
+        image = int(last.labels.max())
+        assert on_screen(panel) == (image, image)
+        assert step.list._items[last.id].text(3) == "1"
+        pick(step, 2)
+        assert not step.follow.isChecked()
+        shows(qtbot, panel, 2, 2)
+        step.follow.click()
+        assert on_screen(panel) == (image, image)
+        pick(step, 2)
+        hold.go()
+        ended(qtbot, panel)
+        says(qtbot, step, "All 10 images are labelled.")
+        shows(qtbot, panel, 2, 2)
 
     def test_a_corrected_image_is_checked(self, qtbot, panel, lab, workers, opened):
         lab = lab()
@@ -777,7 +905,7 @@ class TestRunStep:
         assert "too odd" in panel.message.details
         qtbot.waitUntil(lambda: step.start.text() == "Go on with 1", timeout=5000)
 
-    def test_another_model_gets_another_set(self, qtbot, lab, workers, opened):
+    def test_another_model_gets_another_set(self, qtbot, panel, lab, workers, opened):
         """Or a difference between conditions could be one between models."""
         lab = lab()
         run_all(make_run(lab, workers))
@@ -786,6 +914,15 @@ class TestRunStep:
         step = opened(lab.ts)
         assert step.about.text().startswith("The model labels 7 images.")
         assert step.plan.target.name == "fake_set, all images 2"
+        names = [step.models.itemText(i) for i in range(step.models.count())]
+        assert names == ["Better, finds 8 of 9", "Nuclei, finds 8 of 9"]
+        step.models.setCurrentIndex(1)
+        step.models.activated.emit(1)
+        says(qtbot, step, "All 10 images are labelled.")
+        pick(step, 8)  # and it is still this model after correcting an image
+        step.correct.click()
+        panel.go_to("run", first=step._chosen)
+        says(qtbot, panel.step, "All 10 images are labelled.")
 
     @pytest.mark.parametrize(
         ("scoring", "words"),
@@ -806,6 +943,7 @@ class TestRunStep:
         )
         step = opened(lab.ts)
         assert words in step.note.text() and not step.start.isEnabled()
+        assert step.trial.isEnabled()
 
     def test_without_a_model_it_says_what_to_do(self, qtbot, panel, lab):
         lab = lab()

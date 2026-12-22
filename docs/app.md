@@ -122,11 +122,19 @@ model*, a file in the folder `models` of the training set: the one named after t
 
 ![Step 4: an image that the model labelled](images/app_run.webp)
 
-*Run on all images* labels every image of the dataset or plate with the newest model. The images
-you labelled yourself keep your labels. You can work in other steps meanwhile. *Stop* keeps what
-is done.
+All images of the dataset or plate are in the list, and the first is shown. ✓ is an image that a
+person labelled.
 
-Then look through the list; ✓ is an image that a person labelled or corrected. Click on the heading *Labels* to sort: images with no labels, or far
+**Try the model first.** Choose an image without ✓ and press *Try on this image*: you see what the
+model finds there. Nothing is saved. Do this for a few images of each condition. With more than one
+trained model, choose one above the list; the newest is chosen to begin with.
+
+*Run on all images* then labels every image. The images you labelled yourself keep your labels.
+Each image is shown when it is done; click on another one to look at that, and tick *Show each
+image when it is done* to follow the run again. You can work in other steps meanwhile. *Stop*
+keeps what is done. Every model has its own results: choose another model to see those.
+
+Then look through the list. Click on the heading *Labels* to sort: images with no labels, or far
 more than others, are the first to check. *Correct this image* opens one in step 2.
 
 **Correct as the last thing you do.** The model does not learn from what you correct here, and a
