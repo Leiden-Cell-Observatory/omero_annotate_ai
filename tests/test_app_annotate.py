@@ -18,6 +18,7 @@ from omero_annotate_ai.app import asking, outlining, places  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
+from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from tests.fakes import annotate as annotate_all  # noqa: E402
 from tests.fakes import create_set, omero_set, reopen  # noqa: E402
@@ -1021,10 +1022,9 @@ class TestLargeImages:
         models = LargeModels("microsam")
         me = start(models, large_set)
         me.page.canvas.center_on(750, 1300, 100)
-        me.until(lambda: me.page.asking.progress[0] > 0)
-        models.gates["embed"] = threading.Event()
-        me.until(lambda: me.page.asking.progress[0] == me.page.asking.progress[1])
-        assert me.says == ""
+        seen = {t.number for t in nearest(LARGE, me.page.canvas.view, only=True)}
+        me.until(lambda: seen <= me.page.asking._tiles(me.page.image))
+        assert len(seen) < 15 and me.says == ""  # whatever is still read elsewhere
 
     def test_keeping_an_object_in_a_5000_pixel_image_is_quick(self, start, tmp_path):
         ts, source, _ = make_set(tmp_path, n_images=2)
