@@ -231,6 +231,9 @@ class _Reconciler:
             this = _Waiting(accepted, digest, path)
             if self._may_save(unit, this) or not self._was_saved(unit, digest):
                 found.append(this)
+            elif path != mask:  # put back from here, and replaced since
+                self.training_set.history.keep_mask(unit.annotation_id, path)
+                path.unlink()
         return sorted(found, key=lambda w: w.moment), here
 
     def _was_saved(self, unit: Row, digest: str) -> bool:

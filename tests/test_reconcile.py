@@ -742,6 +742,23 @@ class TestAcceptedHere:
         again = reopen(ts, source, omero)
         assert not path.exists() and again.saved_mask(again.rows[0]) is not None
 
+    def test_outlines_put_back_and_replaced_wait_no_more(self, tmp_path):
+        """Their upload failed; anna put them back herself and corrected them again."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        review = ScriptedAnnotator(image_mask, review_fn=edited)
+        omero.fail = {"label": omero.calls["label"] + 1}
+        ts.review(review)
+        (waits,) = ts.history.unsaved(unit)
+        ts.restore(unit, waits.mask)
+        shift = ScriptedAnnotator(image_mask, review_fn=lambda pixels, mask: mask * 2)
+        ts.review(shift)
+        now = ts.rows[0].mask_digest
+        again = reopen(ts, source, omero)
+        assert again.rows[0].mask_digest == now != waits.mask
+        assert not all_beside(again.bundle_dir, "unsaved")
+        assert again.history.mask(unit, waits.mask) is not None
+
     @pytest.mark.parametrize("review", [True, False])
     def test_so_does_one_that_never_got_into_the_table(self, tmp_path, review):
         """Its table row failed, and the program ends while the next correction of the
