@@ -597,18 +597,34 @@ class Installer:
         (self.target / "weights").mkdir(exist_ok=True)
         command = [str(python_in(self.folder("app"))), str(self.setup / "check.py")]
         env = clean_environment() | {"OMERO_ANNOTATE_ENVS": str(self.target / "envs")}
-        try:
-            output = self._run([*command, *(what or ["--window"])], env)
-        except CommandFailed as error:
-            output = error.output
-        result = _last_json(output)
-        if not result:
+
+        def attempt() -> dict[str, Any]:
+            try:
+                output = self._run([*command, *(what or ["--window"])], env)
+            except CommandFailed as error:
+                output = error.output
+            if result := _last_json(output):
+                return result
             missing = self._missing_libraries() if environment == "app" else ""
-            result = {"ok": False, "problem": missing or _last_line(output)}
-        _let_everybody_read(self.target / "weights")
+            return {"ok": False, "problem": missing or _last_line(output)}
+
+        file = self.folder(environment) / RECORD
         record = self.record(environment) or {}
-        record["test"] = result
-        _write_json(self.folder(environment) / RECORD, record)
+        record["test"] = result = attempt()
+        has_gpu = self.build.extra != "cpu" or self.computer.system == "Darwin"
+        if not result["ok"] and environment != "app" and has_gpu:
+            # Some cards compute wrongly without an error; the processor does not.
+            _write_json(file, {**record, "processor_only": True})  # the app reads it
+            again = attempt()
+            if again["ok"]:
+                say(
+                    f"{name} did not work on the graphics card, so it will use the "
+                    f"processor. On the card: {result['problem']}"
+                )
+                record |= {"test": again, "processor_only": True, "gpu_test": result}
+                result = again
+        _let_everybody_read(self.target / "weights")
+        _write_json(file, record)
         if not result["ok"]:
             say(f"{name} is installed but did not pass its test: {result['problem']}")
             return False
@@ -624,6 +640,7 @@ class Installer:
             result["device"] == "cpu"
             and self.build.extra != "cpu"
             and environment != "stardist"
+            and "processor_only" not in record
         ):
             say(
                 f"PyTorch for {self.build.name} was installed, but did not find the card. "

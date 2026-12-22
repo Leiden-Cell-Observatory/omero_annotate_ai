@@ -99,7 +99,8 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 # Run inside the model's process. `task.export` keeps functions and models there
 # between calls; inputs arrive as variables; NDArrays live in shared memory.
 # `device` is where the model runs: "cuda" (NVIDIA, and AMD through ROCm), "mps"
-# (Apple) or "cpu". Cellpose's `gpu=True` takes any of the three, best first.
+# (Apple) or "cpu". Loading gets `gpu`, False where a GPU gave wrong results when the
+# model was installed. Cellpose's `gpu=True` takes any of the three, best first.
 
 MICROSAM_LOAD = """
 from collections import OrderedDict
@@ -113,12 +114,14 @@ from micro_sam.v2.prompt_based_segmentation import (
     promptable_segmentation_2d, tiled_promptable_segmentation_2d,
 )
 
+device = str(get_device()) if gpu else "cpu"
 predictors = {}
 embeddings = OrderedDict()  # key -> (model type, predictor, embedding, tiled)
 
 def predictor_for(model_type):
     if model_type not in predictors:
-        predictors[model_type] = get_sam2_image_predictor(get_sam2_model(model_type=model_type))
+        model = get_sam2_model(model_type=model_type, device=device)
+        predictors[model_type] = get_sam2_image_predictor(model)
     return predictors[model_type]
 
 def drop(key):
@@ -161,7 +164,7 @@ def outline(key, points, labels, box, out):
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
 
 task.export(embed=embed, outline=outline)
-task.outputs["device"] = str(get_device())  # where get_sam2_model puts every model
+task.outputs["device"] = device
 """
 
 MICROSAM_EMBED = """
@@ -175,32 +178,39 @@ outline(key, points, labels, box, out.ndarray())
 LOAD = {
     "cellpose4": """
 from cellpose import core, models
+device = core.assign_device(gpu=gpu)[0]
 cache = {}
 def get(variant, own_model):
     key = own_model or variant
     if key not in cache:
-        cache[key] = models.CellposeModel(gpu=True, pretrained_model=key)
+        # In 16 bits a Mac's GPU finds no objects at all, without an error.
+        cache[key] = models.CellposeModel(
+            gpu=gpu, pretrained_model=key, use_bfloat16=device.type != "mps"
+        )
     return cache[key]
 task.export(get=get)
-task.outputs["device"] = str(core.assign_device(gpu=True)[0])
+task.outputs["device"] = str(device)
 """,
     "cellpose3": """
 from cellpose import core, models
+device = core.assign_device(gpu=gpu)[0]
 cache = {}
 def get(variant, own_model):
     key = own_model or variant
     if key not in cache:
         chosen = {"pretrained_model": own_model} if own_model else {"model_type": variant}
-        cache[key] = models.CellposeModel(gpu=True, **chosen)
+        cache[key] = models.CellposeModel(gpu=gpu, **chosen)
     return cache[key]
 task.export(get=get)
-task.outputs["device"] = str(core.assign_device(gpu=True)[0])
+task.outputs["device"] = str(device)
 """,
     "stardist": """
 import os
 import tensorflow as tf
 from csbdeep.utils import normalize
 from stardist.models import StarDist2D
+if not gpu:
+    tf.config.set_visible_devices([], "GPU")
 cache = {}
 def get(variant, own_model):
     key = own_model or variant
@@ -212,7 +222,7 @@ def get(variant, own_model):
             cache[key] = StarDist2D.from_pretrained(variant)
     return cache[key]
 task.export(get=get, normalize=normalize)
-task.outputs["device"] = "cuda" if tf.config.list_physical_devices("GPU") else "cpu"
+task.outputs["device"] = "cuda" if tf.config.get_visible_devices("GPU") else "cpu"
 """,
 }
 
@@ -544,7 +554,9 @@ class ModelWorkers:
                 self._services[model] = service
         if not service.loaded:
             try:
-                outputs = service.run(service.scripts.load, {})
+                outputs = service.run(
+                    service.scripts.load, {"gpu": not envs.processor_only(model)}
+                )
             except _WorkerError as error:
                 self._drop(model)
                 raise ModelError(

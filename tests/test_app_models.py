@@ -1,5 +1,6 @@
 """Model processes through Appose: stand-in workers (numpy only), real micro-SAM opt-in."""
 
+import json
 import os
 import sys
 import threading
@@ -249,11 +250,28 @@ time.sleep(60)
         finally:
             w.close()
 
+    @pytest.mark.parametrize("wrong_on_gpu", [False, True])
+    def test_a_gpu_that_gave_wrong_results_is_not_used(
+        self, tmp_path, monkeypatch, wrong_on_gpu
+    ):
+        monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path))
+        (tmp_path / "echo").mkdir()
+        record = {"processor_only": True} if wrong_on_gpu else {}
+        (tmp_path / "echo" / "installed.json").write_text(json.dumps(record))
+        load = 'task.outputs["device"] = "cuda" if gpu else "cpu"\n'
+        scripts = {"echo": Scripts(load + STANDIN["echo"].load, STANDIN["echo"].calls)}
+        w = ModelWorkers(lambda model: Path(sys.prefix), scripts)
+        try:
+            w.propose("echo", discs(), {})
+            assert w.device("echo") == ("cpu" if wrong_on_gpu else "cuda")
+        finally:
+            w.close()
+
     @pytest.mark.parametrize("model", ["cellpose4", "cellpose3"])
     def test_cellpose_takes_any_gpu(self, model):
         # Asking CUDA first would leave out Apple's GPU (MPS).
         load = SCRIPTS[model].load
-        assert "gpu=True" in load and "cuda" not in load
+        assert "assign_device(gpu=gpu)" in load and "cuda" not in load
 
     def test_a_model_that_is_not_installed(self):
         workers = ModelWorkers(lambda model: None, STANDIN)
@@ -275,7 +293,13 @@ class TestMicroSamScript:
             return SimpleNamespace(close=lambda: closed.append(save_path))
 
         util = ModuleType("micro_sam.v2.util")
-        util.get_sam2_model = lambda model_type: built.append(model_type) or model_type
+
+        def build(model_type, device):
+            built.append(model_type)
+            assert device == "cuda"
+            return model_type
+
+        util.get_sam2_model = build
         util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
         util.precompute_image_embeddings = precompute
         util.resolve_default_tiling = lambda *_: (None, None)
@@ -292,7 +316,8 @@ class TestMicroSamScript:
         monkeypatch.setitem(
             sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
         )
-        scope = {"task": SimpleNamespace(export=lambda **_: None, outputs={})}
+        task = SimpleNamespace(export=lambda **_: None, outputs={})
+        scope = {"task": task, "gpu": True}
         exec(MICROSAM_LOAD, scope)
         return SimpleNamespace(
             embed=scope["embed"],

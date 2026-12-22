@@ -12,6 +12,7 @@ import sys
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -58,6 +59,7 @@ class Uv:
         self.environments: list[dict[str, str]] = []
         self.fail_at = ""
         self.test = {"ok": True, "device": "cpu", "seconds": 1.0}
+        self.next_tests: list[dict[str, Any]] = []  # used before `test`
 
     def __call__(self, command, env) -> str:
         self.commands.append(list(command))
@@ -76,7 +78,14 @@ class Uv:
             (Path(command[-1]) / assets / "icon.png").write_bytes(b"png")
         if "freeze" in command:
             return "torch==2.14.1\nzeroc-ice @ https://example.org/a-b/zeroc_ice-3.6.5-cp312.whl\n"
-        return json.dumps(self.test) if "check.py" in command[1] else ""
+        if "check.py" not in command[1]:
+            return ""
+        model = "--models" in command and self.next_tests
+        return json.dumps(self.next_tests.pop(0) if model else self.test)
+
+    def tries(self) -> int:
+        """How often a model was tried."""
+        return sum("--models" in command for command in self.commands)
 
     def syncs(self) -> list[str]:
         """``group`` or ``group+extra`` of every ``uv sync``."""
@@ -360,6 +369,33 @@ class TestInstall:
     def test_a_gpu_build_that_finds_no_card_is_told(self, target, uv, capsys):
         installer(target, uv, torch="cuda").install(["cellpose4"])
         assert "did not find the card" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("computer", "torch"), [(MAC, "auto"), (LINUX, "cuda"), (LINUX, "rocm")]
+    )
+    def test_a_gpu_that_computes_wrongly_is_not_used(
+        self, target, uv, capsys, computer, torch
+    ):
+        wrong = {"ok": False, "device": "mps", "problem": "it outlined 0 of 9."}
+        uv.next_tests = [wrong]
+        assert installer(target, uv, computer, torch).install(["cellpose4"])
+        told = capsys.readouterr().out
+        assert "will use the processor. On the card: it outlined 0 of 9." in told
+        assert "works: 1.0 seconds for a small image on the processor" in told
+        assert "did not find the card" not in told
+        assert envs.processor_only("cellpose4")
+        record = json.loads((target / "envs/cellpose4/installed.json").read_text())
+        assert record["test"]["ok"] and record["gpu_test"] == wrong
+
+    def test_a_model_wrong_on_the_processor_too(self, target, uv):
+        uv.test = {"ok": False, "problem": "no weights."}
+        assert not installer(target, uv, MAC).install(["cellpose4"])
+        assert uv.tries() == 2 and not envs.processor_only("cellpose4")
+
+    def test_without_a_gpu_a_model_is_tried_once(self, target, uv):
+        uv.test = {"ok": False, "problem": "no weights."}
+        assert not installer(target, uv).install(["cellpose4"])
+        assert uv.tries() == 1
 
     def test_the_app_never_replaces_itself(self, target, uv, monkeypatch):
         installer(target, uv).install([])

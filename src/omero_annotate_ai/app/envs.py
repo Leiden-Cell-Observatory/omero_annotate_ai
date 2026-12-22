@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -76,6 +77,16 @@ def prefix(model: str) -> Path | None:
     if python_in(own) is not None:
         return own
     return Path(sys.prefix) if _here(model) else None
+
+
+def processor_only(model: str) -> bool:
+    """Whether ``model`` gave wrong results on this computer's GPU when the installer
+    tried it, and good ones on the processor."""
+    try:
+        record = json.loads((root() / model / "installed.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(record.get("processor_only"))
 
 
 _WEIGHTS_VARIABLE = {

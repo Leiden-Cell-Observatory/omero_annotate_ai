@@ -19,8 +19,9 @@ Python and no administrator rights, and puts everything in one folder.
 
 With micro-SAM and Cellpose 4 it downloads about 2.5 GB without a graphics card, 5 GB with an
 NVIDIA card and 9 GB with an AMD card (7, 12 and 22 GB on the disk). It then
-tries each model once on a test image and says how long that took. Models can be added and
-removed later under *Models* on the start page.
+tries each model once on a test image and says how long that took. A model that outlines the
+test image wrongly on the graphics card is used on the processor instead, and the installer says
+so. Models can be added and removed later under *Models* on the start page.
 
 | Computer | Models | Runs on |
 |---|---|---|
