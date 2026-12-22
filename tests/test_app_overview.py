@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("qtpy")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QProgressBar, QWidget  # noqa: E402
+from qtpy.QtWidgets import QLabel, QProgressBar, QPushButton, QWidget  # noqa: E402
 
 from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
@@ -20,7 +20,9 @@ from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm, Planes  # noqa: E402
+from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
+from omero_annotate_ai.processing.model_record import ModelInfo  # noqa: E402
 from omero_annotate_ai.rows import rows_to_frame  # noqa: E402
 from tests import fakes  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -31,6 +33,7 @@ from tests.fakes import (  # noqa: E402
     omero_set,
     reopen,
 )
+from tests.layouts import SIZES, cut_off, letters  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -122,7 +125,7 @@ def button(table, text):
 class TestConditions:
     def test_images_objects_and_people_per_condition(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.ben)
-        assert page.summary.text() == "6 of 9 images done, 6 objects"
+        assert page.summary.text() == "6 of 9 images outlined, 6 objects"
         assert page.key.currentText() == "drug"
         assert lines(page.conditions) == [
             "DMSO | 3 of 3 images | 3 objects | anna 3",
@@ -199,6 +202,17 @@ class TestConditions:
         for label in (page.news, page.warning, window.message.text):
             assert label.textFormat() == plain
 
+    def test_the_heading_is_the_word_of_the_plate(self, qtbot, window, shared):
+        def words(ts):
+            labels = shown(qtbot, window, ts).findChildren(QLabel)
+            return {w.text() for w in labels} & {"Images by", "drug", "Conditions"}
+
+        assert words(shared.ben) == {"Images by"}  # by drug or well: a choice
+        assert window.page.key.currentText() == "drug"
+        for row in shared.ben.rows:
+            row.well = ""
+        assert words(shared.ben) == {"drug"}
+
     def test_a_large_plate_is_shown_quickly(self, qtbot, window, tmp_path):
         """384 wells with 9 outlined images each took seconds, every minute again."""
         config, source, omero = omero_set(tmp_path, n_images=1)
@@ -256,16 +270,16 @@ class TestParts:
     def test_are_counted_as_parts(self, qtbot, window, movie):
         annotate(movie, limit=2)
         page = shown(qtbot, window, movie)
-        assert page.summary.text() == "2 of 12 parts of 3 images done, 2 objects"
+        assert page.summary.text() == "2 of 12 parts of 3 images outlined, 2 objects"
         assert "2 of 12 parts" in lines(page.conditions)[0]
-        assert "2 parts done" in lines(page.people)[0]
+        assert "2 parts outlined" in lines(page.people)[0]
         shown_lines = [*lines(page.conditions), *lines(page.people)]
         assert "image" not in "\n".join(shown_lines).replace("All images", "")
 
     def test_one_part_of_each_image_is_an_image(self, qtbot, window, tmp_path):
         config, source, omero = omero_set(tmp_path)
         ts = create_set(config, source, omero, tmp_path / "home")
-        assert "0 of 3 images done" in shown(qtbot, window, ts).summary.text()
+        assert "0 of 3 images outlined" in shown(qtbot, window, ts).summary.text()
 
     def test_wells_of_several_plates_share_a_line_and_that_is_said(
         self, qtbot, window, shared
@@ -337,8 +351,8 @@ class TestPeople:
     def test_who_did_what(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.ben)
         assert lines(page.people) == [
-            "anna | 3 images done | 3 objects | just now",
-            "ben (you) | 3 images done | 3 objects | just now",
+            "anna | 3 images outlined | 3 objects | just now",
+            "ben (you) | 3 images outlined | 3 objects | just now",
         ]
 
     def test_a_colleagues_live_claim_is_explained_not_freed(
@@ -438,10 +452,113 @@ class TestNextStep:
         page = shown(qtbot, window, shared.anna)
         page.elsewhere["explore"].click()
         page = window.page
-        qtbot.waitUntil(lambda: "6 done" in page.summary.text(), timeout=5000)
+        qtbot.waitUntil(lambda: "6 outlined" in page.summary.text(), timeout=5000)
         page.show_view(objects=True)
         window.overview(page.ts)
         assert isinstance(window.page, OverviewPage)
+
+
+def filled(page) -> list[str]:
+    """What the filled buttons on the page say."""
+    buttons = page.findChildren(QPushButton)
+    return [
+        b.text() for b in buttons if b.property("primary") == "true" and b.isVisible()
+    ]
+
+
+class TestEverythingOutlined:
+    """The filled button is the next step, also when nothing is left to outline."""
+
+    @pytest.fixture
+    def outlined(self, window, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        config.storage = "local"
+        ts = create_set(config, source, omero, tmp_path / "home")
+        window.show()
+        annotate(ts, limit=None)
+        return ts
+
+    def add_model(self, ts, matched, *, images=5):
+        """A model that finds ``matched`` of 91 objects; before training it was 60."""
+
+        def score(found, extra):
+            return {"images": images, "truth": 91, "matched": found, "extra": extra}
+
+        record = {"images": [], "scoring": {"untrained": score(60, 20)}}
+        created = "2026-12-21T10:00:00+00:00"
+        digest = f"{matched:064}"
+        info = ModelInfo(
+            "Model", None, created, 20, score(matched, 6), None, digest, record
+        )
+        weights = ts.home / "weights"
+        weights.write_text("made up")
+        folder = ts.bundle_dir / "models"
+        folder.mkdir(exist_ok=True)
+        model_files.save_model(folder, weights, info)
+
+    def test_training_comes_next(self, qtbot, window, outlined):
+        page = shown(qtbot, window, outlined)
+        assert page.outline.isHidden()
+        assert filled(page) == ["Train a model"]
+
+    def test_images_to_outline_come_first(self, qtbot, window, shared):
+        window.show()
+        assert filled(shown(qtbot, window, shared.ben)) == ["Outline images"]
+
+    def test_running_comes_after_a_good_model(self, qtbot, window, outlined):
+        self.add_model(outlined, 85)
+        page = shown(qtbot, window, outlined)
+        assert filled(page) == ["Run on all images"]
+
+    @pytest.mark.parametrize(("matched", "images"), [(30, 5), (0, 5), (85, 0)])
+    def test_a_model_that_is_worse_or_untested_is_not_run(
+        self, qtbot, window, outlined, matched, images
+    ):
+        self.add_model(outlined, matched, images=images)
+        assert filled(shown(qtbot, window, outlined)) == ["Train a model"]
+
+    def test_outlines_of_a_model_are_looked_at(self, qtbot, window, outlined):
+        """There is nothing to train on in a set over all images."""
+        own = outlined._config.own_extension()
+        outlined._config.extensions["omero_annotate_ai"] = {**own, "outlined_in": 1}
+        assert filled(shown(qtbot, window, outlined)) == ["Explore"]
+
+    def test_the_models_not_being_listed_does_not_hide_the_set(
+        self, qtbot, window, outlined, monkeypatch
+    ):
+        def lost(ts):
+            raise ConnectionError("gone")
+
+        monkeypatch.setattr(overview, "models_of", lost)
+        page = shown(qtbot, window, outlined)
+        assert page.summary.text().startswith("3 of 3 images outlined")
+
+
+class TestSmallWindow:
+    @pytest.mark.parametrize(("width", "height", "size"), SIZES)
+    def test_every_button_can_be_reached(
+        self, qtbot, window, shared, width, height, size
+    ):
+        claim(shared.anna, shared.keys[8], "9@anna/anna-pc", hours_ago=30)
+        frame = shared.omero.tables[shared.ben.table_id]
+        frame["well_metadata"] = ['{"drug": "DMSO"}'] * 3 + [
+            '{"drug": "Nutlin-3a 10 µM for 24 hours"}'
+        ] * 6  # there is a warning, with its button
+        ts = reopen(
+            shared.anna,
+            shared.source,
+            shared.omero,
+            user="anna",
+            home=shared.home / "d",
+        )
+        with letters(size):
+            window.resize(width, height)
+            window.show()
+            page = shown(qtbot, window, ts)
+            qtbot.waitUntil(lambda: page.balance.isVisible(), timeout=5000)
+            qtbot.wait(50)
+            assert cut_off(window) == []
+            assert (window.width(), window.height()) == (width, height)
 
 
 class TestWhatOneMayDo:

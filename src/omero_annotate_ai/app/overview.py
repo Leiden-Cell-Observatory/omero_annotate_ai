@@ -10,6 +10,7 @@ The counts are read again every minute while the page is shown.
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -37,14 +38,18 @@ from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from ..trainingset import needs_omero
+from . import training
 from .account import AccountButton
 from .explore_cache import count_objects
+from .flow import FlowLayout
 from .labels import NameLabel, on_button, wrapped
 from .publish import PublishDialog
-from .run_model import looked_at, outlined_in
+from .run_model import looked_at, models_of, outlined_in
 
 if TYPE_CHECKING:
     from .window import MainWindow
+
+logger = logging.getLogger(__name__)
 
 REFRESH_MS = 60_000
 
@@ -70,6 +75,8 @@ class Facts:
     """Images whose outlines somebody looked at and left as they were."""
     unchecked: int = 0
     """Images outlined by a model that nobody has looked at."""
+    good_model: bool = False
+    """Whether a model of this set is worth running (see :func:`has_good_model`)."""
     history: dict[str, Sequence[Event]] = field(
         default_factory=dict[str, Sequence[Event]]
     )
@@ -108,6 +115,34 @@ def read(ts: Any) -> Facts:
         facts.names |= full_names(ts.conn, sorted(users))
     count_objects(ts, facts.rows, 0)  # as far as they were counted before
     return facts
+
+
+def open_images(facts: Facts) -> list[Row]:
+    """The images this user could be given now."""
+    me = f"@{claims.owner(facts.user)}"
+    return [
+        r
+        for r in facts.rows
+        if not r.processed
+        and not claims.held_by_other(r.claimed_by, r.claimed_at, me, facts.claim_hours)
+    ]
+
+
+def has_good_model(ts: Any, units: Sequence[Row]) -> bool:
+    """Whether a model of the set was tested, and its result page offers to run it on
+    all images rather than to outline more."""
+    try:
+        models = models_of(ts)
+    except Exception:  # noqa: BLE001 - it only decides which button is filled
+        logger.warning("The models of %s could not be listed", ts.name, exc_info=True)
+        return False
+    for info in models:
+        try:
+            if info.score["images"] and training.advice(info, units).run:
+                return True
+        except (KeyError, TypeError, ValueError, AttributeError):
+            logger.warning("The record of model %s is damaged", info.name)
+    return False
 
 
 # --- Words --------------------------------------------------------------------------
@@ -236,11 +271,10 @@ class OverviewPage(QWidget):
         self.old = _words()
         self.progress = _bar()
         self.outline = _button("Outline images", self.outline_images)
-        self.outline.setProperty("primary", "true")
+        _fill(self.outline, True)
         self.check_others = _button("", self.check_outlines_of_others)
-        self.check_all = _button("Review everything", self.review_everything)
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        self.check_all = _button("Check everything", self.check_everything)
+        actions = FlowLayout()
         for button in (self.outline, self.check_others, self.check_all):
             button.hide()
             actions.addWidget(button)
@@ -254,7 +288,6 @@ class OverviewPage(QWidget):
                 button = _button(text, lambda go=go: go(ts))
                 self.elsewhere[method] = button
                 actions.addWidget(button)
-        actions.addStretch(1)
 
         self.may = _words()
         self.news = _words()
@@ -265,11 +298,13 @@ class OverviewPage(QWidget):
         warned.addWidget(self.warning, 1)
         warned.addWidget(self.balance)
 
+        # The heading is the plate's own word: "Compound", not "Conditions".
         self.key = QComboBox()
-        self.key.setAccessibleName("Condition")
+        self.key.setAccessibleName("Show the images by")
         self.key.addItems(condition_keys(ts.units(), ts.config))
         self.key.currentIndexChanged.connect(lambda _: self._show())
-        conditions_head = _heading("Conditions" if self.key.count() else "Images")
+        one = {0: "Images", 1: self.key.currentText()}
+        conditions_head = _heading(one.get(self.key.count(), "Images by"))
         conditions_head.addWidget(self.key)
         self.key.setVisible(self.key.count() > 1)
         conditions_head.addStretch(1)
@@ -298,7 +333,6 @@ class OverviewPage(QWidget):
         column.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setWidget(body)
         layout = QVBoxLayout(self)
@@ -343,8 +377,10 @@ class OverviewPage(QWidget):
             self.facts = facts
             self._show(conditions=new)
             self._count_objects(facts)
-            if first and self.back.hasFocus() and self.outline.isVisible():
-                self.outline.setFocus()
+            if first and self.back.hasFocus():
+                for button in (self.outline, *self.elsewhere.values()):
+                    if button.property("primary") == "true" and button.isVisible():
+                        button.setFocus()
 
         def failed(exc: BaseException) -> None:
             self._reading = False
@@ -362,7 +398,13 @@ class OverviewPage(QWidget):
                     f"{clock(self._read_at)}; it is tried again every minute."
                 )
 
-        self.window_.io.run(lambda: read(self.ts), done, failed)
+        def read_it() -> Facts:
+            facts = read(self.ts)
+            if not open_images(facts):  # only then it decides what comes next
+                facts.good_model = has_good_model(self.ts, facts.rows)
+            return facts
+
+        self.window_.io.run(read_it, done, failed)
 
     def _count_objects(self, facts: Facts) -> None:
         """Count what the table does not say in short jobs, then show it."""
@@ -405,7 +447,7 @@ class OverviewPage(QWidget):
         images = len({r.image_uri for r in facts.rows})
         of_images = f" of {count(images, 'image')}" if self._noun != "image" else ""
         self.summary.setText(
-            f"{total.done} of {self._count(total.images)}{of_images} done, "
+            f"{total.done} of {self._count(total.images)}{of_images} outlined, "
             f"{objects_words(total.objects)}"
             + (f", {facts.unchecked} not checked" if facts.unchecked else "")
         )
@@ -425,7 +467,18 @@ class OverviewPage(QWidget):
 
     def _show_actions(self, facts: Facts) -> None:
         may_write = self.ts.may_write
-        self.outline.setVisible(may_write and bool(self._open_images(facts)))
+        to_outline = bool(open_images(facts))
+        self.outline.setVisible(may_write and to_outline)
+        # One filled button: what comes next. A set over all images has nothing to
+        # train on, so what is left there is to look at it.
+        after = "run_model" if facts.good_model else "train"
+        after = (
+            after
+            if after in self.elsewhere and "train" in self.elsewhere
+            else "explore"
+        )
+        for method, button in self.elsewhere.items():
+            _fill(button, may_write and not to_outline and method == after)
         others = self.others_images()
         self.check_others.setText(f"Check outlines of others ({len(others)})")
         self.check_others.setVisible(may_write and bool(others))
@@ -435,18 +488,6 @@ class OverviewPage(QWidget):
             not self.ts.read_only and self._my_session(facts) is not None
         )
         self.publish.setVisible(may_write)
-
-    def _open_images(self, facts: Facts) -> list[Row]:
-        """The images this user could be given now."""
-        me = f"@{claims.owner(facts.user)}"
-        return [
-            r
-            for r in facts.rows
-            if not r.processed
-            and not claims.held_by_other(
-                r.claimed_by, r.claimed_at, me, facts.claim_hours
-            )
-        ]
 
     def others_images(self) -> list[str]:
         """Images outlined by somebody else (or by a model), without excluded ones and
@@ -536,7 +577,7 @@ class OverviewPage(QWidget):
         for name in sorted({a, b} - mine):
             ids = [
                 r.annotation_id
-                for r in self._open_images(facts)
+                for r in open_images(facts)
                 if rows.condition(r, key) == name
             ]
             if ids:
@@ -551,7 +592,7 @@ class OverviewPage(QWidget):
         for person in people:
             self.people.add(
                 NameLabel(self._name(person.name)),
-                QLabel(f"{self._count(person.done)} done"),
+                QLabel(f"{self._count(person.done)} outlined"),
                 QLabel(objects_words(person.objects) if person.done else ""),
                 _muted(when(person.last_active)),
                 QLabel(f"working on {self._count(person.now)}" if person.now else ""),
@@ -606,7 +647,7 @@ class OverviewPage(QWidget):
     def check_outlines_of_others(self) -> None:
         self.window_.annotate(self.ts, review=True, ids=self.others_images())
 
-    def review_everything(self) -> None:
+    def check_everything(self) -> None:
         self.window_.annotate(self.ts, review=True)
 
     def free_images(self, user: str) -> None:
@@ -681,6 +722,13 @@ def _button(text: str, do: Callable[[], Any], *, link: bool = False) -> QPushBut
         button.setProperty("role", "link")
     button.clicked.connect(lambda _=False: do())
     return button
+
+
+def _fill(button: QPushButton, on: bool) -> None:
+    """Make it the filled button of the page, or a plain one again."""
+    button.setProperty("primary", "true" if on else "")
+    button.style().unpolish(button)  # Qt reads the property only when polishing
+    button.style().polish(button)
 
 
 def _bar() -> QProgressBar:

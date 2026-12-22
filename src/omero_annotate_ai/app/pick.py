@@ -59,7 +59,7 @@ class Tally:
     def words(self) -> str:
         parts = [
             f"{n} {'image' if n == 1 else 'images'} to {what}"
-            for n, what in ((self.learn, "learn from"), (self.test, "test on"))
+            for n, what in ((self.learn, "learn from"), (self.test, "set aside"))
             if n
         ]
         return " and ".join(parts) or "not used"
@@ -201,12 +201,11 @@ class PickView(QWidget):
     """The plates with the picked wells, and a dot per image for every condition."""
 
     MAP_WIDTH = 216
-    LEGEND = 24
-    ROW = 19
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFixedHeight(154)
+        self.legend, self.row = theme.scaled(24), theme.scaled(19)
+        self.setFixedHeight(theme.scaled(154))
         self.setMouseTracking(True)
         self._wells: dict[tuple[str, str], tuple[str, Tally]] = {}
         self._conditions: dict[str, Tally] = {}
@@ -246,7 +245,7 @@ class PickView(QWidget):
         rows = 1 + max(row for row, _ in spots.values())
         columns = 1 + max(column for _, column in spots.values())
         width = self.MAP_WIDTH if self._conditions else self.width()
-        height = self.height() - self.LEGEND
+        height = self.height() - self.legend
         # As many plates next to each other as leaves the wells largest; a plate
         # takes one well more than it has, as the space around it.
         across, pitch = max(
@@ -294,7 +293,7 @@ class PickView(QWidget):
         self._paint_conditions(painter)
         base = self.height() - 8.0
         x = 5.0
-        marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "to test")]
+        marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "set aside")]
         if any(tally.learn and tally.test for _, tally in self._wells.values()):
             marks.append((Tally(1, 1), "both"))
         for tally, words in marks:
@@ -310,7 +309,7 @@ class PickView(QWidget):
         colours, metrics = theme.palette(), painter.fontMetrics()
         left = self.MAP_WIDTH + 20.0 if self._wells else 0.0
         names = list(self._conditions)
-        fit = (self.height() - self.LEGEND) // self.ROW
+        fit = (self.height() - self.legend) // self.row
         shown = names if len(names) <= fit else names[: fit - 1]
         most = max(t.learn + t.test for t in self._conditions.values())
         name_width = min(
@@ -319,7 +318,7 @@ class PickView(QWidget):
         )
         step = min(11.0, (self.width() - left - name_width) / max(most, 1))
         for i, name in enumerate(shown):
-            middle = (i + 0.5) * self.ROW
+            middle = (i + 0.5) * self.row
             painter.setPen(QColor(colours.ink))
             self._text(painter, metrics, left, middle, name_width - 8, name)
             tally = self._conditions[name]
@@ -330,7 +329,7 @@ class PickView(QWidget):
         if len(shown) < len(names):
             painter.setPen(QColor(colours.muted))
             text = f"and {len(names) - len(shown)} more"
-            middle = (len(shown) + 0.5) * self.ROW
+            middle = (len(shown) + 0.5) * self.row
             self._text(painter, metrics, left, middle, self.width() - left, text)
 
     @staticmethod

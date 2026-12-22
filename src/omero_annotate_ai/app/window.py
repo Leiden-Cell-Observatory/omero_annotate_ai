@@ -230,8 +230,9 @@ class MainWindow(QMainWindow):
         back: Callable[[], None] | None = None,
         go_on: bool = False,
     ) -> None:
-        """Open a set (repairing what an interrupted run left), then annotate it. A set
-        over all images opens on the page of its run; ``go_on`` continues that."""
+        """Open a set (repairing what an interrupted run left), then annotate it, or show
+        its overview when all its images are outlined. A set over all images opens on
+        the page of its run; ``go_on`` continues that."""
         if (running := self._running(ref)) is not None:
             self.run_model(running)
             return
@@ -239,7 +240,9 @@ class MainWindow(QMainWindow):
         def opened(ts: Any) -> None:
             if outlined_in(ts.config) is not None and not (review or ids):
                 self.run_model(ts, go_on=go_on)
-            elif ts.read_only:  # the overview says what is possible, before any work
+            elif ts.read_only or not (
+                review or ids or any(not r.processed for r in ts.units())
+            ):  # the overview says what is possible, or what comes next
                 self.overview(ts)
             else:
                 self.annotate(ts, review=review, ids=ids, at=at, back=back)

@@ -69,6 +69,12 @@ def sets(window: MainWindow) -> QWidget:
                 "on this computer",
                 "0 of 24 images",
             ),
+            SetEntry(
+                816,
+                "HeLa nuclei, plate 3, all images",
+                "OMERO omero.example.org",
+                "384 of 384 images, outlined by a model, 354 not checked",
+            ),
         ]
     )
     page.status.setText("")
@@ -110,7 +116,9 @@ def account(window: MainWindow) -> QWidget:
     return menu
 
 
-def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
+def _made_up_set(
+    window: MainWindow, *, look_only: bool = False, outlined: bool = False
+) -> Any:
     """A set of Maria's and Ben's on the tests' in-memory OMERO."""
     from datetime import UTC, datetime, timedelta
 
@@ -133,7 +141,7 @@ def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
     for i, row in enumerate(ts.rows):
         row.well = f"{'ABC'[i // 12]}{i % 12 + 1}"
         row.well_metadata = {"Compound": compounds[i // 12]}
-        if i % 12 < 7 - 2 * (i // 12):
+        if outlined or i % 12 < 7 - 2 * (i // 12):
             ben = i // 12 == 1 or i in (24, 25)
             row.session, row.processed = 2 if ben else 1, True
             row.n_objects = 6 + (i * 7) % 9
@@ -146,7 +154,8 @@ def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
         (ts.rows[21], "maria", 1.0),
     ):
         at = datetime.now(UTC) - timedelta(hours=hours)
-        row.claimed_by, row.claimed_at = f"3@{user}/host", at.isoformat()
+        if not outlined:
+            row.claimed_by, row.claimed_at = f"3@{user}/host", at.isoformat()
     ts.omero_writes.write_rows(ts.conn, ts.table_id, ts.rows)
     ts.publish_config()
     user = "ben" if look_only else "maria"
@@ -155,10 +164,10 @@ def _made_up_set(window: MainWindow, *, look_only: bool = False) -> Any:
     return ts
 
 
-def overview(window: MainWindow, *, look_only: bool = False) -> QWidget:
+def overview(window: MainWindow, **how: bool) -> QWidget:
     from omero_annotate_ai.app.overview import OverviewPage, read
 
-    page = OverviewPage(window, _made_up_set(window, look_only=look_only))
+    page = OverviewPage(window, _made_up_set(window, **how))
     page.account.setText("maria @ omero.example.org, Organoid lab")
     names = {"maria": "Maria de Boer", "ben": "Ben Visser", "chris": "Chris Bakker"}
     page.facts = read(page.ts)
@@ -233,6 +242,7 @@ def new_set(window: MainWindow) -> QWidget:
         for f in range(4)
     ]
     dialog = module.NewSetDialog(window)
+    dialog.resize(1160, 740)  # as on a screen with room for it
     browser = dialog.browser
     browser._conn, browser._picks = object(), [812]  # noqa: SLF001 - made-up data
     browser._all = [
@@ -917,6 +927,7 @@ SHOTS: dict[str, Shot] = {
     "overview": overview,
     "publish": publish,
     "overview-look-only": lambda window: overview(window, look_only=True),
+    "overview-outlined": lambda window: overview(window, outlined=True),
     "train-refused": train_refused,
     "train-ready": train,
     "train-no-gpu": lambda window: train(window, no_gpu=NO_GPU),

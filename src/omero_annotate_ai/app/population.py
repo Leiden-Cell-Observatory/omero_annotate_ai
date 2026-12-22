@@ -46,6 +46,8 @@ class Measure:
     key: str
     name: str
     explanation: str
+    brief: str = ""
+    """A few words of it, to stand beside the name."""
     log: bool = False
 
 
@@ -56,12 +58,14 @@ MEASURES = (
         "Roundness",
         "4\u03c0 \u00d7 area / perimeter\u00b2 (ImageJ calls it circularity): 1 is a "
         "circle, less is longer or more ragged.",
+        "1 is a circle",
     ),
     Measure(
         "solidity",
         "Solidity",
         "Area divided by the area of the convex hull: 1 has no dents. Two objects in "
         "one outline have a dent, so less.",
+        "1 has no dents",
     ),
     Measure(
         "brightness",
@@ -74,6 +78,7 @@ MEASURES = (
         "Contrast",
         f"Mean grey value inside the outline minus the {RING} pixels around it, in % "
         "of the grey range of its image. Near 0: nothing changes at the outline.",
+        "% above its surroundings",
     ),
 )
 MEASURE = {m.key: m for m in MEASURES}

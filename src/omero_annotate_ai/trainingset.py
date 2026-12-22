@@ -2706,6 +2706,8 @@ class TrainingSetSummary:
     """Outlined units no person has looked at (a model drew them)."""
     noun: str = "image"
     """What a unit is: an image, or a part of one (:func:`..rows.unit_noun`)."""
+    by_model: bool = False
+    """A set over all images, which a model of another set outlined."""
 
 
 def list_training_sets(
@@ -2813,4 +2815,5 @@ def summarize(
         excluded=excluded,
         unchecked=len(unchecked(rows, config, checked(rows, events))),
         noun=unit_noun(rows),
+        by_model=config.own_extension().get("outlined_in") is not None,
     )

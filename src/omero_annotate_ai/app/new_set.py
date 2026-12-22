@@ -22,7 +22,6 @@ from qtpy.QtWidgets import (
     QCheckBox,
     QDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -59,8 +58,9 @@ from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
-from . import theme
+from . import theme, training
 from .account import switch_group
+from .flow import FlowLayout
 from .pick import (
     SEEDS,
     WELL,
@@ -86,7 +86,7 @@ PROJECTION_LABELS: tuple[tuple[Projection, str, str], ...] = (
     ("max", "Maximum", "The brightest value of the stack at every pixel"),
     ("min", "Minimum", "The darkest value of the stack at every pixel"),
 )
-PICTURE = QSize(132, 99)
+PICTURE = QSize(128, 96)
 """Size of the picture on a projection's button."""
 _TRANSMITTED = re.compile(
     r"bright|trans|phase|\b(bf|tl|dic|ph\d?)\b", re.IGNORECASE | re.ASCII
@@ -259,15 +259,21 @@ def _in_our_colours(widget: QWidget) -> QWidget:
 
 
 def _row(*items: QWidget | str) -> QWidget:
-    """Widgets and words on one line, from the left."""
+    """Widgets and words on one line, from the left; on more where they do not fit."""
     box = QWidget()
-    layout = QHBoxLayout(box)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(8)
+    layout = FlowLayout(box)
     for item in items:
         layout.addWidget(QLabel(item) if isinstance(item, str) else item)
-    layout.addStretch(1)
     return box
+
+
+def _scrolling(widget: QWidget) -> QScrollArea:
+    """``widget``, scrolled where the window is too small for it."""
+    area = QScrollArea()
+    area.setWidget(widget)
+    area.setWidgetResizable(True)
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    return area
 
 
 def _number(low: int, high: int, value: int = 0) -> QSpinBox:
@@ -303,15 +309,15 @@ class NewSetDialog(QDialog):
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
         columns = QHBoxLayout()
-        columns.setContentsMargins(24, 20, 24, 16)
-        columns.setSpacing(28)
-        self.scroll = QScrollArea()
-        self.scroll.setWidget(self._build_left())
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setFixedWidth(472)
+        columns.setContentsMargins(20, 20, 20, 16)
+        columns.setSpacing(20)
+        left = self._build_left()
+        self.scroll = _scrolling(left)
+        # As wide as what is in it asks for, also with more options, and the scroll bar.
+        wide = max(w.minimumSizeHint().width() for w in (left, self.more_box))
+        self.scroll.setFixedWidth(max(472, wide + 24))
         columns.addWidget(self.scroll)
-        columns.addWidget(self._build_right(), 1)
+        columns.addWidget(_scrolling(self._build_right()), 1)
         self.message = MessageLine()
 
         layout = QVBoxLayout(self)
@@ -338,14 +344,13 @@ class NewSetDialog(QDialog):
         self.browser.list.setMaximumHeight(110)
         self.learn = _number(1, 100_000, 20)
         self.test = _number(0, 100_000, 10)
-        self.test.setToolTip(
-            "Never used to learn from: half of them steer the training, the other "
-            "half show afterwards how good the model is"
-        )
+        self.aside = _muted()
         self.count = _muted()
         self.spread = combo()
         self.spread_too = combo()
-        self.spread_row = _row("Spread over", self.spread, "and", self.spread_too)
+        self.spread_row = _row(
+            _row("Spread over", self.spread), _row("and", self.spread_too)
+        )
         self.others = QPushButton("Pick others")
         self.others.setProperty("role", "link")
         self.others.setToolTip("Draw other images, spread in the same way")
@@ -371,8 +376,9 @@ class NewSetDialog(QDialog):
         column.addSpacing(8)
         column.addWidget(_heading("How many to outline by hand"))
         column.addWidget(
-            _row(self.learn, "to learn from", self.test, "to test the model")
+            _row(_row(self.learn, "to learn from"), _row(self.test, "to set aside"))
         )
+        column.addWidget(self.aside)
         column.addWidget(self.spread_row)
         words = QHBoxLayout()
         words.addWidget(self.count, 1)
@@ -389,8 +395,7 @@ class NewSetDialog(QDialog):
         self.draw_on.setMinimumContentsLength(16)
         self.draw_on.currentIndexChanged.connect(self._draw_on_changed)
         self.on_top = QWidget()
-        self.on_top_grid = QGridLayout(self.on_top)
-        self.on_top_grid.setContentsMargins(0, 0, 0, 0)
+        self.on_top_row = FlowLayout(self.on_top)
         self.on_top_label = QLabel("Show on top")
         self.sample = SampleView(self._run_sample)
         self.sample.ready.connect(self._sample_ready)
@@ -403,8 +408,7 @@ class NewSetDialog(QDialog):
         self.projection: dict[Projection, QToolButton] = {}
         self._projections = QButtonGroup(self)
         self._projections.setExclusive(True)
-        pictures = QHBoxLayout()
-        pictures.setSpacing(4)
+        pictures = FlowLayout(spacing=4)
         for how, label, tip in PROJECTION_LABELS:
             button = QToolButton()
             button.setText(label)
@@ -416,7 +420,6 @@ class NewSetDialog(QDialog):
             self._projections.addButton(button)
             self.projection[how] = button
             pictures.addWidget(button)
-        pictures.addStretch(1)
         self.projection_box = QWidget()
         box = QVBoxLayout(self.projection_box)
         box.setContentsMargins(0, 0, 0, 0)
@@ -475,8 +478,7 @@ class NewSetDialog(QDialog):
         self.criteria.setTabChangesFocus(True)
         self.criteria.setFixedHeight(76)
         self.learn_from = QWidget()
-        self.learn_from_grid = QGridLayout(self.learn_from)
-        self.learn_from_grid.setContentsMargins(0, 0, 0, 0)
+        self.learn_from_row = FlowLayout(self.learn_from)
         self.timepoints = PlanesPicker()
         self.timepoints.setToolTip("The first timepoint is 0")
         self.timepoints.mode.currentIndexChanged.connect(
@@ -500,10 +502,12 @@ class NewSetDialog(QDialog):
         self.storage.addItem("Only this computer", "local")
         self.seed = QLineEdit()
         self.seed.textChanged.connect(lambda _: self._update())
-        self.seed.setToolTip(
-            "The number that decides which images are picked. The same number picks "
-            "the same images again."
-        )
+        seeded = QWidget()
+        lines = QVBoxLayout(seeded)
+        lines.setContentsMargins(0, 0, 0, 0)
+        lines.setSpacing(4)
+        lines.addWidget(_muted("The same number picks the same images again."))
+        lines.addWidget(self.seed)
 
         box = QWidget()
         column = QVBoxLayout(box)
@@ -517,7 +521,7 @@ class NewSetDialog(QDialog):
             ("wells", "Which wells", self.wells),
             ("patches", "Parts of images", self.patches),
             ("storage", "Keep the set on", self.storage),
-            ("seed", "Seed", self.seed),
+            ("seed", "Seed, the number the random pick starts from", seeded),
         ):
             label = QLabel(title)
             column.addWidget(label)
@@ -744,15 +748,15 @@ class NewSetDialog(QDialog):
         others = [r for r in self.rows if r.index != self._label]
         for i, row in enumerate(others):
             row.colormap = ON_TOP_COLORMAPS[i % len(ON_TOP_COLORMAPS)]
-        for grid, rows, wanted in (
-            (self.on_top_grid, others, "show"),
-            (self.learn_from_grid, self.rows, "train"),
+        for line, rows, wanted in (
+            (self.on_top_row, others, "show"),
+            (self.learn_from_row, self.rows, "train"),
         ):
-            while (item := grid.takeAt(0)) is not None:
+            while (item := line.takeAt(0)) is not None:
                 if (widget := item.widget()) is not None:
                     widget.hide()
                     widget.deleteLater()
-            for i, row in enumerate(rows):
+            for row in rows:
                 box = QCheckBox(
                     f"{row.name} ({row.colormap})" if wanted == "show" else row.name
                 )
@@ -760,8 +764,7 @@ class NewSetDialog(QDialog):
                 box.toggled.connect(
                     lambda on, r=row, w=wanted: self._channel_toggled(r, w, on)
                 )
-                grid.addWidget(box, i // 3, i % 3)
-            grid.setColumnStretch(2, 1)
+                line.addWidget(box)
         self.on_top.setVisible(bool(others))
         self.on_top_label.setVisible(bool(others))
         self._show_option("learn_from", bool(others))
@@ -879,6 +882,12 @@ class NewSetDialog(QDialog):
         some = self.pick is not None and len(self.pick.plan.assignment) < len(images)
         self.others.setVisible(some)
         self.pick_view.setVisible(self.pick is not None and on_plate)
+        counts = self._counts()
+        self.aside.setText(
+            training.set_aside(counts["validation"], counts["test"])
+            if self.test.value()
+            else "Without images set aside, nobody can tell how good a model is."
+        )
         if self.found is None or refusal:
             self.count.setText(refusal)
             return
@@ -897,8 +906,6 @@ class NewSetDialog(QDialog):
             text += f" {n} {noun} without {lacking} {verb} left out."
         if self.pick is not None:
             text += self._pieces_in_words(images, self.pick)
-        if not self.test.value():
-            text += " Without images to test on, nobody can tell how good a model is."
         if self.pick is not None:
             keys = self.stratify_by()
             conditions = per_condition(images, self.pick, keys)
@@ -968,7 +975,7 @@ class NewSetDialog(QDialog):
         noun = "image" if available == 1 else "images"
         return (
             f"There are only {available} {noun}: "
-            "lower the number to learn from or to test."
+            "lower the number to learn from or to set aside."
         )
 
     def _pieces_in_words(self, images: list[ImageInfo], pick: Pick) -> str:

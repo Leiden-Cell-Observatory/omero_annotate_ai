@@ -31,8 +31,13 @@ class Palette:
     line: str
     ink: str
     muted: str
+    faint: str
+    """A link that cannot be used now."""
     hover: str
     object: str
+    focus: str
+    """Around what has the keyboard: the pink of the objects, but darker on light, where
+    that pink is hard to see as a line."""
     claimed: str
     button: str
     button_text: str
@@ -44,8 +49,10 @@ DARK = Palette(
     line="#29324a",
     ink="#e8ecf4",
     muted="#98a3ba",
+    faint="#5a6580",
     hover="#232c45",
     object="#f56bb5",
+    focus="#f56bb5",
     claimed="#8a4270",
     button="#e8ecf4",
     button_text="#0b1230",
@@ -56,8 +63,10 @@ LIGHT = Palette(
     line="#d3dae7",
     ink="#111a33",
     muted="#56627a",
+    faint="#9aa5b8",
     hover="#dfe5f1",
     object="#f56bb5",
+    focus="#cc2e84",
     claimed="#e6a3cb",
     button="#001158",
     button_text="#ffffff",
@@ -128,6 +137,11 @@ def apply(app: QApplication, name: str | None = None) -> str:
     return name
 
 
+def scaled(pixels: float) -> int:
+    """A size made for letters of 14 pixels, for those in use."""
+    return round(pixels * FONT_SIZE_PX / 14)
+
+
 def stylesheet(p: Palette) -> str:
     """Qt style sheet for one palette. Widgets opt in to roles with properties:
     ``role="panel"`` (bars), ``role="float"`` (floating tool bars), ``role="muted"``
@@ -150,7 +164,7 @@ QFrame[role="panel"] QLabel {{ background: transparent; }}
 QWidget[role="stage"] {{ background: {STAGE}; }}
 QLabel {{ background: transparent; }}
 QLabel[role="muted"] {{ color: {p.muted}; }}
-QLabel[role="title"] {{ font-weight: 600; font-size: 20px; }}
+QLabel[role="title"] {{ font-weight: 600; font-size: {FONT_SIZE_PX + 6}px; }}
 QLabel[role="strong"] {{ font-weight: 600; }}
 QLabel[role="error"] {{ font-weight: 600; }}
 QPushButton, QToolButton {{
@@ -158,7 +172,7 @@ QPushButton, QToolButton {{
     padding: 7px 12px;
 }}
 QPushButton:hover, QToolButton:hover {{ background: {p.hover}; }}
-QPushButton:focus, QToolButton:focus {{ border: 2px solid {p.object}; padding: 5px 10px; }}
+QPushButton:focus, QToolButton:focus {{ border: 2px solid {p.focus}; padding: 5px 10px; }}
 QPushButton:checked, QToolButton:checked {{ background: {p.hover}; font-weight: 600; }}
 QPushButton:disabled, QToolButton:disabled {{ color: {p.muted}; }}
 QPushButton[primary="true"] {{
@@ -166,17 +180,18 @@ QPushButton[primary="true"] {{
     padding: 10px 20px;
 }}
 QPushButton[primary="true"]:hover {{ background: {p.button}; }}
-QPushButton[primary="true"]:focus {{ border: 2px solid {p.object}; padding: 8px 18px; }}
+QPushButton[primary="true"]:focus {{ border: 2px solid {p.focus}; padding: 8px 18px; }}
 QPushButton[primary="true"]:disabled {{ background: {p.line}; color: {p.muted}; }}
 QPushButton[role="link"] {{ color: {p.muted}; padding: 4px 6px; }}
 QPushButton[role="link"]:focus {{ padding: 2px 4px; }}
+QPushButton[role="link"]:disabled {{ color: {p.faint}; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
     background: {p.panel}; color: {p.ink}; border: 1px solid {p.line};
     border-radius: 6px; padding: 6px 8px; selection-background-color: {p.hover};
 }}
 QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus,
-QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {p.object}; }}
+QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {p.focus}; }}
 QComboBox::drop-down {{ border: 0; width: 24px; }}
 QComboBox::down-arrow {{
     image: url("{(ASSETS / "arrow.svg").as_posix()}"); width: 10px; height: 6px;
@@ -198,7 +213,7 @@ QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
 }}
 QCheckBox::indicator:checked {{ image: url("{check}"); }}
 QCheckBox::indicator:focus, QRadioButton::indicator:focus {{
-    border: 2px solid {p.object};
+    border: 2px solid {p.focus};
 }}
 QListWidget, QTreeWidget, QTableWidget, QListView, QTreeView, QTableView {{
     background: {p.panel}; border: 1px solid {p.line}; border-radius: 8px;
@@ -214,7 +229,7 @@ QListWidget::item:hover, QTreeWidget::item:hover, QTableWidget::item:hover {{
 QListWidget::item:selected, QTreeWidget::item:selected, QTableWidget::item:selected {{
     background: {p.hover}; color: {p.ink};
 }}
-QListWidget:focus, QTreeWidget:focus, QTableWidget:focus {{ border: 1px solid {p.object}; }}
+QListWidget:focus, QTreeWidget:focus, QTableWidget:focus {{ border: 1px solid {p.focus}; }}
 QHeaderView::section {{
     background: {p.panel}; color: {p.muted}; border: 0;
     border-bottom: 1px solid {p.line}; padding: 6px 8px;

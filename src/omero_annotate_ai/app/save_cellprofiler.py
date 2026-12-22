@@ -78,10 +78,7 @@ class SaveJob(Background):
         _, self.total = result
         self.one_done()
         if self.stopping:
-            window.say(
-                f"Stopped after {self.done} of {self.total} images. The files in "
-                f"{self.folder} are not complete, and there is no table with them yet."
-            )
+            window.say(self.stopped_words())
             self.finish()
         else:
             self.io(self._step, self._stepped, self.failed)
@@ -98,6 +95,12 @@ class SaveJob(Background):
             text += f": {self.done} of {self.total} images"
         left = self.left_words()
         return f"{text}, {left}" if left else text
+
+    def stopped_words(self) -> str:
+        return (
+            f"Stopped after {self.done} of {self.total} images. The files in "
+            f"{self.folder} are not complete, and there is no table with them yet."
+        )
 
     def closing_words(self) -> str:
         return (

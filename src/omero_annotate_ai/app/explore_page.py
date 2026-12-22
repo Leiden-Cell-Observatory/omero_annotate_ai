@@ -69,7 +69,8 @@ from .explore_images import ImageWall, Preview, Skyline, second_line
 from .explore_objects import ObjectsPanel, ObjectWall
 from .explore_reader import Reader
 from .explore_wall import Wall
-from .labels import NameLabel, on_button, plain, tip
+from .flow import FlowLayout
+from .labels import NameLabel, on_button, plain, tip, wrapped
 from .overview import Facts, apart_words, known, read
 from .population import MEASURE, MEASURES, Population, UnitObjects
 
@@ -78,13 +79,23 @@ if TYPE_CHECKING:
 
 REDRAW_SECONDS = 1.0
 """How often the page follows the measuring."""
-HINT = "Space larger   Enter check   O outlines   + − size   / search   1 2 views"
+HINT = "   ".join(  # where it is broken off, a key stays with its word
+    keys.replace(" ", "\u00a0")
+    for keys in (
+        "Space larger",
+        "Enter check",
+        "O outlines",
+        "+ − size",
+        "/ search",
+        "1 2 views",
+    )
+)
 CARET = " \u25be"
 """Says that a button opens a menu (the theme hides Qt's own arrow)."""
 CONDITION = "Condition"
 KINDS = {
-    "all": "All objects",
     "whole": "Whole objects",
+    "all": "All objects",
     "cut": "Cut off by the edge",
     "pieces": "In several pieces",
 }
@@ -177,6 +188,15 @@ def _bar(role: str, *margins: int) -> tuple[QFrame, QHBoxLayout]:
     return frame, bar
 
 
+def _wrapping_bar(*margins: int, spacing: int) -> tuple[QFrame, FlowLayout]:
+    """A bar that goes on on a second line where the window is too narrow."""
+    frame = QFrame()
+    frame.setProperty("role", "bar-top")
+    bar = FlowLayout(frame, spacing=spacing)
+    bar.setContentsMargins(*margins)
+    return frame, bar
+
+
 class ExplorePage(QWidget):
     """Call :meth:`refresh` once it is shown."""
 
@@ -260,7 +280,7 @@ class ExplorePage(QWidget):
     # --- the bars ---------------------------------------------------------------------
 
     def _top_bar(self) -> QFrame:
-        frame, bar = _bar("bar-top", 8, 8, 12, 8)
+        frame, bar = _wrapping_bar(8, 8, 12, 8, spacing=6)
         self.back = _link("Sets", self.window_.go_home)
         self.as_images, self.as_objects = _toggle("Images"), _toggle("Objects")
         self.as_images.setToolTip("1")
@@ -285,28 +305,31 @@ class ExplorePage(QWidget):
         self.check.setProperty("primary", "true")
         self.check.clicked.connect(self.check_chosen)
         bar.addWidget(self.back)
-        bar.addWidget(NameLabel(self.ts.name))
-        bar.addSpacing(8)
+        name = NameLabel(self.ts.name)
+        name.setContentsMargins(0, 0, 8, 0)
+        self.summary.setContentsMargins(8, 0, 0, 0)
+        bar.addWidget(name)
         bar.addWidget(self.as_images)
         bar.addWidget(self.as_objects)
-        bar.addSpacing(8)
         bar.addWidget(self.summary)
         bar.addWidget(self.progress)
         bar.addWidget(self.retry)
-        bar.addStretch(1)
-        bar.addWidget(self.their_images)
-        bar.addWidget(overview)
-        bar.addWidget(self.check)
+        bar.push_right()
+        together = QWidget()  # also on a second line
+        together.setProperty("role", "panel")
+        actions = QHBoxLayout(together)
+        actions.setContentsMargins(0, 0, 0, 0)
+        for button in (self.their_images, overview, self.check):
+            actions.addWidget(button)
+        bar.addWidget(together)
         return frame
 
     def _filter_bar(self) -> QFrame:
-        frame, bar = _bar("bar-top", 8, 4, 12, 4)
-        bar.setSpacing(2)
+        frame, bar = _wrapping_bar(8, 4, 12, 4, spacing=2)
         self.group_button = _menu_button(QMenu(), self._fill_groups)
         self.sort_button = _menu_button(QMenu(), self._fill_sorts)
         bar.addWidget(self.group_button)
         bar.addWidget(self.sort_button)
-        bar.addSpacing(12)
         self.filters: dict[str, QToolButton] = {}
         for name in (CONDITION, PERSON, STATE, PART, MADE):
             self.filters[name] = _menu_button(
@@ -326,13 +349,13 @@ class ExplorePage(QWidget):
         self.search = QLineEdit(self.view.filter.text)
         self.search.setPlaceholderText("Image or well")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(160)
+        self.search.setFixedWidth(theme.scaled(160))
         self.search.textChanged.connect(self._searched)
         self.search.returnPressed.connect(lambda: self.wall.setFocus())
         bar.addWidget(self.odd)
         bar.addWidget(self.of_objects)
         bar.addWidget(self.everything)
-        bar.addStretch(1)
+        bar.push_right()
         bar.addWidget(self.search)
         return frame
 
@@ -341,7 +364,7 @@ class ExplorePage(QWidget):
         bar.setSpacing(16)
         self.scale = QLabel()
         self.scale.setProperty("role", "muted")
-        self.scale.setMinimumWidth(120)
+        self.scale.setMinimumWidth(theme.scaled(120))
         bar.addWidget(self.scale)
         bar.addWidget(self.skyline, 1)
         return self.skyline_bar
@@ -385,15 +408,15 @@ class ExplorePage(QWidget):
             # A long image name must not make the window wider.
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             words.addWidget(label)
-        hint = QLabel(HINT)
-        hint.setProperty("role", "muted")
+        hint = wrapped(HINT, "muted")
         hint.setToolTip(
             "Shift and arrows, or Ctrl and click, select several.\n"
             "Esc takes back the last choice. F5 reads the set again."
         )
+        hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         bar.addLayout(words, 1)
         bar.addSpacing(16)
-        bar.addWidget(hint)
+        bar.addWidget(hint, 1)
         return frame
 
     # --- the two views ----------------------------------------------------------------
@@ -605,7 +628,11 @@ class ExplorePage(QWidget):
     def _show_skyline(self) -> None:
         shown = set(self.image_wall.keys)
         self.skyline.show_groups(self.groups, self.counts, self.remarks, shown)
-        self.scale.setText(f"Objects per image\n0 to {self.skyline.top:,}")
+        without = any(e.state != DONE for e in self.entries)
+        self.scale.setText(
+            f"Objects per image\n0 to {self.skyline.top:,}"
+            + "\nHollow: no outlines" * without
+        )
 
     def _counted(self) -> None:
         self._recount.start()
@@ -656,11 +683,16 @@ class ExplorePage(QWidget):
                 for v in sorted(chosen)
             ]
             # The value alone says which filter it is of, and takes less room.
-            text = on_button(values[0], 18) if len(values) == 1 else name
+            # That of the wells goes by the plate's own words.
+            called = name
+            if name == CONDITION:
+                called = ", ".join(map(facet_label, self._wells())) or name
+            called = on_button(called, 18)
+            text = on_button(values[0], 18) if len(values) == 1 else called
             if len(values) > 1:
-                text = f"{name}: {len(values)}"
+                text = f"{called}: {len(values)}"
             button.setText(text + CARET)
-            button.setToolTip(tip(f"{name}: {', '.join(values)}") if values else "")
+            button.setToolTip(tip(f"{called}: {', '.join(values)}") if values else "")
             button.setCheckable(bool(values))
             button.setChecked(bool(values))
         n = len(self.remarks)
@@ -726,7 +758,8 @@ class ExplorePage(QWidget):
         self.view.filter = Filter()
         self.view.odd, self.view.of_objects = False, None
         self.view.ranges.clear()
-        self.view.kind = "all"
+        if self.view.kind != "whole":
+            self.view.kind = "all"
         with QSignalBlocker(self.search), QSignalBlocker(self.odd):
             self.search.clear()
             self.odd.setChecked(False)
@@ -815,6 +848,11 @@ class ExplorePage(QWidget):
         n, every = len(self.object_wall.order), len(self.population)
         if left:
             self.summary.setText(f"{total - left:,} of {images(total)} measured")
+        elif self.view.kind == "whole" and not (
+            self.view.filter.active or self.view.narrowed
+        ):
+            cut = f", {every - n:,} cut off by the edge left out" if n < every else ""
+            self.summary.setText(f"{objects(n)} in {images(total)}{cut}")
         elif n < every:
             self.summary.setText(f"Showing {n:,} of {objects(every)}")
         else:
@@ -870,6 +908,8 @@ class ExplorePage(QWidget):
             wall.empty_text = "No outlines saved in this set yet." * bool(self.entries)
         elif not len(population):
             wall.empty_text = "The saved images have no objects."
+        elif not (view.filter.active or view.narrowed):
+            wall.empty_text = "Every object is cut off by the edge of its image."
         else:
             wall.empty_text = "No objects match. Esc shows all of them again."
         order = self._ordered(here)

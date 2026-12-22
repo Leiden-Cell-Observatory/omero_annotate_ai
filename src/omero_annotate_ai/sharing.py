@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
@@ -268,13 +268,29 @@ def write_shared_files(ts: TrainingSet, folder: Path) -> list[ModelInfo]:
     Raises:
         IntegrityError: An image or mask is not what was annotated any more.
     """
+    steps = copying(ts, folder)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
+def copying(
+    ts: TrainingSet, folder: Path
+) -> Generator[tuple[int, int], None, list[ModelInfo]]:
+    """:func:`write_shared_files` one image at a time, so that whoever runs it can do
+    other work in between, or stop: yields ``(done, total)`` in outlined images."""
     assert_output_dir_is_separate(folder, ts.bundle_dir)
     ts.ensure_connected()
     config = ts.config
+    # As they are now: work on the set can go on between two images
+    rows, events = ts.units(), list(ts.history.events)
+    total, done = sum(r.processed and not r.excluded for r in rows), 0
     candidates = ts.candidates()
     sizes = {c.image_uri: c.pixel_size for c in candidates}
     changed: list[str] = []
-    for row in ts.rows:
+    for row in rows:
         for path, wanted, load in (
             (
                 input_path(folder, row.annotation_id),
@@ -295,6 +311,9 @@ def write_shared_files(ts: TrainingSet, folder: Path) -> list[ModelInfo]:
                     changed.append(path.name)
                 else:
                     write_tiff(path, pixels, sizes.get(row.image_uri, UNKNOWN_SIZE))
+        if row.processed and not row.excluded:
+            done += 1
+            yield done, total
     if changed:
         raise IntegrityError(
             f"{len(changed)} file(s) are missing or no longer hold what was annotated, "
@@ -304,8 +323,8 @@ def write_shared_files(ts: TrainingSet, folder: Path) -> list[ModelInfo]:
     models = [public_model(m, config) for m in ts.models()]
     texts = {
         "config.yaml": public_config(config).to_yaml(),
-        "tracking_table.csv": public_table(ts.rows, config),
-        HISTORY_FILE: to_csv(public_history(ts.history.events, config)),
+        "tracking_table.csv": public_table(rows, config),
+        HISTORY_FILE: to_csv(public_history(events, config)),
         **{f"models/{m.file_name}.json": m.to_json() for m in models},
     }
     if candidates:

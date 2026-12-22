@@ -114,7 +114,7 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 7. Share: `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()`
    write a copy for others into `ts.shared_dir()` (never send `ts.bundle_dir`: login names,
    paths). All need `license` (no default: ask the person, never choose it for them; app:
-   **For publication**). Annotators are numbered unless `ts.name_me(person)`; notes only
+   **For publication**, which also makes the copy). Annotators are numbered unless `ts.name_me(person)`; notes only
    with `ts.share_notes(True)`. The last two also need `description`, `authors` and `url`,
    bioimage.io also `keywords` and a DOI under `study.publications` (`*NotReady` names what
    is missing). BIA: `prepare_bia_data_from_table` +

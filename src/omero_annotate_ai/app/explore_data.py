@@ -24,10 +24,14 @@ PERSON, STATE, PART, MADE = "Person", "State", "Part of the set", "Made by"
 WELL = "well:"
 """Prefix of the facets that are a key of the wells (a condition)."""
 
-DONE, NOW, OPEN, OUT = "Done", "Being outlined now", "Open", "Left out"
+DONE, NOW, OPEN, OUT = "Outlined", "Being outlined now", "Open", "Left out"
 HAND, MODEL, MODEL_THEN_PERSON = "By hand", "Model only", "Model, then a person"
 NOBODY, NOT_OUTLINED = "Nobody yet", "Not outlined"
-PARTS = {"training": "Training", "validation": "Validation", "test": "Test"}
+PARTS = {
+    "training": "To learn from",
+    "validation": "To steer",
+    "test": "To test",
+}
 _FIXED_ORDER = [
     *(DONE, NOW, OPEN, OUT),
     *PARTS.values(),
@@ -253,7 +257,9 @@ class View:
     ranges: dict[str, tuple[float, float]] = field(
         default_factory=dict[str, tuple[float, float]]
     )
-    kind: str = "all"
+    kind: str = "whole"
+    """Which objects count (see ``Population.within``). An object the edge of the image
+    cuts off is smaller than it was, so those are left out until one asks for them."""
     object_order: str = "unlike"
     measure: str = "area"
     scale: float = 0.0
@@ -264,8 +270,9 @@ class View:
 
     @property
     def narrowed(self) -> bool:
-        """Whether some objects of the images shown are left out."""
-        return bool(self.ranges) or self.kind != "all"
+        """Whether objects are left out by what was chosen here. Whole objects only is
+        how one starts, not a choice to undo."""
+        return bool(self.ranges) or self.kind not in ("whole", "all")
 
 
 def arrange(
@@ -360,12 +367,12 @@ def images(n: int) -> str:
 
 
 def tally(entries: Sequence[Entry], counts: dict[str, int]) -> str:
-    """``24 images, 18 done, 312 objects, 17 per image``."""
+    """``24 images, 18 outlined, 312 objects, 17 per image``."""
     done = [e for e in entries if e.state == DONE]
     counted = [counts[e.id] for e in done if e.id in counts]
     words = [images(len(entries))]
     if len(done) != len(entries):
-        words.append(f"{len(done):,} done")
+        words.append(f"{len(done):,} outlined")
     if counted:
         # Colleagues' outlines are counted one by one after opening: say how far.
         known = "" if len(counted) == len(done) else f" in {len(counted):,} of them"

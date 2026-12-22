@@ -144,14 +144,15 @@ class TestPickView:
     @pytest.mark.parametrize("n_plates", [1, 2, 5, 20])
     def test_the_wells_of_every_plate_fit(self, qtbot, n_plates):
         images = [i for p in range(n_plates) for i in plate(plate_id=str(p + 1))]
-        dots = self.show(qtbot, images).dots()
+        view = self.show(qtbot, images)
+        dots = view.dots()
         assert len(dots) == 96 * n_plates
         spots = {(round(d.center.x(), 2), round(d.center.y(), 2)) for d in dots}
         assert len(spots) == len(dots)
         for dot in dots:
             assert dot.center.x() - dot.radius >= 0
             assert dot.center.x() + dot.radius <= PickView.MAP_WIDTH
-            assert dot.center.y() + dot.radius <= 154 - PickView.LEGEND
+            assert dot.center.y() + dot.radius <= view.height() - view.legend
 
     def test_a_well_says_what_it_is_used_for(self, qtbot):
         view = self.show(qtbot, plate(n_wells=4, fields=3))

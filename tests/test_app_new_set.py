@@ -11,6 +11,7 @@ pytest.importorskip("qtpy")
 from qtpy.compat import isalive  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtGui import QColor  # noqa: E402
+from qtpy.QtWidgets import QLabel  # noqa: E402
 
 from omero_annotate_ai.app import new_set, sample  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
@@ -30,6 +31,7 @@ from omero_annotate_ai.planning import ImageInfo, SplitSpec  # noqa: E402
 from omero_annotate_ai.sources.base import project  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import FakeImageSource, FakeOmero  # noqa: E402
+from tests.layouts import SIZES, cut_off, letters  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -211,7 +213,14 @@ class TestCounts:
     def test_no_test_images_is_said(self, make):
         dialog, _ = make(dataset(12))
         dialog.test.setValue(0)
-        assert "how good" in dialog.count.text()
+        assert "how good" in dialog.aside.text()
+
+    def test_what_the_images_set_aside_are_for(self, make):
+        dialog, _ = make(dataset(40))
+        dialog.test.setValue(11)
+        assert dialog.aside.text() == (
+            "Set aside, and never learned from: 6 to test the model and 5 to steer."
+        )
 
     def test_one_image(self, make):
         dialog, _ = make(dataset(1))
@@ -250,6 +259,29 @@ class TestCounts:
         dialog, _ = make(*mixed([(2, 1, 1), (2, 1, 5), (2, 1, 5)]))
         dialog.timepoints.mode.setCurrentIndex(1)  # all
         assert "11 parts in all" in dialog.count.text()
+
+
+class TestSmallWindow:
+    @pytest.mark.parametrize(("width", "height", "size"), SIZES)
+    def test_every_button_can_be_reached(self, qtbot, make, width, height, size):
+        with letters(size):
+            dialog, _ = make(plate(size_z=3))
+            for more in (False, True):
+                if more:
+                    dialog.more.click()
+                    dialog.patches.setChecked(True)
+                    dialog.wells.add.click()
+                dialog.resize(width, height - 40)  # below the bar of the screen
+                qtbot.wait(100)
+                assert (dialog.width(), dialog.height()) == (width, height - 40)
+                assert cut_off(dialog) == []
+
+    def test_the_seed_is_explained_where_it_stands(self, make):
+        dialog, _ = make(dataset())
+        dialog.more.click()
+        words = [w.text() for w in dialog.findChildren(QLabel) if w.isVisible()]
+        assert "Seed, the number the random pick starts from" in words
+        assert "The same number picks the same images again." in words
 
 
 class TestClosing:
@@ -602,7 +634,7 @@ class TestChannels:
     def test_a_channel_on_top_is_shown_and_never_trained_on(self, qtbot, make):
         dialog, server = make(dataset(channels=("Brightfield", "GFP")))
         before = shown(dialog)
-        box = dialog.on_top_grid.itemAt(0).widget()
+        box = dialog.on_top_row.itemAt(0).widget()
         assert "GFP" in box.text()
         box.click()
         # Read on the IO worker, drawn here a moment later.
@@ -615,7 +647,7 @@ class TestChannels:
     def test_drawing_on_one_channel_and_learning_from_another(self, make):
         dialog, _ = make(dataset())
         dialog.draw_on.setCurrentIndex(1)
-        boxes = [dialog.learn_from_grid.itemAt(i).widget() for i in range(2)]
+        boxes = [dialog.learn_from_row.itemAt(i).widget() for i in range(2)]
         assert [b.isChecked() for b in boxes] == [False, True]
         boxes[0].click()
         boxes[1].click()
@@ -640,7 +672,7 @@ class TestChannels:
 
     def test_a_channel_on_top_counts_and_the_sample_has_it(self, qtbot, make):
         dialog, _ = make(*mixed([(1, 1, 1), (2, 1, 1), (2, 1, 1)]))
-        dialog.on_top_grid.itemAt(0).widget().click()
+        dialog.on_top_row.itemAt(0).widget().click()
         assert "All 2 images" in dialog.count.text()
         assert "1 image without channel GFP is left out." in dialog.count.text()
         qtbot.waitUntil(lambda: dialog.sample.stack(1) is not None, timeout=5000)
