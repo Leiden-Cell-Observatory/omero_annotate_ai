@@ -90,20 +90,40 @@ def try_window() -> dict[str, Any]:
     from qtpy.QtWidgets import QApplication
 
     from omero_annotate_ai.app import theme
+    from omero_annotate_ai.app.canvas import Canvas, missing_opengl
     from omero_annotate_ai.app.window import MainWindow
+
+    def drawn(widget: Any) -> Any:
+        widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        widget.show()
+        for _ in range(20):
+            app.processEvents()
+            time.sleep(0.02)
+        picture = widget.grab().toImage()
+        widget.close()
+        return picture
 
     app = QApplication([])
     theme.apply(app)
     window = MainWindow()
-    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     window.go_home()
-    window.show()
-    for _ in range(20):
-        app.processEvents()
-        time.sleep(0.02)
-    drawn = window.grab().toImage()
-    window.close()
-    return {"ok": not drawn.isNull() and drawn.width() > 0}
+    if drawn(window).isNull():
+        return {"ok": False, "problem": "The window stays empty."}
+    if app.platformName() == "offscreen":  # no screen, so no OpenGL to try either
+        return {"ok": True, "image": None}
+    if problem := missing_opengl():
+        return {"ok": False, "problem": problem, "image": False}
+    canvas = Canvas()
+    canvas.resize(200, 200)
+    canvas.show_image(np.full((100, 100), 1000, np.uint16), {}, {})
+    labels = np.zeros((100, 100), np.uint16)
+    labels[20:80, 20:80] = 1
+    canvas.show_labels(labels)
+    colour = drawn(canvas).pixelColor(100, 100)
+    if colour.red() - colour.green() > 15:  # the pink of an object
+        return {"ok": True, "image": True}
+    problem = "The window opens, but objects are not drawn on the image."
+    return {"ok": False, "problem": problem, "image": False}
 
 
 def report(what: str, outcome: dict[str, Any]) -> bool:

@@ -28,7 +28,7 @@ from napari._vispy.utils.qt_font import QtFontManager
 from napari.components import ViewerModel
 from napari.utils.key_bindings import KeymapHandler
 from qtpy.QtCore import QEvent, QObject, QPointF, Qt, Signal
-from qtpy.QtGui import QColor
+from qtpy.QtGui import QColor, QGuiApplication, QOffscreenSurface, QOpenGLContext
 from qtpy.QtWidgets import QVBoxLayout, QWidget
 from vispy.gloo import Texture2D
 from vispy.scene.visuals import create_visual_node
@@ -805,6 +805,30 @@ class Canvas(QWidget):
                 blending=blending,
                 contrast_limits=limits,
             )
+
+
+def missing_opengl() -> str:
+    """Why images cannot be drawn on this screen, in words for the user; empty when they
+    can. Ask before a page with a canvas opens: napari fails in the middle of it."""
+    if QGuiApplication.platformName() == "offscreen":  # tests: nothing is drawn
+        return ""
+    surface = QOffscreenSurface()
+    surface.create()
+    context = QOpenGLContext()
+    try:
+        if (
+            context.create()
+            and context.makeCurrent(surface)
+            and context.format().version() >= (2, 1)
+        ):
+            return ""
+    finally:
+        context.doneCurrent()
+    return (
+        "Images cannot be drawn on this screen: that needs OpenGL 2.1. Install the driver "
+        "of the graphics card. Over a remote desktop it may be missing; then work at the "
+        "computer itself."
+    )
 
 
 def contrast_limits(pixels: np.ndarray) -> tuple[float, float]:

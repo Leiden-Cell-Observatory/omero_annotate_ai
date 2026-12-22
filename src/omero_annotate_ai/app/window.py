@@ -315,7 +315,11 @@ class MainWindow(QMainWindow):
             )
             return
         from .annotate_page import AnnotatePage
+        from .canvas import missing_opengl
 
+        if problem := missing_opengl():
+            self.say(problem)
+            return
         self.show_page(AnnotatePage(self, ts, review=review, ids=ids, at=at, back=back))
 
     def new_set(self) -> None:

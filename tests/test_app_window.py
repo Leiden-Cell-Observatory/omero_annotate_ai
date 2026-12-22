@@ -845,6 +845,18 @@ class TestMessages:
         window.say("")
         assert not window.message.isVisibleTo(window)
 
+    def test_a_screen_without_opengl_is_told_before_an_image_is_taken(
+        self, window, tmp_path, monkeypatch
+    ):
+        ts = local_set(tmp_path, done=0)
+        before = window.page
+        canvas = "omero_annotate_ai.app.canvas.missing_opengl"
+        monkeypatch.setattr(canvas, lambda: "Images cannot be drawn on this screen.")
+        window.annotate(ts)
+        assert window.message.text.text() == "Images cannot be drawn on this screen."
+        assert window.page is before
+        assert not any(r.claimed_by for r in ts.rows)
+
 
 def run_app(code: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
     """Start the real app in a process of its own; ``code`` defines ``act(window)``,

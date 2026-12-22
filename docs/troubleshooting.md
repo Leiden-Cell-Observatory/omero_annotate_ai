@@ -14,6 +14,11 @@ your platform from Glencoe Software first:
 [Windows](https://github.com/glencoesoftware/zeroc-ice-py-win-x86_64/releases) ·
 [macOS](https://github.com/glencoesoftware/zeroc-ice-py-macos-universal2/releases).
 
+**The desktop app says "Images cannot be drawn on this screen".**
+It needs OpenGL 2.1. Install the driver of the graphics card from its maker; the one that
+came with Windows may be too basic. Some remote desktops have no OpenGL: work at the computer
+itself, or ask IT for a remote desktop with graphics.
+
 **The widgets do not appear in Jupyter.**
 Use JupyterLab 4 or Notebook 7 with `ipywidgets` 8 installed in the same environment
 (`pixi add ipywidgets`). Restart the kernel after installing. The Jupyter widgets do not

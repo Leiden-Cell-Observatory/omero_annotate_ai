@@ -36,6 +36,10 @@ def canvas(qtbot):
     widget.close()
 
 
+def test_this_screen_can_draw_images(qapp):
+    assert canvas_module.missing_opengl() == ""
+
+
 def image(shape=(200, 300)) -> np.ndarray:
     return np.random.default_rng(0).integers(1000, 1100, shape, np.uint16)
 
