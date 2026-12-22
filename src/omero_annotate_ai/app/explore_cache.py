@@ -25,7 +25,7 @@ import numpy as np
 from scipy import ndimage
 
 from .. import bundle
-from ..bundle import input_path, mask_path, pixel_digest, read_tiff
+from ..bundle import count_labels, input_path, mask_path, pixel_digest, read_tiff
 from ..errors import ConnectionFailed
 from ..rows import Row
 from ..sources.base import read_unit
@@ -180,10 +180,6 @@ def outlines(mask: np.ndarray, detail: float) -> tuple[np.ndarray, np.ndarray, i
     starts = np.cumsum([0, *(len(p) for p in points)], dtype=np.int32)
     joined = np.concatenate(points) if points else np.zeros((0, 2), np.float32)
     return joined, starts, found if count < 0 else count
-
-
-def count_labels(mask: np.ndarray) -> int:
-    return int(np.count_nonzero(np.unique(mask)))
 
 
 def make_thumb(pixels: np.ndarray, mask: np.ndarray | None, size: int = SIZE) -> Thumb:

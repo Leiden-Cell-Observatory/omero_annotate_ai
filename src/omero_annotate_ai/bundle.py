@@ -167,6 +167,11 @@ def fresh_scratch(bundle: Path, session: int, batch: int) -> Path:
     return scratch
 
 
+def count_labels(mask: np.ndarray) -> int:
+    """How many objects a mask holds: its different values, without the background."""
+    return int(np.count_nonzero(np.unique(mask)))
+
+
 def collect_masks(mask_dir: Path, annotation_ids: Sequence[str]) -> dict[str, Path]:
     """Mask files written for a batch, by exact name: ``seg_{i:05}.tif`` (or
     ``.tiff``) is the mask of item ``i``. Missing files are units left unannotated."""

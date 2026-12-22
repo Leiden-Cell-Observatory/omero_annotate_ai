@@ -24,7 +24,7 @@ import pandas as pd
 import tifffile
 from scipy.stats import binomtest
 
-from ..bundle import pixel_digest, slug
+from ..bundle import count_labels, pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, rows_from_frame
 from ..sharing import without_paths
@@ -256,7 +256,7 @@ def _images(
             **_where(rows[image_path.stem]),
             "image_digest": pixel_digest(np.asarray(tifffile.imread(image_path))),
             "mask_digest": pixel_digest(mask := np.asarray(tifffile.imread(mask_path))),
-            "n_objects": int(np.count_nonzero(np.unique(mask))),
+            "n_objects": count_labels(mask),
             **(
                 {"score": asdict(scores[image_path.stem])}
                 if image_path.stem in scores

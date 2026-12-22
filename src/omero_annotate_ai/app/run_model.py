@@ -36,7 +36,7 @@ from PIL import Image
 from scipy.stats import binomtest
 
 from ..annotators import Batch
-from ..bundle import atomic_write, bundles_of, input_path, pixel_digest
+from ..bundle import atomic_write, bundles_of, count_labels, input_path, pixel_digest
 from ..core.annotation_config import (
     OWN_EXTENSION,
     AnnotationConfig,
@@ -392,7 +392,7 @@ class Item:
     def outlined(self, labels: np.ndarray) -> None:
         """Take the outlines, and draw them."""
         self.labels = labels
-        self.n_objects = int(np.count_nonzero(np.unique(labels)))
+        self.n_objects = count_labels(labels)
         self.picture = picture(self.pixels, labels)
 
 

@@ -9,6 +9,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import fisher_exact
 
+from ..bundle import count_labels
+
 IOU = 0.5
 """The part of two objects together that both cover, from which they are the same."""
 
@@ -61,7 +63,7 @@ def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = IOU) -> Sco
     """Count the objects of two label images that are the same (see
     :func:`unmatched`)."""
     missed, extra = unmatched(truth, found, iou)
-    n_truth = int(np.count_nonzero(np.unique(truth)))
+    n_truth = count_labels(truth)
     return Score(truth=n_truth, matched=n_truth - len(missed), extra=len(extra))
 
 

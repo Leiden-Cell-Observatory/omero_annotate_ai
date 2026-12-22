@@ -21,6 +21,7 @@ import numpy as np
 import yaml
 from tifffile import TiffFile, imread
 
+from ..bundle import count_labels
 from ..errors import InvalidTrainingData
 from .normalization import (
     SIDECAR_NAME,
@@ -469,7 +470,7 @@ class CellposeTrainer:
 
         def n_objects(label: np.ndarray) -> int:
             planes = label if sliced else [label]
-            return max(int(np.count_nonzero(np.unique(plane))) for plane in planes)
+            return max(count_labels(plane) for plane in planes)
 
         pairs = data.pairs("train")
         left_out = [

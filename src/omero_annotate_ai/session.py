@@ -57,6 +57,7 @@ from . import claims
 from .annotators import Batch, BatchItem
 from .bundle import (
     conflict_path,
+    count_labels,
     file_digest,
     fresh_scratch,
     input_path,
@@ -209,8 +210,7 @@ def delete_attempts(
 
 def count_objects(mask_file: Path) -> int:
     """How many objects (distinct non-zero labels) a mask file holds."""
-    labels = np.unique(np.asarray(tifffile.imread(mask_file)))
-    return int(np.count_nonzero(labels))
+    return count_labels(np.asarray(tifffile.imread(mask_file)))
 
 
 def commit_unit(
