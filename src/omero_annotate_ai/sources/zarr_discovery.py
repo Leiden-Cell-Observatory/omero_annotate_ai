@@ -69,12 +69,14 @@ class _Selector:
         )
         self.seen: set[WellKey] = set()
         self.records: list[dict] = []
+        self.left_out: list[ZarrImageRef] = []
 
     def select(self, plate: str, well: str, well_uri: str) -> dict[str, str] | None:
         """The well's metadata if it is selected, else None."""
         key: WellKey = (plate, well) if self.by_plate else well
         self.seen.add(key)
         if self.wanted is not None and well not in self.wanted:
+            self.left_out.append(ZarrImageRef(well_uri, plate, well))
             return None
         metadata = self.rows.get(key)
         matched = metadata is not None
@@ -94,6 +96,8 @@ class _Selector:
                 **kv,
             }
         )
+        if not included:
+            self.left_out.append(ZarrImageRef(well_uri, plate, well, "", dict(kv)))
         return kv if included else None
 
     def report(self, output_dir: Path | None) -> None:
@@ -151,8 +155,13 @@ def _field_refs(
     ]
 
 
-def discover_zarr_images(cfg, output_dir: Path | None = None) -> list[ZarrImageRef]:
-    """Images to annotate for a :class:`ZarrConfig`, in plate row/column order."""
+def discover_zarr_images(
+    cfg, output_dir: Path | None = None, left_out: list[ZarrImageRef] | None = None
+) -> list[ZarrImageRef]:
+    """Images to annotate for a :class:`ZarrConfig`, in plate row/column order.
+
+    The wells that are not selected are added to ``left_out`` (as wells: their images
+    are not listed)."""
     selector = _Selector(cfg)
     refs: list[ZarrImageRef] = []
     for raw in cfg.uris:
@@ -187,4 +196,6 @@ def discover_zarr_images(cfg, output_dir: Path | None = None) -> list[ZarrImageR
                 f"(found keys: {sorted(attrs or {})})"
             )
     selector.report(output_dir)
+    if left_out is not None:
+        left_out += selector.left_out
     return refs

@@ -24,9 +24,12 @@ import shutil
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import tifffile
+
+from .sources.base import UNKNOWN_SIZE, PixelSize
 
 HOME_ENV = "OMERO_ANNOTATE_AI_HOME"
 
@@ -89,6 +92,47 @@ def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+def write_tiff(
+    path: Path,
+    pixels: np.ndarray,
+    pixel_size: PixelSize = UNKNOWN_SIZE,
+    *,
+    axes: str | None = None,
+) -> None:
+    """Write an image as TIFF, atomically, with its pixel size where it is known: x and
+    y as the resolution every program reads, z as ``spacing`` in the description.
+
+    ``axes`` (e.g. ``YXC``) are only needed for channels last; else a stack is written
+    as grey planes, never taken for a colour image.
+    """
+    z, y, x = pixel_size
+    about: dict[str, object] = {"axes": axes} if axes else {}
+    options: dict[str, Any] = {} if axes else {"photometric": "minisblack"}
+    if x and y:
+        about["unit"] = "um"
+        options |= {"resolution": (1e4 / x, 1e4 / y), "resolutionunit": "CENTIMETER"}
+        if z:
+            about["spacing"] = z
+    atomic_write(
+        path,
+        lambda tmp: tifffile.imwrite(tmp, pixels, metadata=about, **options),
+    )
+
+
+def read_pixel_size(path: Path) -> PixelSize:
+    """The pixel size :func:`write_tiff` wrote into a TIFF."""
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages.first
+        about = (tif.shaped_metadata or ({},))[0]
+        if about.get("unit") != "um":
+            return UNKNOWN_SIZE
+        x, y = (
+            1e4 * below / above
+            for above, below in (page.tags[n].value for n in (282, 283))
+        )
+        return about.get("spacing"), y, x
 
 
 def fresh_scratch(bundle: Path, session: int, batch: int) -> Path:
