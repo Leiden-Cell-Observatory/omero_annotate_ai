@@ -11,6 +11,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QFrame, QGridLayout, QPushButton, QWidget
 
 from ..history import Event, in_words
+from . import parts
 from .labels import wrapped
 
 MOST = 5
@@ -50,13 +51,11 @@ class HistoryPanel(QFrame):
         grid.addWidget(self.text, 0, 0, 1, 2)
         self.buttons: list[QPushButton] = []
         for row, event in enumerate(earlier(events), start=1):
-            button = QPushButton("Go back to these")
-            button.setProperty("role", "link")
-            button.clicked.connect(partial(self._choose, event))
+            button = parts.link("Go back to these", partial(self._choose, event))
             grid.addWidget(wrapped(in_words([event], names), "muted"), row, 0)
             grid.addWidget(button, row, 1)
             self.buttons.append(button)
 
-    def _choose(self, event: Event, _: bool = False) -> None:
+    def _choose(self, event: Event) -> None:
         self.close()
         self.chosen.emit(event)

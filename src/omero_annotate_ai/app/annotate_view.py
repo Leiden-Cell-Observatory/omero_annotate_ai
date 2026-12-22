@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """How the annotate screen looks: its bars, what floats over the image, and the keys.
 
 :class:`AnnotateView` makes the parts and puts them in place; what they do is up to
@@ -32,6 +32,7 @@ from qtpy.QtWidgets import (
 from . import theme
 from .canvas import Canvas, Tool
 from .labels import NameLabel, plain, wrapped
+from .page import Page
 
 Action = Callable[[], Any]
 
@@ -144,7 +145,7 @@ class KeyButton(QPushButton):
             painter.drawText(at, baseline, words)
 
 
-class AnnotateView(QWidget):
+class AnnotateView(Page):
     """The parts of the screen. The page has a method for each button."""
 
     set_tool: Callable[[Tool], None]
@@ -168,7 +169,7 @@ class AnnotateView(QWidget):
     def _build(self, name: str, back: str, toggle_theme: Action) -> None:
         self.back = KeyButton(back, "", self.leave)
         title = NameLabel(name)
-        self.progress = _muted()
+        self.progress = plain(role="muted")
         self.channels = _menu_button("Channels")
         self.channels.hide()
         self.overview = KeyButton("Overview", "", self.open_overview)
@@ -183,7 +184,7 @@ class AnnotateView(QWidget):
         self.canvas = Canvas(self.stage)
 
         self.told = _float(self.stage)
-        self.count, self.status = _muted(), plain()
+        self.count, self.status = plain(role="muted"), plain()
         self.keep_button = KeyButton("", "F", self.keep_suggested)
         self.keep_button.setToolTip(
             "Dashed outlines are objects like the ones you kept. Click one to keep it,\n"
@@ -200,7 +201,7 @@ class AnnotateView(QWidget):
 
         self.why = _float(self.stage)  # about the place that is looked at
         self.why_text = QLabel()
-        self.rule_text = _muted()  # the rule to decide by
+        self.rule_text = plain(role="muted")  # the rule to decide by
         self.rule_text.setWordWrap(True)
         self.rule_text.setMaximumWidth(420)
         texts = QWidget()
@@ -355,7 +356,7 @@ class AnnotateView(QWidget):
         grid.setContentsMargins(16, 14, 16, 14)
         grid.setHorizontalSpacing(20)
         for row, key in enumerate(KEYS):
-            name = _muted()
+            name = plain(role="muted")
             name.setText(key.name)
             grid.addWidget(name, row, 0)
             grid.addWidget(QLabel(key.what), row, 1)
@@ -382,10 +383,6 @@ class _Stage(QWidget):
     def resizeEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
         super().resizeEvent(event)
         self._place()
-
-
-def _muted() -> QLabel:
-    return plain(role="muted")
 
 
 def _bar(role: str, height: int) -> QFrame:

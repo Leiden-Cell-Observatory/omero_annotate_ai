@@ -16,7 +16,6 @@ from qtpy.QtCore import QRect, QSize, Qt, Signal
 from qtpy.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from qtpy.QtWidgets import (
     QAbstractButton,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QSizePolicy,
@@ -27,10 +26,11 @@ from qtpy.QtWidgets import (
 
 from ..rows import condition
 from ..trainingset import TrainingSet, needs_omero
-from . import theme
+from ..words import count
+from . import parts, theme
 from .account import AccountButton
-from .labels import NameLabel
-from .overview import _bar, _button, _muted, count
+from .labels import NameLabel, wrapped
+from .page import Page
 from .run_model import keep_marked, kept_picture, marked
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ SHEET = 8
 window of 1240 x 800."""
 
 
-class GlancePage(QWidget):
+class GlancePage(Page):
     """See the module. ``ids`` are the images, in the order to show them."""
 
     def __init__(
@@ -70,18 +70,15 @@ class GlancePage(QWidget):
         self._closed = False
         self._rows = {r.annotation_id: r for r in ts.rows}
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(8, 8, 12, 8)
-        self.away = _button("Run on all images", back, link=True)
+        top, bar = parts.bar("bar-top", 8, 8, 12, 8)
+        self.away = parts.link("Run on all images", back)
         bar.addWidget(self.away)
         bar.addWidget(NameLabel(ts.name), 1)
         self.account = AccountButton(window)
         bar.addWidget(self.account)
 
         self.heading = NameLabel("", "title")
-        self.progress = _bar()
+        self.progress = parts.progress_bar()
         self.progress.setMaximum(len(self.ids))
         grid = QWidget()
         cells = QGridLayout(grid)
@@ -102,11 +99,11 @@ class GlancePage(QWidget):
         self.sheet.addWidget(grid)
         self.sheet.addWidget(self.large)
 
-        self.before = _button("Back", self.go_back)
-        self.good = _button("", self.next_sheet)
+        self.before = parts.button("Back", self.go_back)
+        self.good = parts.button("", self.next_sheet)
         self.good.setProperty("primary", "true")
-        self.correct = _button("", self.correct_marked)
-        self.hint = _muted("")
+        self.correct = parts.button("", self.correct_marked)
+        self.hint = wrapped(role="muted")
         self.hint.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
@@ -163,7 +160,7 @@ class GlancePage(QWidget):
         shown = self.sheet_ids()
         last = self.first + len(shown)
         self.heading.setText(
-            f"{self.title}: {self.first + 1} to {last} of {len(self.ids)}"
+            f"{self.title}: {self.first + 1:,} to {last:,} of {len(self.ids):,}"
             if len(self.ids) > 1
             else self.title
         )
@@ -173,9 +170,9 @@ class GlancePage(QWidget):
         self.good.setText(
             "Next"
             if not good
-            else f"Save the other {len(good)} as checked"
+            else f"Save the other {len(good):,} as checked"
             if marked
-            else f"Save all {len(good)} as checked"
+            else f"Save all {len(good):,} as checked"
             if len(good) > 1
             else "Save as checked"
         )

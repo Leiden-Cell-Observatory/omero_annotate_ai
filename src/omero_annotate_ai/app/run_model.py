@@ -36,13 +36,14 @@ from PIL import Image
 from scipy.stats import binomtest
 
 from ..annotators import Batch
-from ..bundle import atomic_write, input_path, pixel_digest
+from ..bundle import atomic_write, bundles_of, count_labels, input_path, pixel_digest
 from ..core.annotation_config import (
     OWN_EXTENSION,
     AnnotationConfig,
     Identity,
     TrainingConfig,
 )
+from ..errors import ConfigError
 from ..history import by_time
 from ..omero import model_files
 from ..planning import rng_for
@@ -60,6 +61,7 @@ from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs
+from .explore_data import unusual_counts
 from .models import PARAMS, ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
@@ -189,10 +191,18 @@ def open_first(target: TrainingSet) -> TrainingSet:
     first = outlined_in(target.config)
     if isinstance(first, int):
         return open_like(target, first)
-    folders = sorted((target.home / "local").glob(f"{first}_*"))
+    return open_like(target, _local_folder(target, first))
+
+
+def _local_folder(ts: TrainingSet, first: Any) -> Path:
+    """The folder of the set ``first``, which is only on the computer it was made on."""
+    folders = bundles_of(ts.home / "local", first)
     if not folders:
-        raise FileNotFoundError(f"The set {first} is not on this computer")
-    return open_like(target, folders[0])
+        raise ConfigError(
+            "The set with the hand outlines and the models is not on this computer: "
+            f"there is no folder {first}_... in {ts.home / 'local'}."
+        )
+    return folders[0]
 
 
 # --- The model ----------------------------------------------------------------------
@@ -204,7 +214,7 @@ def models_of(ts: TrainingSet) -> list[ModelInfo]:
     first = outlined_in(ts.config) or set_id(ts.config)
     if isinstance(first, int):
         return model_files.list_models(ts.conn, first)
-    folders = sorted((ts.home / "local").glob(f"{first}_*"))
+    folders = bundles_of(ts.home / "local", str(first))
     return model_files.local_models(folders[0] / "models") if folders else []
 
 
@@ -215,12 +225,11 @@ def fetch_model(
     first = outlined_in(ts.config) or set_id(ts.config)
     if isinstance(first, int):
         folders = [ts.bundle_dir] if not outlined_in(ts.config) else []
-        folders += sorted(ts.bundle_dir.parent.glob(f"{first}_*"))
+        folders += bundles_of(ts.bundle_dir.parent, first)
         # The first set may never have been opened here: then next to its outlines.
         folder = (folders or [ts.bundle_dir])[0] / "models"
         return model_files.fetch(ts.conn, first, info, folder, progress=progress)
-    folder = sorted((ts.home / "local").glob(f"{first}_*"))[0]
-    return folder / "models" / info.file_name
+    return _local_folder(ts, first) / "models" / info.file_name
 
 
 def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
@@ -384,7 +393,7 @@ class Item:
     def outlined(self, labels: np.ndarray) -> None:
         """Take the outlines, and draw them."""
         self.labels = labels
-        self.n_objects = int(np.count_nonzero(np.unique(labels)))
+        self.n_objects = count_labels(labels)
         self.picture = picture(self.pixels, labels)
 
 
@@ -745,30 +754,12 @@ class Group:
     ids: tuple[str, ...]
 
 
-ENOUGH = 5
-"""Images a condition needs before one of them can stand out from the others."""
-
-
 def far_more(rows: Sequence[Row], key: str) -> list[str]:
-    """Images with far more objects than the others of their condition: twice the
-    median at least, and beyond what the condition spreads by itself. In a condition
-    with few images they are compared with all of them."""
-    groups: dict[str, list[Row]] = {}
-    counted = [r for r in rows if r.n_objects is not None]
-    for row in counted:
-        groups.setdefault(condition(row, key), []).append(row)
-    found: list[str] = []
-    for group in groups.values():
-        others = [
-            r.n_objects or 0 for r in (group if len(group) >= ENOUGH else counted)
-        ]
-        if len(others) < ENOUGH:
-            continue
-        middle = statistics.median(others)
-        spread = 1.4826 * statistics.median(abs(n - middle) for n in others)
-        limit = max(2 * middle, middle + 3 * max(spread, math.sqrt(max(middle, 1))))
-        found += [r.annotation_id for r in group if (r.n_objects or 0) > limit]
-    return found
+    """Images with far more objects than the others of their condition (see
+    :func:`~.explore_data.unusual_counts`)."""
+    counts = {r.annotation_id: r.n_objects for r in rows if r.n_objects is not None}
+    unusual = unusual_counts(counts, {r.annotation_id: condition(r, key) for r in rows})
+    return [name for name, (usual, _) in unusual.items() if counts[name] > usual]
 
 
 def drawn_by_model(rows: Sequence[Row], config: AnnotationConfig) -> list[Row]:

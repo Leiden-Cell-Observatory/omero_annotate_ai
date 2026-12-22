@@ -77,6 +77,12 @@ def local_bundle(home: Path, local_id: str, name: str) -> Path:
     return home / "local" / f"{local_id}_{slug(name)}"
 
 
+def bundles_of(server: Path, ref: int | str) -> list[Path]:
+    """The folders of set ``ref`` (a table or local ID) under ``server``, whatever the
+    set is called; several when it was renamed in between."""
+    return sorted(p for p in server.glob(f"{ref}_*") if p.is_dir())
+
+
 def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
     """Write ``path`` via ``write(temp_path)``, then swap it in, so readers never see
     a partial file."""
@@ -170,6 +176,11 @@ def drop_old_embeddings(bundle: Path) -> None:
             shutil.rmtree(old, ignore_errors=True)
         with contextlib.suppress(OSError):  # not empty
             scratch.rmdir()
+
+
+def count_labels(mask: np.ndarray) -> int:
+    """How many objects a mask holds: its different values, without the background."""
+    return int(np.count_nonzero(np.unique(mask)))
 
 
 def collect_masks(mask_dir: Path, annotation_ids: Sequence[str]) -> dict[str, Path]:

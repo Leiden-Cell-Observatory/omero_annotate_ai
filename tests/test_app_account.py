@@ -9,8 +9,6 @@ pytest.importorskip("qtpy")
 from omero_annotate_ai.app import account, sets_page  # noqa: E402
 from omero_annotate_ai.app.account import read_account, switch_group  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
     KnownServer,
@@ -69,13 +67,10 @@ def entry(menu, text):
 
 
 @pytest.fixture
-def window(qtbot, tmp_path, monkeypatch):
+def window(window, monkeypatch):
     monkeypatch.setattr("omero_annotate_ai.app.sets_page.omero_sets", lambda *a: [])
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    win.go_home()
-    yield win
-    win.close()
+    window.go_home()
+    return window
 
 
 @pytest.fixture

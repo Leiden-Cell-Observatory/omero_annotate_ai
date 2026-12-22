@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """The plugin's dock widget: connect, pick a training set, annotate, finish.
 
 Every call into the core (connect, list, open, next batch, commit, finish) runs on

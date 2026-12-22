@@ -31,6 +31,7 @@ from ..sharing import without_paths
 from ..sources import PixelSize, read_unit
 from ..sources.zarr_discovery import discover_zarr_images
 from ..trainingset import _software_version
+from ..words import count
 from .bia_data import changed_input
 from .model_record import weakest_kept
 
@@ -328,11 +329,11 @@ def _methods(
     """
     config = ts.config
     sentences = [
-        f"{_count(n_objects, 'object')} {'was' if n_objects == 1 else 'were'} "
-        f"outlined in {_count(len(rows), 'image')} "
+        f"{count(n_objects, 'object')} {'was' if n_objects == 1 else 'were'} "
+        f"outlined in {count(len(rows), 'image')} "
         f'of the set "{config.name}".',
         f"A person drew, corrected or accepted the outlines of "
-        f"{_count(sum(seen), 'image')}.",
+        f"{count(sum(seen), 'image')}.",
     ]
     sessions = {s.id: s for s in config.sessions}
     made: dict[str, list[bool]] = {}  # model -> was each of its images checked
@@ -344,12 +345,12 @@ def _methods(
         made.setdefault(name or str(session.tool), []).append(checked)
     for name, checks in sorted(made.items()):
         sentences.append(
-            f"{name} made the outlines of {_count(len(checks), 'image')}, of "
-            f"which a person checked {sum(checks)}."
+            f"{name} made the outlines of {count(len(checks), 'image')}, of "
+            f"which a person checked {sum(checks):,}."
         )
     if unknown := len(rows) - sum(seen) - sum(c.count(False) for c in made.values()):
         sentences.append(
-            f"For {_count(unknown, 'image')} the set does not record that a person "
+            f"For {count(unknown, 'image')} the set does not record that a person "
             "saw the outlines."
         )
     by_tool = {n for n, s in sessions.items() if s.tool is not None}  # told above
@@ -357,19 +358,19 @@ def _methods(
     if proposed:
         models = ", ".join(sorted({str(r.segmented_with).split()[0] for r in proposed}))
         sentences.append(
-            f"In {_count(len(proposed), 'image')} the outlining started from "
+            f"In {count(len(proposed), 'image')} the outlining started from "
             f"proposals of {models}."
         )
     if len(drawn_on) > 1:  # images with their channels in another order
         where = " and on ".join(
-            f"{name} in {_count(n, 'image')}" for name, n in drawn_on.items()
+            f"{name} in {count(n, 'image')}" for name, n in drawn_on.items()
         )
         sentences.append(f"The outlines were drawn on {where}.")
     units = ts.units()
     if excluded := sum(r.excluded for r in units):
-        sentences.append(f"Images left out on purpose: {excluded}.")
+        sentences.append(f"Images left out on purpose: {excluded:,}.")
     if pending := sum(not r.processed for r in units):
-        sentences.append(f"Images not outlined, so not included: {pending}.")
+        sentences.append(f"Images not outlined, so not included: {pending:,}.")
     if not config.training.segment_all:
         sentences.append(PART_OF_ALL)
     weakest = weakest_kept(config)
@@ -384,10 +385,6 @@ def _methods(
         )
     sentences.append(f"Saved with omero-annotate-ai {_software_version()}.")
     return without_paths("\n".join(sentences)) + "\n"
-
-
-def _count(n: int, noun: str) -> str:
-    return f"{n:,} {noun}{'' if n == 1 else 's'}"
 
 
 def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:

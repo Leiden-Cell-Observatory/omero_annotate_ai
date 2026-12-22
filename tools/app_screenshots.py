@@ -743,12 +743,13 @@ def run_done(window: MainWindow, *, weak: bool = False) -> QWidget:
 def run_marked(window: MainWindow) -> QWidget:
     """Two images were marked at a glance, in a set with one doubtful condition."""
     from omero_annotate_ai.app import run_model
+    from omero_annotate_ai.app.run_model import looked_at
     from omero_annotate_ai.rows import unchecked
 
     run_done(window, weak=True)
     page: Any = window.page
     target = page.plan.target
-    open_ = unchecked(target.rows, target.config, target.history.checked())
+    open_ = unchecked(target.rows, target.config, looked_at(target))
     run_model.keep_marked(target, [r.annotation_id for r in open_[:2]])
     page._show()  # noqa: SLF001
     return window

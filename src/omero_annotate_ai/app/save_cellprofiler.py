@@ -17,6 +17,7 @@ from ..bundle import slug
 from ..processing.cellprofiler import PART_OF_ALL, saving
 from ..processing.model_record import weakest_kept
 from ..rows import unchecked
+from ..words import count
 from . import theme
 from .background import Background
 from .run_model import looked_at, marked
@@ -92,19 +93,19 @@ class SaveJob(Background):
             return "Stopping after this image"
         text = f"Saving {self.ts.name} for CellProfiler"
         if self.total:
-            text += f": {self.done} of {self.total} images"
+            text += f": {self.done:,} of {count(self.total, 'image')}"
         left = self.left_words()
         return f"{text}, {left}" if left else text
 
     def stopped_words(self) -> str:
         return (
-            f"Stopped after {self.done} of {self.total} images. The files in "
+            f"Stopped after {self.done:,} of {count(self.total, 'image')}. The files in "
             f"{self.folder} are not complete, and there is no table with them yet."
         )
 
     def closing_words(self) -> str:
         return (
-            f"The images for CellProfiler are being saved: {self.done} of {self.total}. "
+            f"The images for CellProfiler are being saved: {self.done:,} of {self.total:,}. "
             "If you close now, save them again later."
         )
 
@@ -118,24 +119,24 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
     config, rows = ts.config, ts.units()
     out = sum(r.excluded for r in rows)
     missing = len(rows) - saved - out
-    of = f" of {len(rows)}" if saved < len(rows) else ""
-    said = [f"Saved {saved}{of} images for CellProfiler in {folder}."]
+    of = f"{saved:,} of " if saved < len(rows) else ""
+    said = [f"Saved {of}{count(len(rows), 'image')} for CellProfiler in {folder}."]
     if missing:
         are = "is" if missing == 1 else "are"
-        said.append(f"{missing} {are} not outlined and not in the table.")
+        said.append(f"{missing:,} {are} not outlined and not in the table.")
     if out:
         said.append(
-            f"{out} left out by a person {'is' if out == 1 else 'are'} not in it."
+            f"{out:,} left out by a person {'is' if out == 1 else 'are'} not in it."
         )
     if not config.training.segment_all:
         said.append(f"{PART_OF_ALL} Run on all images outlines the others.")
     open_ = unchecked(rows, config, looked_at(ts))
     if wrong := marked(ts):
         need = "needs" if len(wrong) == 1 else "need"
-        said.append(f"{len(wrong)} you marked still {need} correcting.")
+        said.append(f"{len(wrong):,} you marked still {need} correcting.")
     if open_:
         said.append(
-            f"Nobody has checked the outlines of {len(open_)} of them: there "
+            f"Nobody has checked the outlines of {len(open_):,} of them: there "
             "Metadata_Checked is no."
         )
     weakest = weakest_kept(config)

@@ -24,6 +24,7 @@ from qtpy.QtWidgets import QMessageBox
 
 from ..history import BY_HAND, Event
 from ..omero.omero_utils import full_names
+from ..words import are
 from . import theme
 from .history_panel import HistoryPanel
 from .loop import AnnotateLoop, Shown
@@ -158,14 +159,14 @@ class AnnotatePage(Outlining):
             text = "No more images to check."
         elif left > 0:
             text = (
-                f"No open images left for you. {_images(left)} not outlined: skipped, or "
+                f"No open images left for you. {are(left, 'image')} not outlined: skipped, or "
                 "taken by a colleague."
             )
         else:
             text = "All images are outlined."
         if self.loop.n_unsaved:
             text += (
-                f"\n{_images(self.loop.n_unsaved)} not saved in the set yet; this is "
+                f"\n{are(self.loop.n_unsaved, 'image')} not saved in the set yet; this is "
                 "tried again by itself."
             )
         if self.image is None:  # or the user went back meanwhile
@@ -228,7 +229,7 @@ class AnnotatePage(Outlining):
         if self._closed or not self._total:
             return
         verb = "checked" if self.review else "outlined"
-        text = f"{len(self._done)} of {self._total} {verb}"
+        text = f"{len(self._done):,} of {self._total:,} {verb}"
         if self.loop.n_unsaved:
             text += f", saving {self.loop.n_unsaved}"
         self.progress.setText(text)
@@ -391,7 +392,7 @@ class AnnotatePage(Outlining):
         unsaved = self.loop.n_unsaved
         if unsaved:
             return (
-                f"{_images(unsaved)} not saved in the set yet. Closing tries once more; "
+                f"{are(unsaved, 'image')} not saved in the set yet. Closing tries once more; "
                 "what cannot be saved stays safe on this computer."
             )
         return ""
@@ -408,7 +409,3 @@ class AnnotatePage(Outlining):
 
     def theme_changed(self) -> None:
         self.theme.setText("Light" if theme.chosen() == "dark" else "Dark")
-
-
-def _images(n: int) -> str:
-    return "1 image is" if n == 1 else f"{n} images are"

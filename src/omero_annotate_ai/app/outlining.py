@@ -19,6 +19,7 @@ from qtpy.QtCore import QTimer
 from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QMenu
 
+from ..words import are, count
 from .annotate_view import KEYS, AnnotateView
 from .asking import Asking
 from .canvas import Tool
@@ -195,7 +196,7 @@ class Outlining(AnnotateView):
         n, more = self.objects.count, len(self._waiting)
         yes = "Accept anyway" if n else "Save as empty"
         self.accept_button.setText(yes if self._asked else "Accept")
-        self.count.setText("1 object" if n == 1 else f"{n} objects")
+        self.count.setText(count(n, "object"))
         self.status.setText(text)
         self.status.setVisible(bool(text))
         self.keep_button.setText(f"Keep {more} more like these")
@@ -215,7 +216,7 @@ class Outlining(AnnotateView):
         """What Accept asks before it saves the image as it is: its kind, and the words.
         One more suggestion makes other words, not another question."""
         if n := len(self._waiting):
-            what = "1 suggested object is" if n == 1 else f"{n} suggested objects are"
+            what = are(n, "suggested object")
             return "suggested", f"{what} not kept. Accept again to go on without"
         if not self.objects.count:
             return "empty", "No objects here. Accept again to save the image as empty"
@@ -533,7 +534,7 @@ class Outlining(AnnotateView):
         if n > max(self.objects.count, 3):  # just begun: a number would only nag
             self.to_look_at.setText("More like these are not outlined")
         else:
-            self.to_look_at.setText(f"{n} place{'s' * (n > 1)} to look at")
+            self.to_look_at.setText(f"{count(n, 'place')} to look at")
         self.to_look_at.setVisible(n > 0)
         self.why.setVisible(now is not None)
         if now is not None:

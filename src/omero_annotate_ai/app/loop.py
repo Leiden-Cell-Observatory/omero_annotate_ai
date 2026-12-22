@@ -45,6 +45,7 @@ from ..bundle import (
 )
 from ..errors import ConnectionFailed
 from ..session import NEEDS_REVIEW
+from ..words import count
 from .window import sentence
 
 if TYPE_CHECKING:
@@ -137,10 +138,6 @@ class _Ended:
     kept: list[_Job] = field(default_factory=list[_Job])
     theirs: list[_Job] = field(default_factory=list[_Job])
     problem: BaseException | None = None
-
-
-def _images(n: int) -> str:
-    return "1 image" if n == 1 else f"{n} images"
 
 
 class AnnotateLoop(QObject):
@@ -444,7 +441,9 @@ class AnnotateLoop(QObject):
             )
         elif saving:
             n = max(1, self.n_unsaved)
-            self.waiting.emit(f"No open images left. Saving the last {_images(n)}.")
+            self.waiting.emit(
+                f"No open images left. Saving the last {count(n, 'image')}."
+            )
         else:
             self._told_finished = True
             self.finished.emit()
@@ -715,7 +714,7 @@ class AnnotateLoop(QObject):
         elif job.uploaded:
             text = f"The outlines of {name} are saved, but not in the set's table yet."
         else:
-            which = name if n == 1 else _images(n)
+            which = name if n == 1 else count(n, "image")
             saved = "saved" if self._ts.is_local else "uploaded"
             text = (
                 f"The outlines of {which} could not be {saved} yet. They are safe on "
@@ -841,20 +840,20 @@ class AnnotateLoop(QObject):
         )
         if outlines and self._ts.is_local:
             self.problem.emit(
-                f"The outlines of {_images(len(outlines))} could not be saved in the "
+                f"The outlines of {count(len(outlines), 'image')} could not be saved in the "
                 "set. They are in files on this computer (Copy details).",
                 details,
             )
         elif len(outlines) > len(fixes):
             self.problem.emit(
-                f"The outlines of {_images(len(outlines) - len(fixes))} could not be "
+                f"The outlines of {count(len(outlines) - len(fixes), 'image')} could not be "
                 "uploaded. They are safe on this computer: open the set again here "
                 "when OMERO can be reached, and they are uploaded.",
                 details,
             )
         elif fixes:
             self.problem.emit(
-                f"Your corrections of {_images(len(fixes))} could not be uploaded. The "
+                f"Your corrections of {count(len(fixes), 'image')} could not be uploaded. The "
                 "earlier outlines stay; yours are in files on this computer (Copy "
                 "details).",
                 details,

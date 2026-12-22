@@ -24,12 +24,12 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
 
-from . import envs
+from . import envs, parts
+from .labels import plain, wrapped
 from .training import MODEL
 
 if TYPE_CHECKING:
@@ -109,14 +109,11 @@ class ModelRow(QFrame):
         super().__init__()
         self.model = model
         self.setProperty("role", "float")
-        self.state = QLabel()
-        self.state.setWordWrap(True)
-        self.state.setProperty("role", "muted")
+        self.state = wrapped(role="muted")
         self.button = QPushButton()
         self.button.hide()
         self.gb = 0.0  # what adding it takes
-        name = QLabel(envs.NAMES[model])
-        name.setProperty("role", "strong")
+        name = plain(envs.NAMES[model], "strong")
         purpose = QLabel(PURPOSE[model])
         purpose.setWordWrap(True)
         text = QVBoxLayout()
@@ -153,9 +150,7 @@ class ModelsDialog(QDialog):
         self.rows = {model: ModelRow(model) for model in envs.MODELS}
         for row in self.rows.values():
             row.button.clicked.connect(lambda _=False, r=row: self._act(r))
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(6)
+        self.progress = parts.progress_bar()
         self.line = QLabel()
         self.line.setWordWrap(True)
         self.stop = QPushButton("Stop")

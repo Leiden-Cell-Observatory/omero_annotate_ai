@@ -21,13 +21,11 @@ from qtpy.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QToolButton,
     QVBoxLayout,
@@ -59,9 +57,11 @@ from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
-from . import theme, training
+from ..words import count
+from . import parts, theme, training
 from .account import switch_group
 from .flow import FlowLayout
+from .labels import plain, wrapped
 from .pick import (
     SEEDS,
     WELL,
@@ -237,19 +237,6 @@ def starting_projection(channel: str, bright_background: bool | None) -> Project
     return "max"
 
 
-def _heading(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("role", "strong")
-    return label
-
-
-def _muted(text: str = "") -> QLabel:
-    label = QLabel(text)
-    label.setProperty("role", "muted")
-    label.setWordWrap(True)
-    return label
-
-
 def _in_our_colours(widget: QWidget) -> QWidget:
     """The napari plugin's pickers grey out their notes; here the theme does."""
     for label in widget.findChildren(QLabel):
@@ -266,15 +253,6 @@ def _row(*items: QWidget | str) -> QWidget:
     for item in items:
         layout.addWidget(QLabel(item) if isinstance(item, str) else item)
     return box
-
-
-def _scrolling(widget: QWidget) -> QScrollArea:
-    """``widget``, scrolled where the window is too small for it."""
-    area = QScrollArea()
-    area.setWidget(widget)
-    area.setWidgetResizable(True)
-    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    return area
 
 
 def _number(low: int, high: int, value: int = 0) -> QSpinBox:
@@ -313,12 +291,12 @@ class NewSetDialog(QDialog):
         columns.setContentsMargins(20, 20, 20, 16)
         columns.setSpacing(20)
         left = self._build_left()
-        self.scroll = _scrolling(left)
+        self.scroll = parts.scrolling(left)
         # As wide as what is in it asks for, also with more options, and the scroll bar.
         wide = max(w.minimumSizeHint().width() for w in (left, self.more_box))
         self.scroll.setFixedWidth(max(472, wide + 24))
         columns.addWidget(self.scroll)
-        columns.addWidget(_scrolling(self._build_right()), 1)
+        columns.addWidget(parts.scrolling(self._build_right()), 1)
         self.message = MessageLine()
 
         layout = QVBoxLayout(self)
@@ -345,37 +323,33 @@ class NewSetDialog(QDialog):
         self.browser.list.setMaximumHeight(110)
         self.learn = _number(1, 100_000, 20)
         self.test = _number(0, 100_000, 10)
-        self.aside = _muted()
-        self.count = _muted()
+        self.aside = wrapped(role="muted")
+        self.count = wrapped(role="muted")
         self.spread = combo()
         self.spread_too = combo()
         self.spread_row = _row(
             _row("Spread over", self.spread), _row("and", self.spread_too)
         )
-        self.others = QPushButton("Pick others")
-        self.others.setProperty("role", "link")
+        self.others = parts.link("Pick others", self._pick_others)
         self.others.setToolTip("Draw other images, spread in the same way")
-        self.others.clicked.connect(self._pick_others)
         self.pick_view = PickView()
         self.learn.valueChanged.connect(self._count_edited)
         self.test.valueChanged.connect(self._count_edited)
         self.spread.currentIndexChanged.connect(lambda _: self._update())
         self.spread_too.currentIndexChanged.connect(lambda _: self._update())
 
-        self.more = QPushButton("More options")
-        self.more.setProperty("role", "link")
+        self.more = parts.link("More options", self._toggle_more)
         self.more_box = self._build_more()
         self.more_box.hide()
-        self.more.clicked.connect(self._toggle_more)
 
         left = QWidget()
         column = QVBoxLayout(left)
         column.setContentsMargins(0, 0, 12, 0)
         column.setSpacing(10)
-        column.addWidget(_heading("Which images"))
+        column.addWidget(plain("Which images", "strong"))
         column.addWidget(_in_our_colours(self.browser))
         column.addSpacing(8)
-        column.addWidget(_heading("How many to outline by hand"))
+        column.addWidget(plain("How many to outline by hand", "strong"))
         column.addWidget(
             _row(_row(self.learn, "to learn from"), _row(self.test, "to set aside"))
         )
@@ -400,12 +374,10 @@ class NewSetDialog(QDialog):
         self.on_top_label = QLabel("Show on top")
         self.sample = SampleView(self._run_sample)
         self.sample.ready.connect(self._sample_ready)
-        self.another = QPushButton("Another image")
-        self.another.setProperty("role", "link")
+        self.another = parts.link("Another image", self._next_sample)
         self.another.setToolTip(
             "Goes through the picked images, a different condition each time"
         )
-        self.another.clicked.connect(self._next_sample)
         self.projection: dict[Projection, QToolButton] = {}
         self._projections = QButtonGroup(self)
         self._projections.setExclusive(True)
@@ -433,10 +405,10 @@ class NewSetDialog(QDialog):
         column = QVBoxLayout(right)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(10)
-        column.addWidget(_heading("What you draw on"))
+        column.addWidget(plain("What you draw on", "strong"))
         self.channel_row = _row("Channel", self.draw_on)
         column.addWidget(self.channel_row)
-        self.channel_note = _muted()
+        self.channel_note = wrapped(role="muted")
         column.addWidget(self.channel_note)
         tops = QHBoxLayout()
         tops.setSpacing(12)
@@ -458,12 +430,9 @@ class NewSetDialog(QDialog):
         self.make.setProperty("primary", "true")
         self.make.setDefault(True)
         self.make.clicked.connect(self.make_set)
-        bottom = QFrame()
-        bottom.setProperty("role", "bar-bottom")
-        bar = QHBoxLayout(bottom)
-        bar.setContentsMargins(24, 10, 24, 10)
+        bottom, bar = parts.bar("bar-bottom", 24, 10, 24, 10)
         bar.setSpacing(10)
-        bar.addWidget(_heading("Name"))
+        bar.addWidget(plain("Name", "strong"))
         bar.addWidget(self.name)
         bar.addStretch(1)
         bar.addWidget(self.cancel)
@@ -507,7 +476,9 @@ class NewSetDialog(QDialog):
         lines = QVBoxLayout(seeded)
         lines.setContentsMargins(0, 0, 0, 0)
         lines.setSpacing(4)
-        lines.addWidget(_muted("The same number picks the same images again."))
+        lines.addWidget(
+            wrapped("The same number picks the same images again.", "muted")
+        )
         lines.addWidget(self.seed)
 
         box = QWidget()
@@ -759,10 +730,7 @@ class NewSetDialog(QDialog):
             (self.on_top_row, others, "show"),
             (self.learn_from_row, self.rows, "train"),
         ):
-            while (item := line.takeAt(0)) is not None:
-                if (widget := item.widget()) is not None:
-                    widget.hide()
-                    widget.deleteLater()
+            parts.clear(line)
             for row in rows:
                 box = QCheckBox(
                     f"{row.name} ({row.colormap})" if wanted == "show" else row.name
@@ -900,17 +868,17 @@ class NewSetDialog(QDialog):
             return
         available, wanted = len(images), self.learn.value() + self.test.value()
         if wanted < available:
-            text = f"{wanted} of {available} images, picked at random"
+            text = f"{wanted:,} of {count(available, 'image')}, picked at random"
         elif available == 1:
             text = "The only image"
         else:
-            text = f"All {available} images, divided at random"
+            text = f"All {count(available, 'image')}, divided at random"
         if keys := ["the wells" if k == WELL else k for k in self.stratify_by()]:
             text += f" and spread over {' and '.join(keys)}"
         text += "."
         for lacking, n in Counter(self._left_out().values()).items():
-            noun, verb = ("image", "is") if n == 1 else ("images", "are")
-            text += f" {n} {noun} without {lacking} {verb} left out."
+            verb = "is" if n == 1 else "are"
+            text += f" {count(n, 'image')} without {lacking} {verb} left out."
         if self.pick is not None:
             text += self._pieces_in_words(images, self.pick)
         if self.pick is not None:
@@ -999,8 +967,8 @@ class NewSetDialog(QDialog):
                 "random": min(planes.n, size_t),
                 "specific": sum(t < size_t for t in listed),
             }[planes.mode]
-            parts = self.per_image.value() if self.patches.isChecked() else 1
-            pieces.append(times * parts)
+            squares = self.per_image.value() if self.patches.isChecked() else 1
+            pieces.append(times * squares)
         if max(pieces) == 1:
             return ""
         if min(pieces) == max(pieces):

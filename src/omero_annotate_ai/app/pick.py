@@ -23,6 +23,7 @@ from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPen
 from qtpy.QtWidgets import QToolTip, QWidget
 
 from ..planning import ImageInfo, SplitPlan, SplitSpec, plan_usable_split
+from ..words import count
 from . import theme
 
 DRAWS = 40
@@ -58,7 +59,7 @@ class Tally:
 
     def words(self) -> str:
         parts = [
-            f"{n} {'image' if n == 1 else 'images'} to {what}"
+            f"{count(n, 'image')} to {what}"
             for n, what in ((self.learn, "learn from"), (self.test, "set aside"))
             if n
         ]

@@ -23,18 +23,17 @@ from qtpy.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from ..schema_export import annotation_set, write_ro_crate
 from ..sharing import copying, public_names
-from . import theme
+from ..words import count
+from . import parts, theme
 from .labels import wrapped
 from .save_cellprofiler import SaveJob, open_folder
 
@@ -117,7 +116,7 @@ class CopyJob(SaveJob):
             super()._stepped(result)
             return
         self.window_.say(
-            f"The copy for others is in {self.folder}: {_images(self.total)} with their "
+            f"The copy for others is in {self.folder}: {count(self.total, 'image')} with their "
             "outlines, the table, the history, and a description that archives can "
             "read. No login names are in it.",
             action=("Open folder", lambda: open_folder(self.folder)),
@@ -139,25 +138,21 @@ class CopyJob(SaveJob):
             return "Stopping after this image"
         text = f"Making the copy of {self.ts.name} for others"
         if self.total:
-            text += f": {self.done} of {self.total} images"
+            text += f": {self.done:,} of {count(self.total, 'image')}"
         left = self.left_words()
         return f"{text}, {left}" if left else text
 
     def stopped_words(self) -> str:
         return (
-            f"Stopped after {self.done} of {_images(self.total)}. The copy in "
+            f"Stopped after {self.done:,} of {count(self.total, 'image')}. The copy in "
             f"{self.folder} is not complete: make it again before you share it."
         )
 
     def closing_words(self) -> str:
         return (
-            f"The copy for others is being made: {self.done} of {self.total} images. "
+            f"The copy for others is being made: {self.done:,} of {count(self.total, 'image')}. "
             "If you close now, make it again later."
         )
-
-
-def _images(n: int) -> str:
-    return "1 image" if n == 1 else f"{n} images"
 
 
 class PublishDialog(QDialog):
@@ -169,12 +164,11 @@ class PublishDialog(QDialog):
         self.setWindowTitle(f"For publication: {ts.name}")
         self.setModal(True)
 
-        intro = QLabel(
+        intro = wrapped(
             "What others need to use and cite this set. It goes into the copies made "
-            "for them, and can wait until then."
+            "for them, and can wait until then.",
+            "muted",
         )
-        intro.setProperty("role", "muted")
-        intro.setWordWrap(True)
         self.title = QLineEdit(config.study.title if config.study else "")
         self.title.setPlaceholderText(ts.name)
         self.description = _text(config.description, "What the images show, and why")
@@ -188,10 +182,8 @@ class PublishDialog(QDialog):
         self.authors: list[PersonFields] = []
         for person in config.authors or [None]:
             self.add_author(person)
-        more = QPushButton("Add an author")
-        more.setProperty("role", "link")
+        more = parts.link("Add an author", self.one_more_author)
         more.setAutoDefault(False)
-        more.clicked.connect(self.one_more_author)
         self.people.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.licence = QComboBox()
@@ -203,12 +195,11 @@ class PublishDialog(QDialog):
         number = public_names(config.model_copy(update={"extensions": {}})).get(
             ts.user or "", "a number"
         )
-        named = QLabel(
+        named = wrapped(
             f"These copies call you {number}, not by your login name. Enter your name here "
-            "only if you want to be named."
+            "only if you want to be named.",
+            "muted",
         )
-        named.setProperty("role", "muted")
-        named.setWordWrap(True)
         self.notes = QCheckBox("Include the notes people left for each other")
         publish = config.own_extension().get("publish", {})
         self.notes.setChecked(bool(publish.get("notes")))
@@ -237,14 +228,9 @@ class PublishDialog(QDialog):
         )
         form.addRow("The copy for others", about)
 
-        self.scroll = QScrollArea()  # a paper can have many authors
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setWidget(self.fields)
-        self.error = QLabel()
-        self.error.setProperty("role", "error")
-        self.error.setWordWrap(True)
+        # A paper can have many authors.
+        self.scroll = parts.scrolling(self.fields, sideways=False)
+        self.error = wrapped(role="error")
         self.error.hide()
         self.outlined = any(r.processed and not r.excluded for r in ts.units())
         self.missing = wrapped()

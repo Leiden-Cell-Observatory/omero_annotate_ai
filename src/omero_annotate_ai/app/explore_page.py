@@ -27,7 +27,6 @@ from qtpy.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -38,7 +37,8 @@ from qtpy.QtWidgets import (
 
 from ..rows import apart
 from ..trainingset import needs_omero
-from . import theme
+from ..words import count
+from . import parts, theme
 from .explore_cache import Thumb, count_objects, drop_outdated, name_of, objects_path
 from .explore_data import (
     DONE,
@@ -56,8 +56,6 @@ from .explore_data import (
     arrange,
     entries_of,
     facet_label,
-    images,
-    objects,
     others,
     shared_conditions,
     shown_names,
@@ -72,6 +70,7 @@ from .explore_wall import Wall
 from .flow import FlowLayout
 from .labels import NameLabel, on_button, plain, tip, wrapped
 from .overview import Facts, apart_words, known, read
+from .page import Page
 from .population import MEASURE, MEASURES, Population, UnitObjects
 
 if TYPE_CHECKING:
@@ -173,21 +172,6 @@ def _toggle(text: str) -> QToolButton:
     return button
 
 
-def _link(text: str, do: Callable[[], Any]) -> QPushButton:
-    button = QPushButton(text)
-    button.setProperty("role", "link")
-    button.clicked.connect(lambda _=False: do())
-    return button
-
-
-def _bar(role: str, *margins: int) -> tuple[QFrame, QHBoxLayout]:
-    frame = QFrame()
-    frame.setProperty("role", role)
-    bar = QHBoxLayout(frame)
-    bar.setContentsMargins(*margins)
-    return frame, bar
-
-
 def _wrapping_bar(*margins: int, spacing: int) -> tuple[QFrame, FlowLayout]:
     """A bar that goes on on a second line where the window is too narrow."""
     frame = QFrame()
@@ -197,7 +181,7 @@ def _wrapping_bar(*margins: int, spacing: int) -> tuple[QFrame, FlowLayout]:
     return frame, bar
 
 
-class ExplorePage(QWidget):
+class ExplorePage(Page):
     """Call :meth:`refresh` once it is shown."""
 
     def __init__(self, window: MainWindow, ts: Any) -> None:
@@ -281,7 +265,7 @@ class ExplorePage(QWidget):
 
     def _top_bar(self) -> QFrame:
         frame, bar = _wrapping_bar(8, 8, 12, 8, spacing=6)
-        self.back = _link("Sets", self.window_.go_home)
+        self.back = parts.link("Sets", self.window_.go_home)
         self.as_images, self.as_objects = _toggle("Images"), _toggle("Objects")
         self.as_images.setToolTip("1")
         self.as_objects.setToolTip("2")
@@ -289,13 +273,10 @@ class ExplorePage(QWidget):
         for button, shown in ((self.as_images, False), (self.as_objects, True)):
             views.addButton(button)
             button.clicked.connect(lambda _, o=shown: self.show_view(objects=o))
-        self.summary = QLabel()
-        self.summary.setProperty("role", "muted")
-        self.progress = QProgressBar()
-        self.progress.setFixedSize(90, 6)
-        self.progress.setTextVisible(False)
+        self.summary = plain(role="muted")
+        self.progress = parts.progress_bar(90)
         self.progress.hide()
-        self.retry = _link("Try again", self.refresh)
+        self.retry = parts.link("Try again", self.refresh)
         self.retry.hide()
         self.their_images = QPushButton("Show their images")
         self.their_images.clicked.connect(self.show_their_images)
@@ -345,7 +326,7 @@ class ExplorePage(QWidget):
         self.of_objects = _toggle("")
         self.of_objects.setToolTip("Click to show the other images too")
         self.of_objects.clicked.connect(self._drop_their_images)
-        self.everything = _link("Show all", self.show_all)
+        self.everything = parts.link("Show all", self.show_all)
         self.search = QLineEdit(self.view.filter.text)
         self.search.setPlaceholderText("Image or well")
         self.search.setClearButtonEnabled(True)
@@ -360,10 +341,9 @@ class ExplorePage(QWidget):
         return frame
 
     def _skyline_bar(self) -> QFrame:
-        self.skyline_bar, bar = _bar("bar-top", 16, 6, 16, 6)
+        self.skyline_bar, bar = parts.bar("bar-top", 16, 6, 16, 6)
         bar.setSpacing(16)
-        self.scale = QLabel()
-        self.scale.setProperty("role", "muted")
+        self.scale = plain(role="muted")
         self.scale.setMinimumWidth(theme.scaled(120))
         bar.addWidget(self.scale)
         bar.addWidget(self.skyline, 1)
@@ -400,7 +380,7 @@ class ExplorePage(QWidget):
         return self.preview_box
 
     def _bottom_bar(self) -> QFrame:
-        frame, bar = _bar("bar-bottom", 16, 5, 16, 5)
+        frame, bar = parts.bar("bar-bottom", 16, 5, 16, 5)
         words = QVBoxLayout()
         words.setSpacing(0)
         self.about, self.origin = plain(), plain(role="muted")
@@ -607,7 +587,7 @@ class ExplorePage(QWidget):
     def _show_images(self) -> None:
         self.groups = arrange(self.entries, self.by, self.view.order, self.counts)
         keeps = self.view.filter.keeps
-        parts = [
+        groups = [
             Group(g.name, tuple(e for e in g.entries if keeps(e))) for g in self.groups
         ]
         wall = self.image_wall
@@ -620,7 +600,7 @@ class ExplorePage(QWidget):
             else ""
         )
         back_to, self._to_image = self._to_image, ""
-        wall.show_groups([g for g in parts if g.entries])
+        wall.show_groups([g for g in groups if g.entries])
         if back_to:
             wall.go_to(back_to)
         self._show_skyline()
@@ -662,7 +642,7 @@ class ExplorePage(QWidget):
         elif view.objects:
             self._show_measured_words()
         elif view.filter.active:
-            self.summary.setText(f"Showing {len(kept):,} of {images(total)}")
+            self.summary.setText(f"Showing {len(kept):,} of {count(total, 'image')}")
         else:
             self.summary.setText(tally(self.entries, self.counts))
         if not view.objects:
@@ -696,7 +676,7 @@ class ExplorePage(QWidget):
             button.setCheckable(bool(values))
             button.setChecked(bool(values))
         n = len(self.remarks)
-        self.odd.setText(f"{n} images stand out" if n != 1 else "1 image stands out")
+        self.odd.setText(f"{count(n, 'image')} stand{'s' if n == 1 else ''} out")
         self.odd.setVisible(bool(n) or view.odd)
         chip = view.of_objects
         self.of_objects.setVisible(chip is not None)
@@ -847,16 +827,20 @@ class ExplorePage(QWidget):
         self.progress.setValue(total - left)
         n, every = len(self.object_wall.order), len(self.population)
         if left:
-            self.summary.setText(f"{total - left:,} of {images(total)} measured")
+            self.summary.setText(
+                f"{total - left:,} of {count(total, 'image')} measured"
+            )
         elif self.view.kind == "whole" and not (
             self.view.filter.active or self.view.narrowed
         ):
             cut = f", {every - n:,} cut off by the edge left out" if n < every else ""
-            self.summary.setText(f"{objects(n)} in {images(total)}{cut}")
+            self.summary.setText(
+                f"{count(n, 'object')} in {count(total, 'image')}{cut}"
+            )
         elif n < every:
-            self.summary.setText(f"Showing {n:,} of {objects(every)}")
+            self.summary.setText(f"Showing {n:,} of {count(every, 'object')}")
         else:
-            self.summary.setText(f"{objects(every)} in {images(total)}")
+            self.summary.setText(f"{count(every, 'object')} in {count(total, 'image')}")
 
     def _tell_unmeasured(self) -> None:
         self.retry.show()
@@ -864,7 +848,7 @@ class ExplorePage(QWidget):
         reasons = {str(e).splitlines()[0] for e in errors.values() if str(e)}
         files = {e.id: e.row.image_name for e in self.entries}
         self.window_.say(
-            f"{images(len(errors))} could not be measured and "
+            f"{count(len(errors), 'image')} could not be measured and "
             f"{'is' if len(errors) == 1 else 'are'} not among the objects. "
             + (f"{reasons.pop()}." if len(reasons) == 1 else ""),
             "\n".join(
@@ -1180,9 +1164,9 @@ class ExplorePage(QWidget):
             told = [place, second_line(entry), self._remark(key)]
         else:
             self.about.setText(place)
-            count = self.counts.get(entry.id)
+            n = self.counts.get(entry.id)
             told = [
-                "" if count is None else objects(count),
+                "" if n is None else count(n, "object"),
                 self.remarks.get(entry.id, ""),
                 second_line(entry),
                 entry.made if entry.state == DONE else "",
@@ -1210,7 +1194,13 @@ class ExplorePage(QWidget):
     def _show_check(self) -> None:
         ids, review, _ = self._to_check()
         verb = "Check" if review or not ids else "Outline"
-        what = "this image" if len(ids) == 1 else images(len(ids)) if ids else "images"
+        what = (
+            "this image"
+            if len(ids) == 1
+            else count(len(ids), "image")
+            if ids
+            else "images"
+        )
         self.check.setText(f"{verb} {what}")
         self.check.setEnabled(bool(ids) and self.ts.may_write)
         self.check.setToolTip(

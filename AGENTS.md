@@ -26,8 +26,9 @@ pixi run -e dev install-hooks                   # once per clone: pre-commit + n
   changing the package's dependencies or version.
 - `-m docker` tests start the test OMERO (`tests/docker-compose.yml`) and remove it at the end.
   If you start it yourself with `pixi run start-omero`, finish with `pixi run stop-omero`.
-- The two real micro-SAM tests in `tests/test_napari_plugin.py` (~3 GB, SAM on CPU) are
-  opt-in with `OAI_REAL_MICRO_SAM=1`. Run them only when touching the napari controller or the
+- The real micro-SAM tests, two in `tests/test_napari_plugin.py` and two in
+  `tests/test_app_models.py` (~3 GB, SAM on CPU), are opt-in with `OAI_REAL_MICRO_SAM=1`. Run
+  them only when touching the napari controller, the workers of `app/models.py` or the
   micro-SAM pin. Other agents may be running tests on the same machine: keep memory in mind.
 
 ## Rules
@@ -65,6 +66,7 @@ a new file per feature.
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
 | `omero/model_files.py` | `test_model_files.py` |
+| `words.py` | `test_words.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/run_model.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |

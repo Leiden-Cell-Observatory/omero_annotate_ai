@@ -16,15 +16,14 @@ from qtpy.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QPushButton,
-    QScrollArea,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-from . import theme
-from .explore_data import WELL, View, facet_label, images, objects
+from ..words import count
+from . import parts, theme
+from .explore_data import WELL, View, facet_label
 from .explore_wall import INK, Wall, gray_image
 from .labels import tip, wrapped
 from .population import MEASURE, MEASURES, Cut, Group, Population
@@ -244,7 +243,7 @@ class Histogram(QWidget):
         QToolTip.showText(
             event.globalPosition().toPoint(),
             f"{text(self.key, self.edges[at])} to {text(self.key, self.edges[at + 1])}:"
-            f" {objects(int(self.counts[at]))}\n{MEASURE[self.key].explanation}",
+            f" {count(int(self.counts[at]), 'object')}\n{MEASURE[self.key].explanation}",
             self,
         )
 
@@ -332,7 +331,7 @@ class GroupChart(QWidget):
             painter.setFont(small)
             metrics = painter.fontMetrics()
             number = self.population.text(self.key, median)
-            facts = f"median {number}, {images(group.images)}"
+            facts = f"median {number}, {count(group.images, 'image')}"
             wide = metrics.horizontalAdvance(facts)
             painter.setPen(QColor(colors.muted))
             painter.drawText(QPointF(self.width() - MARGIN - wide, top + line), facts)
@@ -369,11 +368,11 @@ class GroupChart(QWidget):
         row = int(event.position().y() // self.row)
         if row < len(self.groups):
             group = self.groups[row]
-            n = objects(int(group.members.sum()))
+            n = count(int(group.members.sum()), "object")
             QToolTip.showText(
                 event.globalPosition().toPoint(),
                 tip(
-                    f"{group.name}: {n} in {images(group.images)}.\n"
+                    f"{group.name}: {n} in {count(group.images, 'image')}.\n"
                     f"{ALIKE}\nEach row is scaled to its own highest bar."
                 ),
                 self,
@@ -664,12 +663,7 @@ class ObjectsPanel(QFrame):
         # than fits in a low window.
         holder = QFrame()
         holder.setProperty("role", "panel")
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(holder)
-        column.addWidget(scroll, 1)
+        column.addWidget(parts.scrolling(holder, sideways=False), 1)
         column = QVBoxLayout(holder)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
@@ -686,9 +680,7 @@ class ObjectsPanel(QFrame):
         self.fairness = wrapped(role="muted")
         self.fairness.setFont(small_font(self))
         self.fairness.setContentsMargins(MARGIN, 0, MARGIN, 4)
-        self.only_shared = QPushButton()
-        self.only_shared.setProperty("role", "link")
-        self.only_shared.clicked.connect(self.fair)
+        self.only_shared = parts.link("", self.fair.emit)
         line = QHBoxLayout()
         line.setContentsMargins(MARGIN - 6, 0, MARGIN, 6)
         line.addWidget(self.only_shared)

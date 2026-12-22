@@ -24,7 +24,8 @@ import cv2
 import numpy as np
 from scipy import ndimage
 
-from ..bundle import input_path, mask_path, pixel_digest, read_tiff
+from .. import bundle
+from ..bundle import count_labels, input_path, mask_path, pixel_digest, read_tiff
 from ..errors import ConnectionFailed
 from ..rows import Row
 from ..sources.base import read_unit
@@ -32,7 +33,7 @@ from .population import Cut, NotMeasurable, UnitObjects, measure_objects
 
 logger = logging.getLogger(__name__)
 
-VERSION = 1
+VERSION = 2
 """Part of every cache name: raise it when a file or a measurement changes."""
 SIZE = 384
 """Longest side of a thumbnail, in pixels."""
@@ -88,22 +89,15 @@ def read_mask(ts: Any, row: Row) -> np.ndarray | None:
 
 
 def read_pixel_size(ts: Any, row: Row) -> float | None:
-    """Micrometres per pixel of an OMERO image with square pixels, else None."""
-    if ts.conn is None:
-        return None
-    image = ts.image_source.get_image(row.image_uri)
-    if not hasattr(image, "getPixelSizeX"):
-        return None
+    """Micrometres per pixel of an image with square pixels, else None. An image out of
+    reach (no connection) says it in its copy in the set's folder."""
     try:
-        x, y = (
-            None if size is None else float(size.getValue())
-            for size in (
-                image.getPixelSizeX(units="MICROMETER"),
-                image.getPixelSizeY(units="MICROMETER"),
-            )
-        )
-    except Exception:  # noqa: BLE001 - e.g. stored in "pixels", which has no length
-        return None
+        source = ts.image_source
+        _, y, x = source.metadata(source.get_image(row.image_uri)).pixel_size
+    except (LookupError, OSError, ValueError):
+        if not _is_here(ts, row):
+            raise
+        _, y, x = bundle.read_pixel_size(input_path(ts.bundle_dir, row.annotation_id))
     if not x or not y or abs(x - y) > 0.01 * x:
         return None
     return x
@@ -186,10 +180,6 @@ def outlines(mask: np.ndarray, detail: float) -> tuple[np.ndarray, np.ndarray, i
     starts = np.cumsum([0, *(len(p) for p in points)], dtype=np.int32)
     joined = np.concatenate(points) if points else np.zeros((0, 2), np.float32)
     return joined, starts, found if count < 0 else count
-
-
-def count_labels(mask: np.ndarray) -> int:
-    return int(np.count_nonzero(np.unique(mask)))
 
 
 def make_thumb(pixels: np.ndarray, mask: np.ndarray | None, size: int = SIZE) -> Thumb:

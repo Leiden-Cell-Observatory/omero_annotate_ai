@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -32,10 +31,12 @@ from ..omero.omero_utils import set_access
 from ..omero.simple_connection import ensure_connected
 from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, on_server, summarize
-from . import theme
+from ..words import count
+from . import parts, theme
 from .account import AccountButton
-from .labels import NameLabel, plain
+from .labels import NameLabel, plain, wrapped
 from .models_dialog import show_models
+from .page import Page
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -73,9 +74,9 @@ def progress_words(summary: TrainingSetSummary) -> str:
     model outlines them, and how many of its outlines nobody has checked."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
-    left = f", {summary.unchecked} not checked" if summary.unchecked else ""
+    left = f", {summary.unchecked:,} not checked" if summary.unchecked else ""
     model = ", outlined by a model" if summary.by_model else ""
-    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{model}{left}"
+    return f"{done:,} of {count(total, summary.noun)}{model}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
@@ -139,7 +140,7 @@ class SetRow(QWidget):
         layout.addWidget(self.explore)
 
 
-class SetsPage(QWidget):
+class SetsPage(Page):
     open_set = Signal(object)
     new_set = Signal()
 
@@ -150,21 +151,13 @@ class SetsPage(QWidget):
         self._closed = False
         self._generation = 0
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(16, 8, 12, 8)
-        title = QLabel("OMERO Annotate")
-        title.setProperty("role", "strong")
+        top, bar = parts.bar("bar-top", 16, 8, 12, 8)
+        title = plain("OMERO Annotate", "strong")
         self.account = AccountButton(window)
-        self.theme = QPushButton()
-        self.theme.setProperty("role", "link")
-        self.theme.clicked.connect(window.toggle_theme)
+        self.theme = parts.link("", window.toggle_theme)
         bar.addWidget(title)
         bar.addStretch(1)
-        self.models = QPushButton("Models")
-        self.models.setProperty("role", "link")
-        self.models.clicked.connect(lambda: show_models(window))
+        self.models = parts.link("Models", lambda: show_models(window))
         bar.addWidget(self.models)
         bar.addWidget(self.theme)
         bar.addWidget(self.account)
@@ -174,8 +167,7 @@ class SetsPage(QWidget):
         column.setContentsMargins(48, 32, 48, 24)
         column.setSpacing(16)
         head = QHBoxLayout()
-        heading = QLabel("Sets")
-        heading.setProperty("role", "title")
+        heading = plain("Sets", "title")
         self.new_button = QPushButton("New set")
         self.new_button.setProperty("primary", "true")
         self.new_button.clicked.connect(self.new_set)
@@ -186,9 +178,7 @@ class SetsPage(QWidget):
         self.list.setProperty("role", "sets")
         self.list.itemActivated.connect(self._activated)
         self.list.itemClicked.connect(self._activated)
-        self.status = QLabel()
-        self.status.setProperty("role", "muted")
-        self.status.setWordWrap(True)
+        self.status = wrapped(role="muted")
         column.addLayout(head)
         column.addWidget(self.list, 1)
         column.addWidget(self.status)

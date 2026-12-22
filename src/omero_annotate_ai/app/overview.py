@@ -12,23 +12,19 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from qtpy.QtCore import Qt, QTimer
+from qtpy.QtCore import QTimer
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QComboBox,
-    QFrame,
-    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QProgressBar,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -38,11 +34,13 @@ from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from ..trainingset import needs_omero
-from . import training
+from ..words import count
+from . import parts, training
 from .account import AccountButton
 from .explore_cache import count_objects
 from .flow import FlowLayout
 from .labels import NameLabel, on_button, wrapped
+from .page import Page
 from .publish import PublishDialog
 from .run_model import looked_at, models_of, outlined_in
 
@@ -148,10 +146,6 @@ def has_good_model(ts: Any, units: Sequence[Row]) -> bool:
 # --- Words --------------------------------------------------------------------------
 
 
-def count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
 def objects_words(number: int | None) -> str:
     return "objects not counted" if number is None else count(number, "object")
 
@@ -241,7 +235,7 @@ def condition_keys(units: Sequence[Row], config: Any) -> list[str]:
     return list(dict.fromkeys([*spread, *differ, *wells]))
 
 
-class OverviewPage(QWidget):
+class OverviewPage(Page):
     def __init__(self, window: MainWindow, ts: Any) -> None:
         super().__init__()
         self.window_ = window
@@ -253,27 +247,24 @@ class OverviewPage(QWidget):
         self._failed = False  # the last time
         self._noun = "image"
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(8, 8, 12, 8)
-        self.back = _button("Sets", window.go_home, link=True)
+        top, bar = parts.bar("bar-top", 8, 8, 12, 8)
+        self.back = parts.link("Sets", window.go_home)
         self.account = AccountButton(window)
         bar.addWidget(self.back)
         bar.addWidget(NameLabel(ts.name), 1)
-        self.publish = _button("For publication", self.for_publication, link=True)
+        self.publish = parts.link("For publication", self.for_publication)
         self.publish.hide()
         bar.addWidget(self.publish)
         bar.addWidget(self.account)
 
         self.summary = QLabel()
         self.summary.setProperty("role", "title")
-        self.old = _words()
-        self.progress = _bar()
-        self.outline = _button("Outline images", self.outline_images)
-        _fill(self.outline, True)
-        self.check_others = _button("", self.check_outlines_of_others)
-        self.check_all = _button("Check everything", self.check_everything)
+        self.old = parts.Note()
+        self.progress = parts.progress_bar()
+        self.outline = parts.button("Outline images", self.outline_images)
+        parts.fill(self.outline, True)
+        self.check_others = parts.button("", self.check_outlines_of_others)
+        self.check_all = parts.button("Check everything", self.check_everything)
         actions = FlowLayout()
         for button in (self.outline, self.check_others, self.check_all):
             button.hide()
@@ -281,18 +272,16 @@ class OverviewPage(QWidget):
         self.elsewhere: dict[str, QPushButton] = {}
         over_all = outlined_in(ts.config) is not None
         for method, text in ELSEWHERE:
-            go = getattr(window, method, None)
             if method == "train" and over_all:
                 continue  # its outlines are a model's own
-            if go is not None:
-                button = _button(text, lambda go=go: go(ts))
-                self.elsewhere[method] = button
-                actions.addWidget(button)
+            button = parts.button(text, lambda to=method: getattr(window, to)(ts))
+            self.elsewhere[method] = button
+            actions.addWidget(button)
 
-        self.may = _words()
-        self.news = _words()
-        self.warning = _words()
-        self.balance = _button("", self.outline_for_balance)
+        self.may = parts.Note()
+        self.news = parts.Note()
+        self.warning = parts.Note()
+        self.balance = parts.button("", self.outline_for_balance)
         self.balance.hide()
         warned = QHBoxLayout()
         warned.addWidget(self.warning, 1)
@@ -304,17 +293,17 @@ class OverviewPage(QWidget):
         self.key.addItems(condition_keys(ts.units(), ts.config))
         self.key.currentIndexChanged.connect(lambda _: self._show())
         one = {0: "Images", 1: self.key.currentText()}
-        conditions_head = _heading(one.get(self.key.count(), "Images by"))
+        conditions_head = parts.heading(one.get(self.key.count(), "Images by"))
         conditions_head.addWidget(self.key)
         self.key.setVisible(self.key.count() > 1)
         conditions_head.addStretch(1)
-        self.conditions = _Table(stretch=(0, 3, 0, 0, 2))
-        people_head = _heading("People")
-        self.note = _button("Leave a note", self.leave_note, link=True)
+        self.conditions = parts.Table(stretch=(0, 3, 0, 0, 2))
+        people_head = parts.heading("People")
+        self.note = parts.link("Leave a note", self.leave_note)
         self.note.hide()
         people_head.addStretch(1)
         people_head.addWidget(self.note)
-        self.people = _Table(stretch=(3, 2, 2, 2, 2))
+        self.people = parts.Table(stretch=(3, 2, 2, 2, 2))
 
         body = QWidget()
         column = QVBoxLayout(body)
@@ -331,10 +320,7 @@ class OverviewPage(QWidget):
         column.addLayout(people_head)
         column.addWidget(self.people)
         column.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(body)
+        scroll = parts.scrolling(body)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -447,7 +433,7 @@ class OverviewPage(QWidget):
         images = len({r.image_uri for r in facts.rows})
         of_images = f" of {count(images, 'image')}" if self._noun != "image" else ""
         self.summary.setText(
-            f"{total.done} of {self._count(total.images)}{of_images} outlined, "
+            f"{total.done:,} of {self._count(total.images)}{of_images} outlined, "
             f"{objects_words(total.objects)}"
             + (f", {facts.unchecked} not checked" if facts.unchecked else "")
         )
@@ -472,13 +458,10 @@ class OverviewPage(QWidget):
         # One filled button: what comes next. A set over all images has nothing to
         # train on, so what is left there is to look at it.
         after = "run_model" if facts.good_model else "train"
-        after = (
-            after
-            if after in self.elsewhere and "train" in self.elsewhere
-            else "explore"
-        )
+        if "train" not in self.elsewhere:
+            after = "explore"
         for method, button in self.elsewhere.items():
-            _fill(button, may_write and not to_outline and method == after)
+            parts.fill(button, may_write and not to_outline and method == after)
         others = self.others_images()
         self.check_others.setText(f"Check outlines of others ({len(others)})")
         self.check_others.setVisible(may_write and bool(others))
@@ -511,16 +494,16 @@ class OverviewPage(QWidget):
         moment = rows.last_visit(facts.sessions, facts.user)
         if moment is None:
             return ""
-        parts: list[str] = []
+        news: list[str] = []
         for entry in rows.since(facts.rows, facts.sessions, facts.user, moment):
             did = [f"outlined {self._count(entry.outlined)}"] if entry.outlined else []
             if entry.corrected:
                 did.append(f"corrected {self._count(entry.corrected)}")
             name = self._name(entry.name)
             text = f"{name} {' and '.join(did)}" if did else name
-            parts.append(text + (f", and wrote: “{entry.note}”" if entry.note else ""))
+            news.append(text + (f", and wrote: “{entry.note}”" if entry.note else ""))
         return (
-            f"Since you were here ({when(moment)}): {'; '.join(parts)}" if parts else ""
+            f"Since you were here ({when(moment)}): {'; '.join(news)}" if news else ""
         )
 
     def _show_conditions(self, facts: Facts) -> None:
@@ -533,13 +516,13 @@ class OverviewPage(QWidget):
                 who = self._name(rows.drawn_by(r, facts.sessions))
                 drawers.setdefault(rows.condition(r, key), Counter())[who] += 1
         for tally in rows.by_condition(facts.rows, key):
-            bar = _bar()
+            bar = parts.progress_bar()
             bar.setMaximum(tally.images)
             bar.setValue(tally.done)
             self.conditions.add(
                 NameLabel(tally.name),
                 bar,
-                QLabel(f"{tally.done} of {self._count(tally.images)}"),
+                QLabel(f"{tally.done:,} of {self._count(tally.images)}"),
                 QLabel(objects_words(tally.objects) if tally.done else ""),
                 NameLabel(
                     ", ".join(
@@ -594,12 +577,12 @@ class OverviewPage(QWidget):
                 NameLabel(self._name(person.name)),
                 QLabel(f"{self._count(person.done)} outlined"),
                 QLabel(objects_words(person.objects) if person.done else ""),
-                _muted(when(person.last_active)),
+                wrapped(when(person.last_active), "muted"),
                 QLabel(f"working on {self._count(person.now)}" if person.now else ""),
             )
             self._show_claims(person, facts)
         if not people:
-            self.people.add(_muted("Nobody has outlined anything yet."))
+            self.people.add(wrapped("Nobody has outlined anything yet.", "muted"))
 
     def _show_claims(self, person: Person, facts: Facts) -> None:
         """Below a person: what their claims mean, and *Free these images*."""
@@ -630,7 +613,7 @@ class OverviewPage(QWidget):
         button = None
         if (person.stale or mine) and not self.ts.read_only:
             free = person.stale + (person.now if mine else 0)
-            button = _button(
+            button = parts.button(
                 f"Free this {self._noun}" if free == 1 else f"Free these {self._noun}s",
                 lambda: self.free_images(person.name),
             )
@@ -711,97 +694,3 @@ class OverviewPage(QWidget):
     def close_page(self) -> None:
         self._closed = True
         self.timer.stop()
-
-
-# --- Small widgets --------------------------------------------------------------------
-
-
-def _button(text: str, do: Callable[[], Any], *, link: bool = False) -> QPushButton:
-    button = QPushButton(text)
-    if link:
-        button.setProperty("role", "link")
-    button.clicked.connect(lambda _=False: do())
-    return button
-
-
-def _fill(button: QPushButton, on: bool) -> None:
-    """Make it the filled button of the page, or a plain one again."""
-    button.setProperty("primary", "true" if on else "")
-    button.style().unpolish(button)  # Qt reads the property only when polishing
-    button.style().polish(button)
-
-
-def _bar() -> QProgressBar:
-    bar = QProgressBar()
-    bar.setTextVisible(False)
-    bar.setFixedHeight(6)
-    return bar
-
-
-def _strong(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("role", "strong")
-    return label
-
-
-def _muted(text: str) -> QLabel:
-    return wrapped(text, "muted")
-
-
-def _heading(text: str) -> QHBoxLayout:
-    layout = QHBoxLayout()
-    layout.setSpacing(12)
-    layout.addWidget(_strong(text))
-    return layout
-
-
-class _words(QLabel):  # noqa: N801 - used like the functions above
-    """A sentence that takes no room when there is nothing to say."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setWordWrap(True)
-        self.setMinimumWidth(1)  # a long name in it does not widen the window
-        self.hide()
-
-    def say(self, text: str, *, muted: bool = True) -> None:
-        self.setProperty("role", "muted" if muted else "")
-        self.style().unpolish(self)  # Qt reads the property only when polishing
-        self.style().polish(self)
-        self.setText(text)
-        self.setVisible(bool(text))
-
-
-class _Table(QFrame):
-    """Rows of labels in a panel; a note can span the row below."""
-
-    def __init__(self, stretch: Sequence[int]) -> None:
-        super().__init__()
-        self.setProperty("role", "float")
-        self.grid = QGridLayout(self)
-        self.grid.setContentsMargins(16, 12, 16, 12)
-        self.grid.setHorizontalSpacing(24)
-        self.grid.setVerticalSpacing(10)
-        self.used = 0  # the grid's own rowCount never shrinks
-        for column, share in enumerate(stretch):
-            self.grid.setColumnStretch(column, share)
-
-    def clear(self) -> None:
-        while (item := self.grid.takeAt(0)) is not None:
-            widget = item.widget()
-            if widget is not None:
-                widget.hide()
-                widget.deleteLater()
-        self.used = 0
-
-    def add(self, *cells: QWidget) -> None:
-        for column, cell in enumerate(cells):
-            self.grid.addWidget(cell, self.used, column)
-        self.used += 1
-
-    def add_note(self, text: str, button: QPushButton | None) -> None:
-        self.grid.addWidget(_muted(text), self.used, 0, 1, 4)
-        if button is not None:
-            self.grid.addWidget(button, self.used, 4, Qt.AlignmentFlag.AlignRight)
-        self.used += 1

@@ -10,15 +10,14 @@ import pytest
 pytest.importorskip("qtpy")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QLabel, QProgressBar, QPushButton, QWidget  # noqa: E402
+from qtpy.QtWidgets import QLabel, QProgressBar, QPushButton  # noqa: E402
 
 from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import overview  # noqa: E402
 from omero_annotate_ai.app.labels import NameLabel  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
-from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.app.page import Page  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm, Planes  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
@@ -39,13 +38,10 @@ pytestmark = pytest.mark.napari
 
 
 @pytest.fixture
-def window(qtbot, tmp_path):
-    win = MainWindow(home=tmp_path / "home", models=ModelWorkers(prefix=lambda _: None))
-    qtbot.addWidget(win)
-    win.asked = []
-    win.annotate = lambda ts, **kwargs: win.asked.append(kwargs)
-    yield win
-    win.close()
+def window(window):
+    window.asked = []
+    window.annotate = lambda ts, **kwargs: window.asked.append(kwargs)
+    return window
 
 
 def draw(ts, keys):
@@ -157,7 +153,7 @@ class TestConditions:
     def test_counting_stops_when_the_page_is_left(self, qtbot, window, uncounted):
         shown(qtbot, window, uncounted)
         with qtbot.capture_exceptions() as errors:
-            window.show_page(QWidget())
+            window.show_page(Page())
             window.io.run(lambda: None, lambda _: None, print).result(5)
             qtbot.wait(20)
         assert errors == []
@@ -436,17 +432,6 @@ class TestNextStep:
         assert page.check_others.isHidden() and page.outline.isHidden()
         page.check_all.click()
         assert window.asked == [{"review": True}]
-
-    def test_other_pages_show_when_the_window_has_them(
-        self, qtbot, window, shared, monkeypatch
-    ):
-        monkeypatch.delattr(MainWindow, "train")
-        assert "train" not in shown(qtbot, window, shared.ben).elsewhere
-        opened = []
-        window.train = opened.append
-        page = shown(qtbot, window, shared.anna)
-        page.elsewhere["train"].click()
-        assert opened == [shared.anna]
 
     def test_explore_and_back(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.anna)

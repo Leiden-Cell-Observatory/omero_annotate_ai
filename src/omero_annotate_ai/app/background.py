@@ -23,8 +23,10 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QFrame, QHBoxLayout, QProgressBar, QPushButton
+from qtpy.QtWidgets import QFrame, QHBoxLayout, QPushButton
 
+from ..words import count
+from . import parts
 from .labels import wrapped
 
 if TYPE_CHECKING:
@@ -103,7 +105,7 @@ def duration(seconds: float) -> str:
     if minutes < 1:
         return "less than a minute"
     if minutes < 90:
-        return "about 1 minute" if minutes == 1 else f"about {minutes} minutes"
+        return f"about {count(minutes, 'minute')}"
     return f"about {round(minutes / 60)} hours"
 
 
@@ -233,16 +235,12 @@ class JobLine(QFrame):
         layout.setContentsMargins(12, 4, 8, 4)
         layout.setSpacing(12)
         self.text = wrapped()
-        self.bar = QProgressBar()
-        self.bar.setTextVisible(False)
-        self.bar.setFixedSize(160, 6)
-        self.go = QPushButton()
-        self.no = QPushButton()
+        self.bar = parts.progress_bar(160)
+        self.go = parts.link("", lambda: self._do[self.go]())
+        self.no = parts.link("", lambda: self._do[self.no]())
         layout.addWidget(self.text, 1)
         layout.addWidget(self.bar, 0, Qt.AlignmentFlag.AlignVCenter)
         for button in (self.go, self.no):
-            button.setProperty("role", "link")
-            button.clicked.connect(lambda _=False, b=button: self._do[b]())
             layout.addWidget(button)
         self._do: dict[QPushButton, Callable[[], Any]] = {}
         self.hide()

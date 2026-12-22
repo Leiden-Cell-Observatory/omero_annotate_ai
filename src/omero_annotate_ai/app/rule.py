@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 from qtpy.QtCore import Qt, Signal
-from qtpy.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QFrame, QPlainTextEdit, QVBoxLayout, QWidget
+
+from .labels import plain
 
 
 class RulePanel(QFrame):
@@ -22,8 +24,7 @@ class RulePanel(QFrame):
         self.setProperty("role", "float")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._before = text
-        title = QLabel("What counts as an object")
-        title.setProperty("role", "strong")
+        title = plain("What counts as an object", "strong")
         self.text = QPlainTextEdit(text)
         self.text.setAccessibleName(title.text())
         self.text.setPlaceholderText(
@@ -31,8 +32,7 @@ class RulePanel(QFrame):
             "focus."
         )
         self.text.setFixedSize(360, 110)
-        hint = QLabel("Kept with the set, for everybody who works on it.")
-        hint.setProperty("role", "muted")
+        hint = plain("Kept with the set, for everybody who works on it.", "muted")
         column = QVBoxLayout(self)
         column.setContentsMargins(12, 12, 12, 12)
         column.setSpacing(8)
