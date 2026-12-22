@@ -10,8 +10,8 @@ macOS and Windows. micro-SAM and napari are installed alongside it.
 
 ## Install the desktop app
 
-*OMERO Annotate* is the same package as a program with one window. Its installer needs no
-Python and no administrator rights, and puts everything in one folder.
+[*OMERO Annotate*](app.md) is the same package as a program with one window. Its installer needs
+no Python and no administrator rights, and puts everything in one folder.
 
 - **Windows 10 or 11:** run `OMERO-Annotate-Setup.exe` from the release.
 - **macOS 14 or later (Apple processor) and Linux:** download `install.sh` from the release
@@ -21,7 +21,10 @@ With micro-SAM and Cellpose 4 it downloads about 2.5 GB without a graphics card,
 NVIDIA card and 9 GB with an AMD card (7, 12 and 22 GB on the disk). It then
 tries each model once on a test image and says how long that took. A model that outlines the
 test image wrongly on the graphics card is used on the processor instead, and the installer says
-so. Models can be added and removed later under *Models* on the start page.
+so.
+
+To add a model later, run the installer again and choose it: what is there stays. Where a step of the
+app needs a model that is missing, it also has a button for that, such as *Add Cellpose 4*.
 
 | Computer | Models | Runs on |
 |---|---|---|

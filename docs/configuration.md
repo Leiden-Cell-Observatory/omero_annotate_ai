@@ -379,7 +379,7 @@ group.
 These sections describe your set for others and are used by the RO-Crate and the
 [BioImage Archive export](tutorials/bioimage-archive-export.md). They do not change how
 the run works. Change them later with `ts.describe(...)`, or in the desktop app with
-**For publication** at the top of a set. `license` has no default: exports for others stop
+*Make a copy to share* in step 5. `license` has no default: exports for others stop
 until somebody chose one.
 
 ```yaml

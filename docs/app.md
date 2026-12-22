@@ -1,107 +1,190 @@
 # The desktop app
 
-*OMERO Annotate* is this package as a program with one window: outline objects in images from
-OMERO, train a model on your outlines, run it on the whole plate, and take the result to
-CellProfiler. No Python needed. [Install it](installation.md#install-the-desktop-app) and start
-*OMERO Annotate* from the menu of your computer.
+*OMERO Annotate* is [napari](https://napari.org) with one panel at the right. In five steps you
+label objects in images from OMERO, train a model on your labels, and let it label all images of
+the dataset or plate. [Install it](installation.md#install-the-desktop-app) and start
+*OMERO Annotate* from the menu of your computer. You do not need Python.
 
-![Five nuclei outlined with a click each, and twelve more suggested](images/app_outline.webp)
-<small>Five nuclei clicked, twelve others suggested (dashed). Micro-SAM on a computer without a
-graphics card. Image: `cells3d` from scikit-image, Allen Institute for Cell Science.</small>
+```mermaid
+flowchart LR
+  I["<b>1 Images</b><br/>Choose a dataset or plate,<br/>which channel, how many images"]
+  L["<b>2 Label</b><br/>Label the objects:<br/>napari tools, micro-SAM click,<br/>or Cellpose and correct it"]
+  T["<b>3 Train</b><br/>The model learns from<br/>your labels"]
+  R["<b>4 Run on all images</b><br/>The model labels<br/>the whole dataset or plate"]
+  E["<b>5 Export</b><br/>CellProfiler, or a copy<br/>to share"]
+  I -- "about 30 images" --> L
+  L -- "images with labels" --> T
+  T -- "model + score on<br/>your test images" --> R
+  R -- "labels of<br/>all images" --> E
+  T -. "not good enough:<br/>label more images" .-> L
+  R -. "wrong labels:<br/>correct them" .-> L
+```
 
-## 1. Log in and make a set
+Click a step to open it. The coloured button in it is what usually comes next. The image is
+always in napari itself, so contrast, zoom and the layer list work as you know them.
 
-The start page lists your sets, on OMERO and on this computer. *New set* asks which dataset or
-plate, how many images to outline by hand, and what you draw on.
+The pictures on this page show made-up images.
 
-![New set](images/app_new_set.webp)
+## 1 Images
 
-- **The images are picked at random and spread over your conditions**, such as the treatment on
-  the plate map. The dots show which wells. No well is used both to learn from and to test.
-- **Some images are set aside.** The model never learns from them, so they show how it does on
-  images it has not seen.
-- **A stack becomes one image to draw on.** Click the version in which you see your objects best.
-- **What counts as an object** (under *More options*): write the rule down once, for everybody who
-  outlines in this set. It is shown again while outlining (++w++).
+![Step 1: a new training set from a plate](images/app_images.webp)
 
-## 2. Outline
+*Log in to OMERO*, then open a training set from the list or press *New training set*. A
+**training set** is a small selection of your images, with the labels you make in them.
 
-Point at an object, see its outline, click to keep it. After three objects, others like them are
-suggested with dashes: ++f++ keeps them all, a right click removes one. ++n++ accepts the image and
-shows the next.
+1. Pick a dataset or plate. *Owner* starts at *Me*: change it to see the data of colleagues.
+2. Choose the *Channel to label*. For a z-stack, also choose how it becomes one flat image.
+3. Choose how many images to label. The app suggests up to 30. Take more if you may want to label
+   more later: you can train before all of them are labelled.
+4. Press *Make training set*.
 
-| Key | |
+The images are picked at random. For a plate they are spread over the conditions, such as the
+drug, if OMERO has these with the wells. About one in three is set apart to test the model: it
+does not learn from those, so they show how it does on images it has not seen.
+
+## 2 Label
+
+![Step 2: some nuclei have a label](images/app_label.webp)
+
+A **label** is the area of one object, as in a label image in Fiji: every object has its own
+number, shown as a colour. Label every object in the image, because the model learns that whatever
+has no label is background.
+
+```mermaid
+flowchart TB
+  A["Click an image in the list<br/>(or Save and next)"] --> B["Image and labels<br/>open in napari"]
+  B --> C{"How do you<br/>label?"}
+  C -- "micro-SAM: click" --> S["micro-SAM labels the object<br/>you click on"]
+  C -- "brush, polygon, fill, eraser" --> N["napari changes the label"]
+  C -- "Run Cellpose 4" --> F["Cellpose adds labels<br/>where there are none"]
+  S --> L["Labels layer<br/>(Ctrl+Z undoes any of these)"]
+  N --> L
+  F --> L
+  L -- "more to do" --> C
+  L -- "<b>Save and next</b>" --> D["1. written to this computer<br/>2. sent to OMERO in the background"]
+  D --> A
+```
+
+| To | Do this |
 |---|---|
-| ++b++, ++e++ | Brush and erase, to correct an outline |
-| drag, ++alt++ + click | Outline what is in the box; cut a part out of an object |
-| ++c++ | Let Cellpose or StarDist find objects; the arrow next to it changes the model |
-| ++l++ | Go to a place where your outlines contradict each other, such as a forgotten object |
-| ++shift+n++ | Skip; the menu next to it leaves an image out for good, or shows earlier outlines |
-| ++question++ | All keys |
+| Label an object | *micro-SAM: click* on, then click on the object |
+| Remove a label | Click on it, then ++delete++ |
+| Correct a label | Click on it, then take napari's brush or eraser at the top left |
+| Draw a new object by hand | ++m++ for a new number, then the brush or polygon |
+| Let a model find all objects | *Run Cellpose 4*, then correct what is wrong |
+| Use another model or other settings | ⚙ |
+| Undo | ++ctrl+z++ |
+| See only the edges of the labels | *contour* at the top left: 1 or more |
+| See another channel | Click the eye of its layer |
+| Save, and open the next image | *Save and next*, or ++enter++ |
+| Leave an image for later | *Skip* |
+| Leave out an image that is out of focus | *⋯*, *Exclude this image* |
 
-Every accepted image is saved on this computer first and then on OMERO. If the connection is lost
-you can go on: the app keeps trying, and says how many images are not on OMERO yet. If your login
-has ended it asks you to log in again, and then uploads them.
+Click an image in the list to open it, also to correct labels that were saved before. A click on
+a heading sorts the list.
 
-What you accepted is not lost, also when the app or the computer stops: it is uploaded, as your
-work, when the set is opened again on this computer. If a colleague changed the image in the
-meantime theirs stays, the app tells you, and yours is under *Who drew this, and earlier
-outlines*. Not safe are outlines you did not accept yet, and outlines not uploaded yet when the
-disk fails or the folder of the set is deleted.
+If *Add micro-SAM* is shown, the model is not on this computer yet. The button opens a window where
+you can add it.
 
-## 3. With several people
+## 3 Train
 
-![Overview of a set: progress by compound and by person](images/app_overview.webp)
+![Step 3: a test image with what the model found and missed](images/app_train.webp)
 
-Everybody in a read-write group of OMERO can outline in the same set at the same time; nobody gets
-an image that somebody else has open. The overview shows how far each condition is, who did what,
-and the notes people left. It warns when different people outlined different conditions, because a
-difference between those can then be a difference between people. Your name at the top right
-switches the account or the OMERO group.
+*Train* teaches Cellpose 4 your labels. It needs at least 6 labelled images, 5 to learn from and 1
+to follow the training with. Label at least 3 test images too, or the score says little. If
+images are missing, a button opens them for you.
 
-*Check outlines of others* goes through a colleague's images. Nothing is overwritten: the set
-[remembers](concepts.md#who-drew-what-and-earlier-outlines) who drew, changed and checked every
-image, and earlier outlines can be brought back.
+Training needs an NVIDIA graphics card, or it takes hours. You can also open the training set in
+the app on another computer that has one, and train there. Stay in this step while it trains:
+going to another step stops the training, after a question.
 
-## 4. Look at everything: Explore
+**Reading the result.** The model is tried on your test images. An object counts as found when the
+label of the model and yours overlap by at least half (intersection over union). Click a test image to see it: green is
+found, red is missed, yellow is extra, where you have no label. Sometimes the model is right
+and a label was forgotten.
 
-![Explore: all objects of a set with their measurements](images/app_explore.webp)
+- *Training helped* or *made no clear difference* compares with Cellpose before training.
+- *Expect it to miss 8 to 19 of every 100 objects* is a range, because a few images cannot say it
+  exactly. With more test images it gets narrower.
+- **Read it when a condition is named.** The model does worse there. If it misses more objects in
+  treated wells, their counts come out too low, and that looks like an effect of the treatment. When
+  no condition is named, there can still be a difference that the test images do not show.
 
-All images of a set on one wall, or all its objects, by condition, person or date. Drag over a
-histogram to see only those objects: the smallest, or those with dents. *Images stand out* finds
-images with far fewer or more objects than others of the same condition. Choose some and press
-++enter++ to check them.
+Not good enough? *Label more images* opens images of the training set that have no labels yet,
+those of the weakest condition first. Then *Train again*. The button is not there when all images
+are labelled: the app cannot add images to a training set, so choose enough of them in step 1. In
+Python, `ts.extend(train_n=10)` adds some.
 
-The measurements are a first look, to find mistakes. Measure in CellProfiler for your results.
+To let your own model find the objects in the next images, press ⚙ in step 2 and choose, at *Own
+model*, a file in the folder `models` of the training set: the one named after the model, without
+`.json` or `.zip` at the end.
 
-## 5. Train, and see how good it is
+## 4 Run on all images
 
-![Result of a training](images/app_train.webp)
+![Step 4: an image that the model labelled](images/app_run.webp)
 
-*Train a model* teaches Cellpose 4 your outlines, on an NVIDIA card in this computer, on another
-computer or on a cluster. The page then says how many objects of the test images it found, compared
-with the model before training, and where it went wrong.
-[How to read the result](training-in-the-app.md).
+*Run on all images* labels every image of the dataset or plate with the newest model. The images
+you labelled yourself keep your labels. You can work in other steps meanwhile. *Stop* keeps what
+is done.
 
-## 6. Run on all images, and check
+Then look through the list. Click on the heading *Labels* to sort: images with no labels, or far
+more than others, are the first to check. *Correct this image* opens one in step 2.
 
-![After a run: what to look at first](images/app_run.webp)
+**Correct as the last thing you do.** The model does not learn from what you correct here, and a
+newer model starts again with all images. If many images are wrong, label more images in the
+training set and train again instead.
 
-*Run on all images* outlines the rest of the dataset or plate into a second set, and says which
-images to look at first. [What "checked" means](run-on-all-images.md).
+## 5 Export
 
-## 7. Take it with you
+![Step 5: saved for CellProfiler](images/app_export.webp){ width="340" }
 
-- **Save for CellProfiler** writes images, outlines and a table that CellProfiler reads, and a text
-  for your methods section. [Measure in CellProfiler](tutorials/cellprofiler.md).
-- **For publication** asks for title, authors and licence, and makes a copy for others in the open
-  formats RO-Crate, Croissant and bioimage.io. It has no login names or paths of your computer, and
-  names people only if they chose so.
-- **In Python:** a set made in the app is the same as one made in a notebook.
-  `TrainingSet.open(table_id, conn)` opens it.
+- **Save for CellProfiler** makes a folder with the images, their labels and a table for the module
+  LoadData. In the table, `Metadata_Checked` is `yes` where a person made or checked the labels.
+  [Measure in CellProfiler](tutorials/cellprofiler.md) goes on from there.
+- **Make a copy to share** asks for a title, authors and a licence, and makes a folder for an archive
+  such as Zenodo or the BioImage Archive. It has the images you labelled in the training set, not
+  the other images the model labelled. People are in it as a number, unless they enter their name.
+
+## Working with several people
+
+Everybody in a *read-write* group of OMERO can label in the same training set at the same time.
+Nobody gets an image that a colleague has open. In other groups you can at most look at the labels of
+colleagues. To change group or user, click your user name at the top of the panel; the menu
+says what each group allows.
+
+If two people do change the same image, the labels saved first stay, and the other ones are kept in
+a file on the computer of who made them. The app says so. Labels that were replaced are
+[kept as well](concepts.md#who-drew-what-and-earlier-outlines).
+
+## When something fails
+
+**The connection.** Go on labelling. *Save and next* writes to your computer first, and the app
+keeps trying to send the labels to OMERO. The line below the list says how many images are not on
+OMERO yet. If your login has ended, the app asks you to log in again.
+
+**The app or the computer.** Start the app and open the training set again, on the same computer:
+what you saved and was not on OMERO yet is sent now. Only labels you had not saved
+are lost. A run on all images can go on where it was: press *Continue*. A training starts again
+from the beginning.
+
+**A message you do not understand.** *Copy details* copies what the person who looks after the app
+needs to know. See also [Troubleshooting](troubleshooting.md).
+
+## Where the files are
+
+| Where | What |
+|---|---|
+| OMERO, on each image | The labels, as a file and as ROIs you can see in OMERO.web |
+| OMERO, on the dataset or plate | The table of the training set, with the trained models |
+| `omero_annotate_ai` in your home folder | A folder per training set with a copy of its images, labels and models |
+| `exports` in that folder | Copies to share |
+
+A set made in the app is the same as one made in a notebook:
+`TrainingSet.open(table_id, conn)` opens it in Python. [Local folders](concepts.md#local-folders)
+lists every file, and how to choose another folder.
 
 ## What the app does not do
 
-- Outline in 3D, or follow objects over time. Use [the notebooks](notebooks.md) for volumes.
-- Train on more than one channel; see [Train a model in the app](training-in-the-app.md).
-- Send images anywhere but to your OMERO. The models run on your computer.
+- Label in 3D or follow objects over time. For volumes use [the notebooks](notebooks.md).
+- Train on more than one channel. Use [the command line](training-data-format.md).
+- Send images anywhere but to your own OMERO. The models run on your computer.

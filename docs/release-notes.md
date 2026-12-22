@@ -5,18 +5,16 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
-**New: the desktop app *OMERO Annotate*** ([what it does](app.md),
-[installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It needs no
-Python, and picks the build that fits the graphics card, or none.
+**New: the desktop app *OMERO Annotate*** ([the five steps](app.md),
+[installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It is napari
+with one panel, needs no Python, and picks the build that fits the graphics card, or none.
 
-- Outline with micro-SAM, one click per object; similar objects are suggested. Cellpose and
-  StarDist can propose, a brush corrects, and earlier outlines can be brought back.
-- [Train Cellpose](training-in-the-app.md) on the outlines, here or on another computer. The
-  model is tested against the one before training. The page says when it does worse under one
-  condition, which can look like an effect of a treatment.
-- [Run the model on all images](run-on-all-images.md), into a second set, and see what to check
-  first. *Save for CellProfiler* and *For publication* take the result further.
-- See who did what, switch accounts and groups, and *Explore* all images and objects of a set.
+1. **Images:** choose a dataset or plate, the channel, and how many images to label.
+2. **Label** with napari's tools, a click with micro-SAM, or Cellpose or StarDist to correct.
+3. **Train** Cellpose on the labels. The model is tested against the one before training, and the
+   app says when it does worse under one condition, which can look like an effect of a treatment.
+4. **Run on all images** of the dataset or plate, and correct where needed.
+5. **Export** for CellProfiler, or as a copy to share.
 
 **Breaking**
 
@@ -68,10 +66,10 @@ Python, and picks the build that fits the graphics card, or none.
   open the folder with saved logins.
 - **What was accepted is uploaded at the next open**, corrections too, as the work of whoever
   accepted it, also on a shared computer. If somebody else changed the image since, theirs stays,
-  the app says so, and yours can be put back from the history of the image.
+  the app says so, and `ts.restore()` can put yours back.
 - One program at a time works on a set in a folder; a second one can look at it.
 - Two people who start or save at the same moment no longer get the same session number or
-  overwrite each other's table row. *For publication* saves only the fields you changed.
+  overwrite each other's table row. *Make a copy to share* saves only the fields you changed.
 
 **Fixed**
 

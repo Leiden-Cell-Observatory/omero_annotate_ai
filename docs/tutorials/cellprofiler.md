@@ -6,8 +6,8 @@ together.
 
 ## Save the folder
 
-In the app, press *Save for CellProfiler* on the page of a set and choose where. It makes a new
-folder there, named after the set. Or in Python:
+In the [app](../app.md#5-export), press *Save for CellProfiler* in step 5 and choose where. It makes
+a new folder there, named after the set. Or in Python:
 
 ```python
 from pathlib import Path
@@ -20,7 +20,8 @@ save_for_cellprofiler(ts, Path("organoids_for_cellprofiler"))
 
 Every outlined image is saved; images you left out and images not yet outlined are not, and the
 app says how many are missing. A set to train on holds only the images chosen for that: to measure
-a whole plate, [run a model on all images](../run-on-all-images.md) first and save that set.
+a whole plate, [run a model on all images](../app.md#4-run-on-all-images) first; the app then saves
+all of them.
 Outlines drawn by a colleague are fetched from OMERO. Saving into the same folder again
 replaces the files.
 
@@ -48,7 +49,7 @@ fluorescence channels as their brightest (maximum) projection.
 | `Image_FileName_<channel>`, `Image_PathName_<channel>` | Each channel's file |
 | `Image_ObjectsFileName_<objects>`, `Image_ObjectsPathName_<objects>` | The outlines |
 | `Metadata_Image`, `Metadata_Plate`, `Metadata_Well` | Where the image comes from |
-| `Metadata_Checked` | `yes`: a person drew, corrected or accepted these outlines, also when accepted from the small picture of [*Check at a glance*](../run-on-all-images.md#what-checked-means). `no`: only a model did |
+| `Metadata_Checked` | `yes`: a person made, corrected or looked at these labels and saved them. `no`: only a model did |
 | `Metadata_<key>` | One per key of the wells' key-value annotations, for example the treatment |
 
 `<channel>` is the channel's name in OMERO, with only letters, digits and `_` kept
