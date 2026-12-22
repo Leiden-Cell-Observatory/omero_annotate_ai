@@ -30,12 +30,13 @@ from typing import Any
 import numpy as np
 
 from ..errors import OmeroAnnotateAIError
-from . import envs
+from . import envs, tiles
 
 logger = logging.getLogger(__name__)
 
-KEEP_EMBEDDINGS = 4
-"""Embeddings the micro-SAM process keeps in memory (the rest stay on disk)."""
+KEEP_TILES = 32
+"""Tiles the micro-SAM process keeps in memory, about 16 MB each (the rest stay on disk,
+from where one is back in a tenth of a second)."""
 
 KEEP_BYTES = 2**30
 """Pixels the app keeps of images prepared for clicking, to prepare them again after a
@@ -118,20 +119,20 @@ if torch.backends.mps.is_available():
 MICROSAM_LOAD = (
     TORCH
     + """
+import os
+import shutil
 from collections import OrderedDict
 import numpy as np
 from micro_sam.util import get_device
 from micro_sam.v2.util import (
     get_sam2_model, get_sam2_image_predictor, precompute_image_embeddings,
-    resolve_default_tiling, set_precomputed,
+    set_precomputed,
 )
-from micro_sam.v2.prompt_based_segmentation import (
-    promptable_segmentation_2d, tiled_promptable_segmentation_2d,
-)
+from micro_sam.v2.prompt_based_segmentation import promptable_segmentation_2d
 
 device = str(get_device()) if gpu else "cpu"
 predictors = {}
-embeddings = OrderedDict()  # key -> (model type, predictor, embedding, tiled)
+embeddings = OrderedDict()  # key of a tile -> (model type, predictor, embedding)
 
 def predictor_for(model_type):
     if model_type not in predictors:
@@ -139,43 +140,42 @@ def predictor_for(model_type):
         predictors[model_type] = get_sam2_image_predictor(model)
     return predictors[model_type]
 
-def drop(key):
-    close = getattr(embeddings.pop(key)[2], "close", None)
-    if close is not None:
-        close()
-
 def embed(key, pixels, path, model_type, keep):
     if key in embeddings:
         if embeddings[key][0] == model_type:
             embeddings.move_to_end(key)
             return
-        drop(key)
+        del embeddings[key]
     predictor = predictor_for(model_type)
-    tile_shape, halo = resolve_default_tiling(pixels.shape, None, None, path)
-    result = precompute_image_embeddings(
-        predictor, pixels, save_path=path, ndim=2,
-        tile_shape=tile_shape, halo=halo, verbose=False,
-    )
-    embeddings[key] = (model_type, predictor, result, tile_shape is not None)
+    def compute():
+        return precompute_image_embeddings(
+            predictor, pixels, save_path=path, ndim=2,
+            tile_shape=None, halo=None, verbose=False,
+        )
+    try:
+        result = compute()
+    except Exception:  # half written, when the process was ended during it
+        if not os.path.exists(path):
+            raise
+        shutil.rmtree(path)
+        result = compute()
+    embeddings[key] = (model_type, predictor, result)
     while len(embeddings) > keep:
-        drop(next(iter(embeddings)))
+        embeddings.popitem(last=False)
 
 def outline(key, points, labels, box, out):
     if key not in embeddings:
         raise KeyError(f"No embedding for {key}")
     embeddings.move_to_end(key)
-    _, predictor, result, tiled = embeddings[key]
+    _, predictor, result = embeddings[key]
     kwargs = {}
     if len(points):
         kwargs["points"] = np.asarray(points, dtype=float).reshape(-1, 2)
         kwargs["labels"] = np.asarray(labels, dtype=int)
     if box is not None:
         kwargs["boxes"] = np.asarray([box], dtype=float)
-    if tiled:
-        mask = tiled_promptable_segmentation_2d(predictor, result, **kwargs)
-    else:
-        set_precomputed(predictor, result)
-        mask = promptable_segmentation_2d(predictor, **kwargs)
+    set_precomputed(predictor, result)
+    mask = promptable_segmentation_2d(predictor, **kwargs)
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
 
 task.export(embed=embed, outline=outline)
@@ -336,6 +336,13 @@ class Prompt:
     points: tuple[tuple[float, float, bool], ...] = ()
     box: tuple[float, float, float, float] | None = None
 
+    def tile(self, shape: tiles.Shape) -> tiles.Tile:
+        """The part of the image that answers this: where the first point is."""
+        if self.points:
+            return tiles.tile_at(shape, *self.points[0][:2])
+        assert self.box is not None
+        return tiles.tile_for_box(shape, self.box)
+
 
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
 
@@ -453,7 +460,9 @@ class ModelWorkers:
 
     A process that dies during a call (crash, out of memory) is started again by the
     next call, one that died in between by the call that finds it gone; micro-SAM then
-    loads the embedding it had from the set's folder.
+    loads what it had read from the set's folder.
+
+    micro-SAM reads an image in :mod:`~omero_annotate_ai.app.tiles`, one per call.
     """
 
     def __init__(
@@ -466,6 +475,8 @@ class ModelWorkers:
         self._services: dict[str, _Service] = {}
         self._lock = threading.Lock()  # over _services and _closed
         self._closed = False
+        self.starting = ""
+        """The model that is being started right now, which can take a while."""
         # key -> (pixels, path, model_type): what micro-SAM embedded, to redo it
         # after a restart (it then loads from `path`).
         self._embedded: OrderedDict[str, tuple[np.ndarray, Path, str]] = OrderedDict()
@@ -482,43 +493,51 @@ class ModelWorkers:
     # --- micro-SAM ----------------------------------------------------------------
 
     def embed(
-        self, key: str, pixels: np.ndarray, path: Path, model: str = DEFAULT_SAM
+        self,
+        key: str,
+        pixels: np.ndarray,
+        path: Path,
+        model: str = DEFAULT_SAM,
+        tile: int = 0,
     ) -> None:
-        """Compute (or load from ``path``) the embedding of a 2D image for clicks."""
+        """Have micro-SAM read one tile of 2D image ``key`` for clicks: compute its
+        embedding, or load it from the folder ``path``. A key stands for one image."""
         if pixels.ndim != 2:
             raise ModelError(f"micro-SAM needs one plane here, not {pixels.ndim}D data")
-        self._embedded[key] = (np.array(pixels), Path(path), model)
+        if key not in self._embedded or self._embedded[key][2] != model:
+            self._embedded[key] = (np.array(pixels), Path(path), model)
         self._embedded.move_to_end(key)
         while (
             len(self._embedded) > 1
             and sum(kept.nbytes for kept, _, _ in self._embedded.values()) > KEEP_BYTES
         ):
             self._embedded.popitem(last=False)
-        self._embed(key)
+        self._embed(key, tile)
 
-    def _embed(self, key: str) -> None:
+    def _embed(self, key: str, tile: int) -> None:
         import appose
 
         pixels, path, model_type = self._embedded[key]
-        pixels = _shareable(pixels)
-        with appose.NDArray(pixels.dtype.name, list(pixels.shape)) as image:
-            image.ndarray()[:] = pixels
+        path.mkdir(parents=True, exist_ok=True)
+        crop = _shareable(pixels[tiles.tiles(pixels.shape)[tile].crop])
+        with appose.NDArray(crop.dtype.name, list(crop.shape)) as image:
+            image.ndarray()[:] = crop
             self._call(
                 "microsam",
                 "embed",
                 {
-                    "key": key,
+                    "key": f"{key}/{tile}",
                     "image": image,
-                    "path": str(path),
+                    "path": str(path / f"{tile}.zarr"),
                     "model_type": model_type,
-                    "keep": KEEP_EMBEDDINGS,
+                    "keep": KEEP_TILES,
                 },
                 doing="prepare this image",
             )
 
     def outline(self, key: str, prompt: Prompt) -> np.ndarray:
         """The outline micro-SAM draws for ``prompt`` on an embedded image, as a
-        boolean ``(y, x)`` mask."""
+        boolean ``(y, x)`` mask. A tile that is not read yet is read first."""
         import appose
 
         if key not in self._embedded:
@@ -527,15 +546,30 @@ class ModelWorkers:
                 "open the image again."
             )
         self._embedded.move_to_end(key)
-        pixels = self._embedded[key][0]
-        points = [[y, x] for y, x, _ in prompt.points]
-        labels = [1 if inside else 0 for _, _, inside in prompt.points]
-        with appose.NDArray("uint8", list(pixels.shape)) as out:
+        shape = self._embedded[key][0].shape
+        tile = prompt.tile(shape)
+        rows, columns = tile.crop
+        box = None
+        if prompt.box is not None:
+            y0, x0, y1, x1 = prompt.box
+            box = [
+                max(y0, rows.start) - rows.start,
+                max(x0, columns.start) - columns.start,
+                min(y1, rows.stop) - rows.start,
+                min(x1, columns.stop) - columns.start,
+            ]
+        points = [
+            (y - rows.start, x - columns.start, int(inside))
+            for y, x, inside in prompt.points
+            if rows.start <= y < rows.stop and columns.start <= x < columns.stop
+        ]
+        size = [rows.stop - rows.start, columns.stop - columns.start]
+        with appose.NDArray("uint8", size) as out:
             inputs = {
-                "key": key,
-                "points": points,
-                "labels": labels,
-                "box": list(prompt.box) if prompt.box is not None else None,
+                "key": f"{key}/{tile.number}",
+                "points": [[y, x] for y, x, _ in points],
+                "labels": [inside for _, _, inside in points],
+                "box": box,
                 "out": out,
             }
             try:
@@ -543,9 +577,11 @@ class ModelWorkers:
             except ModelError as error:
                 if "No embedding for" not in error.details:
                     raise
-                self._embed(key)  # restarted, or evicted: load it from disk
+                self._embed(key, tile.number)  # new, evicted or lost: maybe on disk
                 self._call("microsam", "outline", inputs, doing="outline")
-            return out.ndarray().astype(bool)
+            mask = np.zeros(shape, bool)
+            mask[tile.crop] = out.ndarray()
+            return mask
 
     # --- proposals ----------------------------------------------------------------
 
@@ -599,6 +635,15 @@ class ModelWorkers:
         if service is not None and not service.alive():
             self._drop(model)
             service = None
+        if service is not None and service.loaded:
+            return service
+        self.starting = model
+        try:
+            return self._start(model, name, service)
+        finally:
+            self.starting = ""
+
+    def _start(self, model: str, name: str, service: _Service | None) -> _Service:
         if service is None:
             prefix = self._prefix(model)
             if prefix is None or model not in self._scripts:
@@ -617,19 +662,18 @@ class ModelWorkers:
                         repr(error),
                     ) from error
                 self._services[model] = service
-        if not service.loaded:
-            try:
-                outputs = service.run(
-                    service.scripts.load, {"gpu": not envs.processor_only(model)}
-                )
-            except _WorkerError as error:
-                self._drop(model)
-                raise ModelError(
-                    f"{name} could not be loaded: {_last_line(str(error))}",
-                    str(error),
-                ) from None
-            service.device = str(outputs.get("device", ""))
-            service.loaded = True
+        try:
+            outputs = service.run(
+                service.scripts.load, {"gpu": not envs.processor_only(model)}
+            )
+        except _WorkerError as error:
+            self._drop(model)
+            raise ModelError(
+                f"{name} could not be loaded: {_last_line(str(error))}",
+                str(error),
+            ) from None
+        service.device = str(outputs.get("device", ""))
+        service.loaded = True
         return service
 
     def _call(
