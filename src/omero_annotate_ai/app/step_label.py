@@ -83,8 +83,6 @@ class LabelStep(Step):
         self.asking.problem.connect(panel.problem)
         self._build(models)
         self.viewer.napari.mouse_drag_callbacks.append(self._on_press)
-        for key, do in ((SAVE, self.save), (REMOVE, self.remove_selected)):
-            self.viewer.napari.bind_key(key, lambda _, do=do: do(), overwrite=True)
 
     def _build(self, models: list[str]) -> None:
         self.hint = wrapped()
@@ -156,6 +154,9 @@ class LabelStep(Step):
     # --- going through the images ----------------------------------------------------
 
     def refresh(self) -> None:
+        # Not before: the step that was open gives the keys back when it closes.
+        for key, do in ((SAVE, self.save), (REMOVE, self.remove_selected)):
+            self.viewer.napari.bind_key(key, lambda _, do=do: do(), overwrite=True)
         self._show_list()
         if self.ts.read_only:
             self.hint.setText(
@@ -428,6 +429,7 @@ class LabelStep(Step):
         if layer is None or image is None:
             return
         self._warned = ""
+        self.note.setText("")
         if number := int(np.asarray(layer.data)[at]):
             layer.selected_label, self._picked = number, True
             return
@@ -539,6 +541,7 @@ class LabelStep(Step):
         self._saved.add(key)
         if not loop.accept(labels, "; ".join(models) or None, go_on=go_on):
             self._saved = before
+            self._show_progress()
             return False
         self._excluded.discard(key)
         self.list.set_labels(key, viewer.count(labels))
@@ -589,7 +592,7 @@ class LabelStep(Step):
 
     # --- leaving -----------------------------------------------------------------------
 
-    def may_leave(self) -> bool:
+    def may_leave(self, closing: bool = False) -> bool:
         """Before unsaved labels are left: save them, or not."""
         image, layer, loop = self.image, self.viewer.labels, self.loop
         if image is None or layer is None or loop is None:

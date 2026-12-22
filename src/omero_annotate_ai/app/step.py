@@ -77,9 +77,9 @@ class Step(QWidget):
         """What closing the window stops, in a sentence; empty for nothing."""
         return ""
 
-    def may_leave(self) -> bool:
-        """The user wants to go elsewhere, or closes the window: ask what is needed
-        first. False to stay."""
+    def may_leave(self, closing: bool = False) -> bool:
+        """The user wants to go elsewhere, or closes the window (``closing``): ask what
+        is needed first. False to stay."""
         return True
 
     def connection_changed(self) -> None:

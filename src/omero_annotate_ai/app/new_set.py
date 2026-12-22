@@ -263,7 +263,7 @@ class NewSet(QWidget):
         self._counts_changed = self._projection_chosen = False
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
-        self.browser = ContainerBrowser(self._run, wide=True)
+        self.browser = ContainerBrowser(self._run)
         self.browser.picked.connect(self._picked)
         self.browser.list.setMinimumHeight(100)
         self.channel = combo()
@@ -274,7 +274,7 @@ class NewSet(QWidget):
         self.projection.activated.connect(lambda _: self._choose_projection())
         self.projection.setToolTip("How a z-stack becomes the flat image you label")
         self.timepoint = QSpinBox()
-        self.timepoint.valueChanged.connect(lambda _: self._show_image())
+        self.timepoint.valueChanged.connect(lambda _: self._timepoint_changed())
         self.number = QSpinBox()
         self.number.setRange(1, 1)
         self.number.valueChanged.connect(lambda _: self._number_changed())
@@ -389,6 +389,10 @@ class NewSet(QWidget):
         self._projection_chosen = True
         self._show_image()
 
+    def _timepoint_changed(self) -> None:
+        self._images_changed()
+        self._show_image()
+
     def images(self) -> list[ImageInfo]:
         """The images that have the channel and the timepoint."""
         found = self.found
@@ -416,10 +420,9 @@ class NewSet(QWidget):
         return share_out(self.number.value())
 
     def _spread_over(self) -> list[str]:
+        """The condition; never the wells: that puts each of them on both sides."""
         found = self.found
-        if found is None or not found.wells:
-            return []
-        return spread_keys(found.wells, found.mihcsme)[:1] or ["well"]
+        return spread_keys(found.wells, found.mihcsme)[:1] if found is not None else []
 
     def _show_words(self) -> None:
         found, images = self.found, self.images()
@@ -437,10 +440,7 @@ class NewSet(QWidget):
             return
         counts = self._counts()
         keys = self._spread_over()
-        spread = ""
-        if keys:
-            over = "well" if keys == ["well"] else keys[0]
-            spread = f", some of each {over}"
+        spread = f", some of each {keys[0]}" if keys else ""
         text = (
             f"{self.number.value():,} of {count(len(images), 'image')}, picked at "
             f"random{spread}. {self.number.value() - counts['test']} to train the "
@@ -529,13 +529,17 @@ class NewSet(QWidget):
         self.note.setText("Making the training set. A full plate can take a minute.")
         conn, home = self.panel.conn, self.panel.home
 
+        def made(ts: Any) -> None:
+            self.browser.first_group = None  # stay in the group of the training set
+            self.created.emit(ts)
+
         def failed(_: BaseException) -> None:
             self._set_making(False)
             self._show_words()
 
         self._run(
             lambda: TrainingSet.create(config, conn, home=home),
-            self.created.emit,
+            made,
             "make the training set",
             failed,
         )
@@ -545,6 +549,10 @@ class NewSet(QWidget):
         for widget in (self.browser, self.channel, self.number, self.name, self.cancel):
             widget.setEnabled(not on)
         self.make.setEnabled(not on)
+
+    @property
+    def making(self) -> bool:
+        return self._making
 
 
 def share_out(number: int) -> dict[str, int]:

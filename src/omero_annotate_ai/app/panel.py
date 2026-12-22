@@ -42,6 +42,7 @@ from .labels import NameLabel, plain
 from .login import close_quietly
 from .messages import MessageLine, sentence
 from .models import ModelWorkers
+from .run_job import RunJob, forget_interrupted, interrupted
 from .run_model import open_first, outlined_in
 from .step import Step
 from .viewer import Viewer
@@ -253,8 +254,13 @@ class Panel(QWidget):
 
     def _step_clicked(self, name: str) -> None:
         self.buttons[name].setChecked(name == self.at)  # the step may not be left
-        if name != self.at and (self.step is None or self.step.may_leave()):
-            self.go_to(name)
+        if name != self.at:
+            self.leave_to(lambda: self.go_to(name))
+
+    def leave_to(self, go: Callable[[], None]) -> None:
+        """Go elsewhere, unless the user stays for what the open step asks."""
+        if self.step is None or self.step.may_leave():
+            go()
 
     def go_to(self, name: str, first: str = "") -> None:
         """Another step of the training set that is open; ``first``: the annotation ID
@@ -330,10 +336,17 @@ class Panel(QWidget):
         set; ``go_on`` continues that run."""
         if self._opening:  # a double-click asks twice
             return
+        job = self.job
+        if isinstance(job, RunJob) and ref in (
+            job.target.table_id,
+            job.target.bundle_dir,
+        ):
+            job.show_page()
+            return
         if isinstance(ref, int) and self.conn is None:
             self.log_in(lambda: self.open_set(ref, go_on=go_on))
             return
-        from ..trainingset import TrainingSet
+        from ..trainingset import TrainingSet, needs_omero
         from .account import enter_group_of
 
         conn, home = self.conn, self.home
@@ -351,6 +364,9 @@ class Panel(QWidget):
         def opened(result: tuple[TrainingSet, bool]) -> None:
             ts, by_model = result
             self._opening = False
+            if self.conn is not conn and needs_omero(ts.config):  # logged out since
+                self.say("")
+                return
             if ts.in_use:
                 self.say(ts.in_use)
                 return
@@ -404,20 +420,19 @@ class Panel(QWidget):
 
     def offer_interrupted(self) -> None:
         """After a start: offer to go on with a run on all images that was cut off."""
-        from .run_job import forget_interrupted, interrupted
-
         found = interrupted()
         if found is None:
             return
 
         def go() -> None:
+            self.go_home()
             if found.server and self.server != found.server:
                 user, _, host = found.server.partition(" @ ")
                 self.log_in(lambda: self.open_set(found.ref, go_on=True), host, user)
             else:
                 self.open_set(found.ref, go_on=True)
 
-        self.job_line.offer(found.words, go, forget_interrupted)
+        self.job_line.offer(found.words, lambda: self.leave_to(go), forget_interrupted)
 
     # --- OMERO ------------------------------------------------------------------
 
@@ -540,13 +555,15 @@ class Panel(QWidget):
 
     def may_close(self) -> bool:
         """Ask, if closing now loses or stops something."""
-        if self.step is not None and not self._closing and not self.step.may_leave():
+        if self._closing:
+            return True
+        if self.step is not None and not self.step.may_leave(closing=True):
             return False
         reasons = [self.step.busy_reason()] if self.step is not None else []
         if self.job is not None:
             reasons.append(self.job.closing_words())
         busy = " ".join(r for r in reasons if r)
-        if not busy or self._closing:
+        if not busy:
             return True
         answer = QMessageBox.question(
             self,

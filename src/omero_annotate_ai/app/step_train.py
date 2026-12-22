@@ -42,6 +42,7 @@ class TrainStep(Step):
     def __init__(self, panel: Panel) -> None:
         super().__init__(panel)
         self.ts = panel.ts
+        self._server = panel.server  # as whom it was opened
         self.facts: Facts | None = None
         self.busy = ""  # what goes on, in a sentence
         self.training: Job | None = None
@@ -465,14 +466,19 @@ class TrainStep(Step):
 
     # --- what the panel asks ------------------------------------------------------------------
 
-    def may_leave(self) -> bool:
+    def may_leave(self, closing: bool = False) -> bool:
         return self._may_stop()
 
     def connection_changed(self) -> None:
         """Another user may not see this training set. A training goes on: its model is
         kept on this computer, and can be saved on OMERO later."""
-        if needs_omero(self.ts.config) and not self.busy:
+        if not needs_omero(self.ts.config):
+            return
+        if not self.busy:
             self.panel.go_home()
+        elif self.panel.server == self._server:
+            conn = self.panel.conn
+            self.panel.io.run(lambda: self.ts.use_connection(conn), _ignore, _ignore)
 
     def close_step(self) -> None:
         super().close_step()

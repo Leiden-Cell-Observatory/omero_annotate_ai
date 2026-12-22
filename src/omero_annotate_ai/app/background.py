@@ -176,6 +176,17 @@ class Background(QObject):
         """Show the page that belongs to it, if it has one."""
         raise NotImplementedError
 
+    def show_step(self, ts: Any, name: str) -> None:
+        """Go to a step of the training set ``ts``, whatever is open now."""
+        panel = self.panel
+
+        def go() -> None:
+            if panel.ts is None or panel.ts.config.identity != ts.config.identity:
+                panel.use_set(ts)
+            panel.go_to(name)
+
+        panel.leave_to(go)
+
     def stop(self) -> None:
         """Stop after the step that runs now."""
         self.stopping = True

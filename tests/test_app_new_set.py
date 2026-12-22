@@ -1,35 +1,30 @@
-"""The New set dialog and its sample image (no OpenGL needed)."""
+"""A new training set in step 1: reading OMERO, picking the images, making it."""
 
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-pytest.importorskip("qtpy")
+pytest.importorskip("napari")
+pytest.importorskip("pytestqt")
 
-from qtpy.compat import isalive  # noqa: E402
-from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtGui import QColor  # noqa: E402
-from qtpy.QtWidgets import QLabel  # noqa: E402
-
-from omero_annotate_ai.app import new_set, sample  # noqa: E402
-from omero_annotate_ai.app.new_set import (  # noqa: E402
+from omero_annotate_ai.app import new_set  # noqa: E402
+from omero_annotate_ai.app.new_set import (
     Found,
-    NewSetDialog,
+    NewSet,  # noqa: E402
     Sizes,
+    pick_images,
     spread_keys,
     starting_projection,
 )
-from omero_annotate_ai.app.pick import pick_images  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm  # noqa: E402
 from omero_annotate_ai.napari_plugin import _wizard  # noqa: E402
 from omero_annotate_ai.planning import ImageInfo, SplitSpec  # noqa: E402
-from omero_annotate_ai.sources.base import project  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import FakeImageSource, FakeOmero  # noqa: E402
-from tests.layouts import SIZES, cut_off, letters  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -137,345 +132,223 @@ def mixed(sizes, channels=("Brightfield", "GFP")) -> tuple[Found, dict]:
 
 
 @pytest.fixture
-def make(qtbot, window, monkeypatch):
-    """``make(found, pixels)``: the dialog on a made-up server, its container picked."""
+def make(qtbot, panel, monkeypatch):
+    """``make(found, pixels)``: the form on a made-up server, its container picked."""
 
-    def build(found: Found, pixels=None, *, wait=True):
+    def build(found: Found, pixels=None):
         server = Server(monkeypatch, found, stack() if pixels is None else pixels)
         if isinstance(pixels, dict):
             server.source.arrays = pixels
-        window.conn = server.conn
-        dialog = NewSetDialog(window)
-        qtbot.addWidget(dialog)
-        dialog.show()
-        dialog.browser.container_type.setCurrentText(server.kind)
-        qtbot.waitUntil(lambda: dialog.browser.group.count() == 1, timeout=5000)
-        dialog.browser.pick(7)
-        if wait:
-            qtbot.waitUntil(lambda: dialog.found is not None, timeout=5000)
-            # Read by the IO worker, then drawn here: wait for both.
-            view = dialog.sample
-            qtbot.waitUntil(
-                lambda: view.stack(dialog._label) is not None and not view._busy,
-                timeout=5000,
-            )
-        return dialog, server
+        panel.conn = server.conn
+        panel.go_home()
+        panel.step.new_set()
+        form = panel.step.form
+        form.browser.container_type.setCurrentText(server.kind)
+        qtbot.waitUntil(lambda: form.browser.group.count() == 1, timeout=5000)
+        form.browser.pick(7)
+        qtbot.waitUntil(lambda: form.found is not None, timeout=5000)
+        return form, server
 
     return build
 
 
-def create(qtbot, dialog, server) -> TrainingSet:
-    with qtbot.waitSignal(dialog.created, timeout=5000) as made:
-        dialog.make.click()
-    assert made.args == [server.created[-1]]
-    return made.args[0]
+def create(qtbot, form, server) -> TrainingSet:
+    with qtbot.waitSignal(form.created, timeout=5000):
+        form.make.click()
+    return server.created[-1]
 
 
-def shown(dialog) -> bytes:
-    image = dialog.sample.picture.image
-    assert image is not None
-    return bytes(image.constBits().asarray(image.sizeInBytes()))
+def shown(qtbot, panel) -> np.ndarray:
+    """The image in napari, once it is there."""
+    layers = panel.viewer.napari.layers
+    panel.io.run(lambda: None, lambda _: None, print).result(5)
+    qtbot.waitUntil(lambda: "Image" in layers, timeout=5000)
+    qtbot.wait(20)
+    return np.asarray(layers["Image"].data)
 
 
-class TestCounts:
-    def test_a_dataset_of_12_images_starts_at_8_2_2(self, qtbot, make):
-        dialog, server = make(dataset(12))
-        assert dialog.form().counts == {"training": 8, "validation": 2, "test": 2}
-        assert dialog.count.text() == "All 12 images, divided at random."
-        assert dialog.sample.caption.text().startswith("img")  # called by its name
-        ts = create(qtbot, dialog, server)
+class TestTheForm:
+    def test_a_dataset_becomes_a_training_set_ready_to_label(self, qtbot, panel, make):
+        form, server = make(dataset(12))
+        assert form.name.text() == "Organoids"
+        form.number.setValue(12)
+        ts = create(qtbot, form, server)
         training = ts.config.training
         assert (training.train_n, training.validate_n, training.test_n) == (8, 2, 2)
-        assert ts.config.workflow.batch_size == 3
+        assert ts.config.workflow.batch_size == 3  # colleagues find open images too
         assert ts.config.omero.container_id == 7
+        assert ts.config.storage == "omero"
+        assert panel.at == "label" and panel.ts is ts
 
-    def test_many_images_start_at_20_5_5(self, make):
-        dialog, _ = make(dataset(60))
-        assert dialog.form().counts == {"training": 20, "validation": 5, "test": 5}
-        assert (dialog.learn.value(), dialog.test.value()) == (20, 10)
+    def test_the_number_of_images(self, qtbot, make):
+        form, server = make(dataset(60))
+        form.number.setValue(18)
+        assert "18 of 60 images" in form.note.text()
+        ts = create(qtbot, form, server)
+        categories = Counter(r.category for r in ts.rows)
+        assert categories == {"training": 12, "validation": 3, "test": 3}
 
-    def test_parts_of_images_are_counted(self, make):
-        dialog, _ = make(dataset(12))
-        dialog.patches.setChecked(True)
-        dialog.per_image.setValue(3)
-        assert "36 in all" in dialog.count.text()
-
-    def test_a_connection_lost_in_the_dialog_is_restored(
-        self, qtbot, make, monkeypatch
-    ):
-        dialog, server = make(dataset(12))
-        kept = []
-        monkeypatch.setattr(new_set, "ensure_connected", kept.append)
-        dialog.browser.pick(7)  # off
-        dialog.browser.pick(7)  # and read once more
-        qtbot.waitUntil(lambda: bool(kept), timeout=5000)
-        assert kept[0] is server.conn
-
-    def test_no_test_images_is_said(self, make):
-        dialog, _ = make(dataset(12))
-        dialog.test.setValue(0)
-        assert "how good" in dialog.aside.text()
-
-    def test_what_the_images_set_aside_are_for(self, make):
-        dialog, _ = make(dataset(40))
-        dialog.test.setValue(11)
-        assert dialog.aside.text() == (
-            "Set aside, and never learned from: 6 to test the model and 5 to steer."
-        )
-
-    def test_one_image(self, make):
-        dialog, _ = make(dataset(1))
-        assert dialog.count.text().startswith("The only image.")
-
-    def test_a_timepoint_no_image_has_makes_no_set(self, qtbot, make):
-        dialog, server = make(*mixed([(2, 1, 5)] * 4))
-        dialog.timepoints.listed.setText("9")
-        said = "None of these images has timepoint 9. The first is 0, the last 4."
-        assert dialog.count.text() == said
-        dialog.make.click()
-        assert dialog.message.text.text() == said
-        assert server.created == [] and not dialog._making
-
-    def test_a_timepoint_typed_for_other_images_does_not_count(self, make):
-        """The field is hidden for images without timepoints, and then left out."""
-        dialog, server = make(*mixed([(2, 1, 5)] * 4))
-        dialog.timepoints.listed.setText("3")
-        dialog._show_found(dataset(4))
-        assert dialog.count.text() == "All 4 images, divided at random."
-        assert dialog.form().timepoints.listed == "0"
-
-    def test_images_without_the_timepoint_are_left_out(self, qtbot, make):
-        dialog, server = make(*mixed([(2, 1, 1), *[(2, 1, 5)] * 5, (2, 1, 1)]))
-        dialog.timepoints.listed.setText("2, 4")
-        assert "All 5 images" in dialog.count.text()
-        assert "2 images without timepoint 2, 4 are left out." in dialog.count.text()
-        assert "2 parts of each, 10 in all" in dialog.count.text()
-        shown = dict(dialog.pick.plan.assignment)
-        with pytest.warns(UserWarning, match="Left out"):
-            ts = create(qtbot, dialog, server)
-        assert {r.image_uri: r.category for r in ts.rows} == shown
-        assert len(ts.rows) == 10
-
-    def test_images_with_fewer_timepoints_are_counted_as_they_are(self, make):
-        dialog, _ = make(*mixed([(2, 1, 1), (2, 1, 5), (2, 1, 5)]))
-        dialog.timepoints.mode.setCurrentIndex(1)  # all
-        assert "11 parts in all" in dialog.count.text()
-
-
-class TestSmallWindow:
-    @pytest.mark.parametrize(("width", "height", "size"), SIZES)
-    def test_every_button_can_be_reached(self, qtbot, make, width, height, size):
-        with letters(size):
-            dialog, _ = make(plate(size_z=3))
-            for more in (False, True):
-                if more:
-                    dialog.more.click()
-                    dialog.patches.setChecked(True)
-                    dialog.wells.add.click()
-                dialog.resize(width, height - 40)  # below the bar of the screen
-                qtbot.wait(100)
-                assert (dialog.width(), dialog.height()) == (width, height - 40)
-                assert cut_off(dialog) == []
-
-    def test_the_seed_is_explained_where_it_stands(self, make):
-        dialog, _ = make(dataset())
-        dialog.more.click()
-        words = [w.text() for w in dialog.findChildren(QLabel) if w.isVisible()]
-        assert "Seed, the number the random pick starts from" in words
-        assert "The same number picks the same images again." in words
-
-
-class TestClosing:
-    def test_right_after_opening_the_options(self, qtbot, window, make):
-        """The scrolling to them was still to come."""
-        make(dataset(3))
-        dialog = NewSetDialog(window)
-        dialog.more.click()
-        dialog.deleteLater()
-        with qtbot.capture_exceptions() as errors:
-            qtbot.waitUntil(lambda: not isalive(dialog), timeout=5000)
-            qtbot.wait(100)
-        assert errors == []
-
-
-class TestWells:
-    def test_a_plate_offers_its_well_keys_to_spread_over(self, qtbot, make):
-        dialog, server = make(plate())
-        assert dialog.spread_row.isVisibleTo(dialog)
-        offered = [dialog.spread.itemData(i) for i in range(dialog.spread.count())]
-        # not the barcode (names a well) nor the cell line (the same everywhere)
-        assert offered == [["Treatment"], ["Zone"], ["well"], []]
-        ts = create(qtbot, dialog, server)
+    def test_a_plate_is_spread_over_the_treatment(self, qtbot, make):
+        """Not over the barcode (names a well) or the cell line (the same everywhere)."""
+        form, server = make(plate())
+        assert ", some of each Treatment." in form.note.text()
+        ts = create(qtbot, form, server)
         assert ts.config.split.stratify_by == ["Treatment"]
         tested = {
             r.well_metadata["Treatment"] for r in ts.rows if r.category != "training"
         }
         assert tested == set(DRUGS)
 
-    @pytest.mark.parametrize("fields", [1, 4])
-    def test_the_set_holds_the_images_that_were_shown(self, qtbot, make, fields):
-        dialog, server = make(plate(n_wells=24, fields=fields))
-        dialog.learn.setValue(10)
-        first = dialog.pick
-        dialog.others.click()
-        assert dialog.pick.plan.assignment != first.plan.assignment
-        shown = dict(dialog.pick.plan.assignment)
-        ts = create(qtbot, dialog, server)
-        assert {r.image_uri: r.category for r in ts.rows} == shown
-        assert ts.config.split.seed == dialog.pick.seed
-
-    def test_a_typed_seed_picks_the_same_images_again(self, make):
-        dialog, _ = make(plate(n_wells=24))
-        before = dialog.pick
-        dialog.others.click()
-        dialog.seed.setText(str(before.seed))
-        assert dialog.pick == before
-        dialog.others.click()  # and is dropped when others are asked for
-        assert dialog.seed.text() == ""
-
-    def test_a_large_seed_makes_the_set_that_was_shown(self, qtbot, make):
-        dialog, server = make(plate(n_wells=24))
-        dialog.learn.setValue(6)
-        dialog.test.setValue(6)
-        dialog.seed.setText("3000000000")
-        shown = dict(dialog.pick.plan.assignment)
-        ts = create(qtbot, dialog, server)
-        assert ts.config.split.seed == 3_000_000_000
-        assert {r.image_uri: r.category for r in ts.rows} == shown
-
-    def test_a_seed_that_is_no_number_is_named(self, make):
-        """A superscript 2 is a key on some keyboards, and a digit to Python."""
-        dialog, server = make(plate())
-        dialog.seed.setText("\N{SUPERSCRIPT TWO}")
-        assert dialog.pick is None
-        dialog.make.click()
-        assert "Seed must be a whole number" in dialog.message.text.text()
-        assert server.created == []
-
-    def test_a_filter_that_drops_the_condition_to_spread_over(self, qtbot, make):
-        """Only controls are kept, and those have no treatment."""
-        found = plate(12)
-        for well, values in found.wells.items():
-            if well % 3 == 0:
-                del values["Treatment"]
-                values["Control"] = "yes"
-        dialog, server = make(found)
-        dialog.wells.add.click()
-        condition = dialog.wells._conditions[0]
-        with qtbot.captureExceptions() as raised:
-            condition.key.setCurrentIndex(condition.key.findData("Control"))
-            condition.accepted.item(0).setSelected(True)
-        assert raised == []
-        said = (
-            "None of these wells has a value for Treatment: spread over something else."
-        )
-        assert dialog.count.text() == said
-        dialog.make.click()
-        assert dialog.message.text.text() == said and server.created == []
-        dialog.spread.setCurrentIndex(dialog.spread.count() - 1)
-        assert "All 4 images" in dialog.count.text()
-
-    def test_a_plate_without_conditions_keeps_its_wells_apart(self, make):
-        """Spreading over the wells themselves puts every well on both sides."""
+    def test_a_plate_without_conditions_keeps_its_wells_apart(self, qtbot, make):
+        """A model tested on a well it was trained on looks better than it is."""
         found = plate(n_wells=12, fields=9)
         for values in found.wells.values():
             values.clear()
-        dialog, _ = make(found)
-        assert dialog.stratify_by() == []
-        assert dialog.pick.shared == 0
-        assert "No well is used both" in dialog.count.text()
+        form, server = make(found)
+        assert "spread over" not in form.note.text()
+        ts = create(qtbot, form, server)
+        wells = {
+            learned: {r.well for r in ts.rows if (r.category == "training") == learned}
+            for learned in (True, False)
+        }
+        assert wells[True] and wells[False] and not wells[True] & wells[False]
 
-    def test_two_conditions_and_none(self, make):
-        dialog, _ = make(plate())
-        dialog.spread_too.setCurrentIndex(2)
-        assert dialog.form().stratify_by == ["Treatment", "Zone"]
-        dialog.spread_too.setCurrentIndex(0)
-        dialog.spread.setCurrentIndex(dialog.spread.count() - 1)
-        assert dialog.form().to_config().split.stratify_by is None
+    def test_images_without_the_channel_are_left_out(self, qtbot, make):
+        found, arrays = mixed([(1 if i % 4 == 0 else 2, 1, 1) for i in range(24)])
+        form, server = make(found, arrays)
+        assert "of 24 images" in form.note.text()
+        form.channel.setCurrentIndex(1)
+        assert "of 18 images" in form.note.text()
+        form.number.setValue(18)
+        with pytest.warns(UserWarning, match="Left out"):
+            ts = create(qtbot, form, server)
+        assert ts.config.label_channel() == 1 and len(ts.rows) == 18
 
-    def test_wells_without_metadata_are_spread_over_the_wells(self):
-        assert spread_keys({1: {}, 2: {}}, set()) == []
+    def test_images_without_the_timepoint_are_left_out(self, qtbot, make):
+        form, server = make(*mixed([(2, 1, 1), *[(2, 1, 5)] * 7, (2, 1, 1)]))
+        assert "of 9 images" in form.note.text()
+        form.timepoint.setValue(4)
+        assert "of 7 images" in form.note.text()
+        with pytest.warns(UserWarning, match="Left out"):
+            ts = create(qtbot, form, server)
+        assert {r.timepoint for r in ts.rows} == {4} and len(ts.rows) == 7
 
-    def test_a_dataset_has_no_wells(self, make):
-        dialog, _ = make(dataset())
-        assert not dialog.spread_row.isVisibleTo(dialog)
-        assert dialog.form().stratify_by == []
+    def test_the_other_channels_can_be_shown_later(self, qtbot, make):
+        form, server = make(dataset())
+        config = create(qtbot, form, server).config
+        assert config.display.context_channels == [1]
+        assert config.training_channels() == [0]
 
-    def test_a_well_filter_changes_the_images_to_pick_from(self, make):
-        dialog, _ = make(plate(n_wells=12))
-        dialog.wells.add.click()
-        condition = dialog.wells._conditions[0]
-        condition.key.setCurrentIndex(condition.key.findData("Treatment"))
-        condition.accepted.item(0).setSelected(True)
-        assert len(dialog.images()) == 4
-        assert dialog.learn.value() + dialog.test.value() == 4
-        assert dialog.form().well_filters == {"Treatment": ["DMSO"]}
+    def test_channels_with_other_names_are_told(self, make):
+        found = dataset(channels=("DAPI", "GFP"))
+        found.channels_vary = True
+        form, _ = make(found)
+        assert "Not all images have the same channels" in form.note.text()
 
+    def test_nothing_to_pick_makes_nothing(self, make):
+        form, _ = make(dataset(0))
+        assert not form.make.isEnabled()
 
-@pytest.mark.docker
-@pytest.mark.omero
-class TestOnOmero:
-    def test_the_images_shown_are_the_images_of_the_set(
-        self, omero_conn, omero_seed, tmp_path
+    def test_a_lost_connection_keeps_the_form_with_its_choices(
+        self, qtbot, panel, make
     ):
-        """Read from a real plate, the plan in the dialog is the one the core makes."""
-        from omero.gateway import MapAnnotationWrapper
+        form, server = make(dataset())
+        form.number.setValue(8)
+        form.name.setText("mine")
+        server.error = ConnectionFailed("The connection to OMERO was lost.")
+        form.make.click()
+        assert not form.make.isEnabled()
+        panel.ts = object()  # one that was open before
+        panel.buttons["label"].setEnabled(True)
+        panel.buttons["label"].click()  # not halfway: OMERO would keep half a set
+        panel.ts = None
+        assert panel.step.form is form
+        qtbot.waitUntil(form.make.isEnabled, timeout=5000)
+        assert panel.message.text.text() == "The connection to OMERO was lost."
+        assert (form.number.value(), form.name.text()) == (8, "mine")
 
-        if omero_seed.plate_id is None:
-            pytest.skip("The test plate could not be imported")
-        plate = omero_conn.getObject("Plate", omero_seed.plate_id)
-        made = []
-        try:
-            for well in plate.listChildren():
-                note = MapAnnotationWrapper(omero_conn)
-                note.setValue([["Drug", "DMSO" if well.row else "Drug A"]])
-                note.save()
-                made.append(note.getId())
-                well.linkAnnotation(note)
-            found = new_set.read_containers(omero_conn, "plate", [plate.getId()])
-            assert [i.uri for i in found.images] == [
-                f"omero:image:{i}" for i in sorted(omero_seed.plate_image_ids)
-            ]
-            assert {i.well for i in found.images} == {"A1", "A2", "B1", "B2"}
-            assert spread_keys(found.wells, found.mihcsme) == ["Drug"]
-            spec = SplitSpec(stratify_by=("Drug",), train_n=1, validate_n=1, test_n=1)
-            pick = pick_images(found.images, spec, 1)
-            config = NewSetForm(
-                container_type="plate",
-                container_ids=[plate.getId()],
-                counts={"training": 1, "validation": 1, "test": 1},
-                stratify_by=["Drug"],
-                seed=str(pick.seed),
-                storage="local",
-            ).to_config()
-            ts = TrainingSet.create(config, omero_conn, home=tmp_path)
-            assert {r.image_uri: r.category for r in ts.rows} == pick.plan.assignment
-        finally:
-            omero_conn.deleteObjects("Annotation", made, wait=True)
 
-    def test_the_sizes_of_all_images_are_read(self, omero_conn):
-        """One flat image first, then a stack with more channels."""
-        import ezomero
+class TestTheImageShown:
+    def test_a_stack_is_shown_as_it_will_be_labelled(self, qtbot, panel, make):
+        """In focus for brightfield, the maximum for fluorescence, unless chosen."""
+        pixels = stack(sharp=3)
+        form, server = make(dataset(), pixels)
+        assert np.array_equal(shown(qtbot, panel), pixels[0, 0, 3])
+        form.channel.setCurrentIndex(1)  # GFP
+        assert np.array_equal(shown(qtbot, panel), pixels[0, 1].max(axis=0))
+        form.projection.setCurrentIndex(form.projection.findData("min"))
+        form.projection.activated.emit(2)
+        assert np.array_equal(shown(qtbot, panel), pixels[0, 1].min(axis=0))
+        form.channel.setCurrentIndex(0)
+        ts = create(qtbot, form, server)
+        assert {row.projection for row in ts.rows} == {"min"}
 
-        dataset_id = ezomero.post_dataset(omero_conn, "mixed sizes")
-        try:
-            for name, size_z, size_c in (("flat", 1, 1), ("stack", 4, 2)):
-                planes = (np.zeros((8, 8), np.uint8) for _ in range(size_z * size_c))
-                omero_conn.createImageFromNumpySeq(
-                    planes,
-                    name,
-                    size_z,
-                    size_c,
-                    1,
-                    dataset=omero_conn.getObject("Dataset", dataset_id),
-                )
-            found = new_set.read_containers(omero_conn, "dataset", [dataset_id])
-            assert (found.size_z, found.size_t, len(found.channels)) == (4, 1, 2)
-            assert [found.sizes[i.uri] for i in found.images] == [(1, 1, 1), (2, 4, 1)]
-        finally:
-            omero_conn.deleteObjects(
-                "Dataset", [dataset_id], deleteChildren=True, wait=True
-            )
+    def test_flat_images_have_no_projection(self, qtbot, panel, make):
+        form, server = make(dataset(size_z=1), stack(size_z=1, sharp=0))
+        assert form.projection.isHidden()
+        shown(qtbot, panel)
+        assert create(qtbot, form, server).config.projection is None
+
+    @pytest.mark.parametrize(
+        ("name", "how"),
+        [
+            ("Brightfield", "focus"),
+            ("TL Phase", "focus"),
+            ("BF", "focus"),
+            ("GFP", "max"),
+            ("Channel 1", "max"),
+        ],
+    )
+    def test_starting_projection(self, name, how):
+        assert starting_projection(name) == how
+
+    def test_too_few_images_to_train_with_are_refused(self, make):
+        form, _ = make(dataset(6))
+        assert not form.make.isEnabled()
+        assert form.note.text().startswith("Only 6 images are here")
+
+    def test_the_number_and_the_name_that_are_filled_in(self, panel, make):
+        form, _ = make(dataset(60))
+        assert (form.number.value(), form.number.minimum()) == (18, 7)
+        again = NewSet(panel, ["Organoids", "Organoids 2"])
+        again._show_found(dataset(60))
+        assert again.name.text() == "Organoids 3"
+        again.close_form()
+
+
+class TestGroups:
+    @pytest.fixture
+    def elsewhere(self, qtbot, make):
+        """The form on a server with two groups, where the second one is chosen."""
+        form, server = make(dataset(7))
+        now = SimpleNamespace(groupId=1)
+        server.conn.getEventContext.side_effect = lambda: now
+        server.conn.setGroupForSession.side_effect = lambda gid: setattr(
+            now, "groupId", gid
+        )
+        form.browser.group.addItem("other lab", 5)
+        form.browser.group.setCurrentIndex(1)
+        form.browser.group.activated.emit(1)
+        return form, server, now
+
+    def test_cancel_goes_back_to_the_group_of_the_panel(self, qtbot, elsewhere):
+        """Also while the group is still being switched."""
+        form, server, now = elsewhere
+        form.cancel.click()
+        group = server.conn.SERVICE_OPTS.setOmeroGroup
+        qtbot.waitUntil(lambda: group.called, timeout=5000)
+        group.assert_called_with("1")
+        assert now.groupId == 1
+
+    def test_a_set_that_is_made_keeps_its_group(self, qtbot, panel, elsewhere):
+        form, server, now = elsewhere
+        qtbot.waitUntil(lambda: now.groupId == 5, timeout=5000)
+        qtbot.waitUntil(lambda: form.found is None, timeout=5000)
+        form.browser.pick(7)
+        qtbot.waitUntil(lambda: form.found is not None, timeout=5000)
+        create(qtbot, form, server)
+        panel.io.run(lambda: None, lambda _: None, print).result(5)
+        assert now.groupId == 5
 
 
 class TestReading:
@@ -531,296 +404,68 @@ class TestReading:
         assert not read(sizes, {1: ["a"], 2: ["a"]}, {7: [1], 8: [2]}).channels_vary
 
 
-class TestProjection:
-    def test_stacks_after_a_flat_image_are_projected(self, qtbot, make):
-        """Slice 0 of a stack may be out of focus: it is never taken silently."""
-        dialog, server = make(*mixed([(2, 1, 1), (2, 5, 1), (2, 5, 1)]))
-        assert dialog.projection_box.isVisibleTo(dialog)
-        assert "up to 5 slices" in dialog.projection_label.text()
-        assert "of 5" in dialog.sample.caption.text()  # a stack is shown first
-        ts = create(qtbot, dialog, server)
-        assert {row.projection for row in ts.rows} == {"focus"}
-        ends = {row.image_id: row.z_end for row in ts.rows}
-        assert ends == {1: 0, 2: 4, 3: 4}
-
-    def test_a_flat_sample_among_stacks_is_pictured_too(self, qtbot, make):
-        dialog, _ = make(*mixed([(2, 1, 1), (2, 5, 1)]))
-        dialog.another.click()
-        qtbot.waitUntil(lambda: dialog.sample.stack(0) is not None, timeout=5000)
-        assert list(dialog.sample.stack(0).planes) == [""]
-        pictures = [
-            button.icon().pixmap(new_set.PICTURE).toImage()
-            for button in dialog.projection.values()
-        ]
-        assert pictures[0] == pictures[1] == pictures[2]
-        assert pictures[0].pixelColor(66, 50) != QColor(new_set.theme.STAGE)
-
-    def test_an_image_with_one_slice_hides_the_projection(self, qtbot, make):
-        dialog, server = make(dataset(size_z=1), stack(size_z=1, sharp=0))
-        assert not dialog.projection_box.isVisibleTo(dialog)
-        assert dialog.sample.picture.image is not None
-        assert create(qtbot, dialog, server).config.projection is None
-
-    def test_a_brightfield_stack_starts_on_focus_and_redraws(self, qtbot, make):
-        pixels = stack(sharp=3)
-        dialog, server = make(dataset(), pixels)
-        assert dialog.projection["focus"].isChecked()
-        assert "slice 4 of 5" in dialog.sample.caption.text()
-        sharpest = sample.for_screen(project(pixels[0, 0], "focus"))
-        assert shown(dialog) == np.repeat(sharpest[..., None], 3, 2).tobytes()
-        before = shown(dialog)
-        dialog.projection["max"].click()
-        assert shown(dialog) != before
-        assert "slice" not in dialog.sample.caption.text()
-        assert create(qtbot, dialog, server).config.projection == "max"
-
-    def test_the_projection_follows_the_channel_until_chosen(self, qtbot, make):
-        dialog, _ = make(dataset())
-        dialog.draw_on.setCurrentIndex(1)  # GFP
-        assert dialog.projection["max"].isChecked()
-        dialog.projection["min"].click()
-        dialog.draw_on.setCurrentIndex(0)
-        assert dialog.projection["min"].isChecked()
-
-    def test_the_projection_is_chosen_with_the_arrow_keys(self, qtbot, make):
-        dialog, _ = make(dataset())
-        before = shown(dialog)
-        focus = dialog.projection["focus"]
-        assert focus.focusPolicy() & Qt.FocusPolicy.TabFocus
-        focus.setFocus()
-        qtbot.keyClick(focus, Qt.Key.Key_Right)
-        assert dialog.form().projection == "max"
-        assert shown(dialog) != before
-
-    def test_every_projection_is_pictured_on_its_button(self, make):
-        dialog, _ = make(dataset())
-        size = new_set.PICTURE
-        pictures = {
-            how: button.icon().pixmap(size).toImage()
-            for how, button in dialog.projection.items()
-        }
-        assert all(not picture.isNull() for picture in pictures.values())
-        assert pictures["focus"] != pictures["max"] != pictures["min"]
-        dialog.draw_on.setCurrentIndex(1)  # not read yet: no picture of the other one
-        assert dialog.projection["max"].icon().pixmap(size).toImage() != pictures["max"]
-
-    def test_another_image_is_a_picked_one_of_another_condition(self, qtbot, make):
-        dialog, server = make(plate(n_wells=24, size_z=5))
-        picked = dialog.pick.plan.assignment
-        seen = []
-        for _ in range(3):
-            qtbot.waitUntil(lambda: dialog.sample.stack(0) is not None, timeout=5000)
-            seen.append(dialog.sample.caption.text())
-            dialog.another.click()
-        assert {drug for drug in DRUGS for text in seen if drug in text} == set(DRUGS)
-        assert {f"omero:image:{read[1]}" for read in server.source.reads} <= set(picked)
-
-    @pytest.mark.parametrize(
-        ("name", "bright", "how"),
-        [
-            ("Brightfield", None, "focus"),
-            ("TL Phase", False, "focus"),
-            ("BF", None, "focus"),
-            ("GFP", True, "max"),  # its name says it, a full image changes nothing
-            ("Channel 0", True, "focus"),
-            ("0", False, "max"),
-            ("", True, "focus"),
-        ],
-    )
-    def test_starting_projection(self, name, bright, how):
-        assert starting_projection(name, bright) == how
-
-
-class TestChannels:
-    def test_a_channel_on_top_is_shown_and_never_trained_on(self, qtbot, make):
-        dialog, server = make(dataset(channels=("Brightfield", "GFP")))
-        before = shown(dialog)
-        box = dialog.on_top_row.itemAt(0).widget()
-        assert "GFP" in box.text()
-        box.click()
-        # Read on the IO worker, drawn here a moment later.
-        qtbot.waitUntil(lambda: shown(dialog) != before, timeout=5000)
-        assert dialog.sample.stack(1) is not None
-        config = create(qtbot, dialog, server).config
-        assert config.display.context_channels == [1]
-        assert config.training_channels() == [0]
-
-    def test_drawing_on_one_channel_and_learning_from_another(self, make):
-        dialog, _ = make(dataset())
-        dialog.draw_on.setCurrentIndex(1)
-        boxes = [dialog.learn_from_row.itemAt(i).widget() for i in range(2)]
-        assert [b.isChecked() for b in boxes] == [False, True]
-        boxes[0].click()
-        boxes[1].click()
-        config = dialog.form().to_config()
-        assert config.label_channel() == 1 and config.training_channels() == [0]
-
-    def test_images_without_the_channel_are_left_out_as_shown(self, qtbot, make):
-        """Said before the set is made, and the images shown stay the set's."""
-        found, arrays = mixed([(1 if i % 4 == 0 else 2, 1, 1) for i in range(24)])
-        dialog, server = make(found, arrays)
-        dialog.learn.setValue(6)
-        dialog.test.setValue(6)
-        assert "of 24 images" in dialog.count.text()
-        assert "left out" not in dialog.count.text()
-        dialog.draw_on.setCurrentIndex(1)
-        assert "12 of 18 images" in dialog.count.text()
-        assert "6 images without channel GFP are left out." in dialog.count.text()
-        shown = dict(dialog.pick.plan.assignment)
-        with pytest.warns(UserWarning, match="Left out"):
-            ts = create(qtbot, dialog, server)
-        assert {r.image_uri: r.category for r in ts.rows} == shown
-
-    def test_a_channel_on_top_counts_and_the_sample_has_it(self, qtbot, make):
-        dialog, _ = make(*mixed([(1, 1, 1), (2, 1, 1), (2, 1, 1)]))
-        dialog.on_top_row.itemAt(0).widget().click()
-        assert "All 2 images" in dialog.count.text()
-        assert "1 image without channel GFP is left out." in dialog.count.text()
-        qtbot.waitUntil(lambda: dialog.sample.stack(1) is not None, timeout=5000)
-        assert "has no channel" not in dialog.sample.caption.text()
-
-    def test_channels_with_other_names_are_told(self, make):
-        found = dataset(channels=("DAPI", "GFP"))
-        dialog, _ = make(found)
-        assert not dialog.channel_note.isVisibleTo(dialog)
-        found.channels_vary = True
-        dialog._show_found(found)
-        assert dialog.channel_note.isVisibleTo(dialog)
-        assert "channel 1 of every image" in dialog.channel_note.text()
-        dialog.draw_on.setCurrentIndex(1)
-        assert "channel 2 of every image" in dialog.channel_note.text()
-
-
-class TestGroups:
-    @pytest.fixture
-    def groups(self, monkeypatch, make):
-        """The dialog on a server with two groups, working in ``lab`` (1)."""
-        dialog, server = make(dataset(4))
-        now = SimpleNamespace(groupId=1)
-        server.conn.getEventContext.side_effect = lambda: now
-        server.conn.setGroupForSession.side_effect = lambda gid: setattr(
-            now, "groupId", gid
-        )
-        dialog.browser.group.addItem("other lab", 5)
-        return dialog, server, now
-
-    def other_group(self, qtbot, dialog, now):
-        dialog.browser.group.setCurrentIndex(1)
-        dialog.browser._on_group()
-        qtbot.waitUntil(lambda: now.groupId == 5, timeout=5000)
-
-    def test_cancel_goes_back_to_the_group_of_the_window(self, qtbot, groups):
-        dialog, server, now = groups
-        self.other_group(qtbot, dialog, now)
-        dialog.cancel.click()
-        qtbot.waitUntil(lambda: now.groupId == 1, timeout=5000)
-        server.conn.SERVICE_OPTS.setOmeroGroup.assert_called_with("1")
-
-    def test_cancel_while_the_group_is_still_being_switched(self, qtbot, groups):
-        dialog, server, now = groups
-        dialog.browser.group.setCurrentIndex(1)
-        dialog.browser._on_group()
-        dialog.cancel.click()
-        qtbot.waitUntil(
-            lambda: server.conn.SERVICE_OPTS.setOmeroGroup.called, timeout=5000
-        )
-        assert now.groupId == 1
-
-    def test_a_set_that_is_made_keeps_its_group(self, qtbot, groups, window):
-        dialog, server, now = groups
-        self.other_group(qtbot, dialog, now)
-        dialog.browser.pick(7)
-        qtbot.waitUntil(lambda: dialog.found is not None, timeout=5000)
-        create(qtbot, dialog, server)
-        window.io.run(lambda: None, lambda _: None, lambda _: None).result(5)
-        assert now.groupId == 5
-
-
-class TestMaking:
-    def test_an_invalid_field_is_named_and_nothing_is_made(self, qtbot, make):
-        dialog, server = make(dataset())
-        dialog.seed.setText("abc")
-        dialog.make.click()
-        assert "Seed" in dialog.message.text.text()
-        dialog.seed.setText("")
-        dialog.name.setText("  ")
-        dialog.make.click()
-        assert "name" in dialog.message.text.text()
-        dialog.name.setText("organoids")
-        dialog.learn.setValue(50)
-        dialog.make.click()
-        assert "only 12 images" in dialog.message.text.text()
-        assert server.created == [] and dialog.isVisible()
-
-    def test_the_criteria_end_up_in_the_methodology(self, qtbot, make):
-        dialog, server = make(dataset())
-        assert dialog.name.text() == "Organoids"  # the container's, to start with
-        dialog.criteria.setPlainText("Every organoid, also at the edge.")
-        ts = create(qtbot, dialog, server)
-        criteria = ts.config.methodology.criteria
-        assert criteria == "Every organoid, also at the edge."
-        assert not dialog.isVisible()
-
-    def test_a_lost_connection_keeps_the_dialog_with_its_choices(self, qtbot, make):
-        dialog, server = make(dataset())
-        dialog.learn.setValue(5)
-        server.error = ConnectionFailed("The connection to OMERO was lost.")
-        dialog.make.click()
-        assert not dialog.make.isEnabled()
-        dialog.reject()  # not halfway: OMERO would keep half a set
-        assert dialog.isVisible()
-        qtbot.waitUntil(lambda: dialog.make.isEnabled(), timeout=5000)
-        assert dialog.message.text.text() == "The connection to OMERO was lost."
-        assert dialog.learn.value() == 5
-
-    def test_enter_in_the_search_field_makes_nothing(self, qtbot, make):
-        dialog, server = make(dataset())
-        dialog.browser.search.setFocus()
-        qtbot.keyClick(dialog.browser.search, Qt.Key.Key_Return)
-        qtbot.keyClick(dialog.learn, Qt.Key.Key_Return)
-        assert not dialog._making and server.created == []
-
-    def test_nothing_picked_makes_nothing(self, qtbot, make):
-        dialog, _ = make(dataset())
-        dialog.browser.list.clearSelection()
-        assert not dialog.make.isEnabled()
-        assert dialog.sample.picture.image is None
-
-
-class TestSampleView:
-    def test_a_slow_stack_never_holds_the_io_worker_or_the_window(
-        self, qtbot, make, window
+@pytest.mark.docker
+@pytest.mark.omero
+class TestOnOmero:
+    def test_a_plate_is_spread_over_what_its_wells_got(
+        self, omero_conn, omero_seed, tmp_path
     ):
-        """One slice per job: another OMERO call gets its turn between two slices."""
-        import threading
+        """Read from a real plate, the plan of the form is the one the core makes."""
+        from omero.gateway import MapAnnotationWrapper
 
-        gate = threading.Event()
-        dialog, server = make(dataset(size_z=5), wait=False)
-        read = server.source.read_plane
+        if omero_seed.plate_id is None:
+            pytest.skip("The test plate could not be imported")
+        plate = omero_conn.getObject("Plate", omero_seed.plate_id)
+        made = []
+        try:
+            for well in plate.listChildren():
+                note = MapAnnotationWrapper(omero_conn)
+                note.setValue([["Drug", "DMSO" if well.row else "Drug A"]])
+                note.save()
+                made.append(note.getId())
+                well.linkAnnotation(note)
+            found = new_set.read_containers(omero_conn, "plate", [plate.getId()])
+            assert [i.uri for i in found.images] == [
+                f"omero:image:{i}" for i in sorted(omero_seed.plate_image_ids)
+            ]
+            assert {i.well for i in found.images} == {"A1", "A2", "B1", "B2"}
+            assert spread_keys(found.wells, found.mihcsme) == ["Drug"]
+            spec = SplitSpec(stratify_by=("Drug",), train_n=1, validate_n=1, test_n=1)
+            seed = pick_images(found.images, spec, 1)
+            config = NewSetForm(
+                container_type="plate",
+                container_ids=[plate.getId()],
+                counts={"training": 1, "validation": 1, "test": 1},
+                stratify_by=["Drug"],
+                seed=str(seed),
+                storage="local",
+            ).to_config()
+            ts = TrainingSet.create(config, omero_conn, home=tmp_path)
+            assert ts.config.split.seed == seed
+            assert {r.well_metadata["Drug"] for r in ts.rows} == {"DMSO", "Drug A"}
+        finally:
+            omero_conn.deleteObjects("Annotation", made, wait=True)
 
-        def slow(image, **kwargs):
-            if len(server.source.reads) >= 2:
-                gate.wait(5)
-            return read(image, **kwargs)
+    def test_the_sizes_of_all_images_are_read(self, omero_conn):
+        """One flat image first, then a stack with more channels."""
+        import ezomero
 
-        server.source.read_plane = slow
-        qtbot.waitUntil(lambda: len(server.source.reads) >= 2, timeout=5000)
-        qtbot.waitUntil(lambda: dialog.sample.picture.image is not None, timeout=5000)
-        assert "reading slice" in dialog.sample.caption.text()
-        others = []
-        reads = server.source.reads
-        window.io.run(lambda: len(reads), others.append, others.append)
-        gate.set()
-        qtbot.waitUntil(lambda: bool(others), timeout=5000)
-        assert others[0] < 5  # it ran before the stack was complete
-        qtbot.waitUntil(lambda: dialog.sample.stack(0) is not None, timeout=5000)
-
-    def test_closing_drops_what_is_still_read(self, qtbot, make, window):
-        dialog, server = make(dataset(size_z=5), wait=False)
-        qtbot.waitUntil(lambda: len(server.source.reads) >= 1, timeout=5000)
-        dialog.reject()
-        after = len(server.source.reads)
-        window.io.run(lambda: None, lambda _: None, lambda _: None).result(5)
-        qtbot.wait(50)
-        assert len(server.source.reads) <= after + 1
-        assert dialog.sample.picture.image is None
+        dataset_id = ezomero.post_dataset(omero_conn, "mixed sizes")
+        try:
+            for name, size_z, size_c in (("flat", 1, 1), ("stack", 4, 2)):
+                planes = (np.zeros((8, 8), np.uint8) for _ in range(size_z * size_c))
+                omero_conn.createImageFromNumpySeq(
+                    planes,
+                    name,
+                    size_z,
+                    size_c,
+                    1,
+                    dataset=omero_conn.getObject("Dataset", dataset_id),
+                )
+            found = new_set.read_containers(omero_conn, "dataset", [dataset_id])
+            assert (found.size_z, found.size_t, len(found.channels)) == (4, 1, 2)
+            assert [found.sizes[i.uri] for i in found.images] == [(1, 1, 1), (2, 4, 1)]
+        finally:
+            omero_conn.deleteObjects(
+                "Dataset", [dataset_id], deleteChildren=True, wait=True
+            )
