@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """How the annotate screen looks: its bars, what floats over the image, and the keys.
 
 :class:`AnnotateView` makes the parts and puts them in place; what they do is up to

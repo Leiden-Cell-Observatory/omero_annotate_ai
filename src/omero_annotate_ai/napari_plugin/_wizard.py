@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """The dock's wizard pieces: find data on OMERO, and the "New training set" form.
 
 The logic behind them (search, channel rows, well filters, form -> config) is in
