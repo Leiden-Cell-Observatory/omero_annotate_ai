@@ -10,6 +10,7 @@ The counts are read again every minute while the page is shown.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,9 +33,13 @@ from qtpy.QtWidgets import (
 )
 
 from .. import claims, rows
+from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
+from ..trainingset import needs_omero
 from .account import AccountButton
+from .explore_cache import count_objects
+from .labels import NameLabel, on_button, wrapped
 from .run_model import outlined_in
 
 if TYPE_CHECKING:
@@ -59,11 +64,32 @@ class Facts:
     rows: Sequence[Row]
     sessions: Sequence[Any]
     claim_hours: float
+    names: dict[str, str] = field(default_factory=dict[str, str])
     checked: frozenset[str] = frozenset()
     """Images whose outlines somebody looked at and left as they were."""
     unchecked: int = 0
     """Images outlined by a model that nobody has looked at."""
-    names: dict[str, str] = field(default_factory=dict[str, str])
+    history: dict[str, Sequence[Event]] = field(
+        default_factory=dict[str, Sequence[Event]]
+    )
+
+
+def known(ts: Any) -> Facts:
+    """The set as this computer knows it, without asking OMERO."""
+    config = ts.config
+    # Copies: a claim changes a row in place, and the page compares with what it shows.
+    units = [r.model_copy() for r in ts.units()]
+    sessions = [s.model_copy() for s in config.sessions]
+    checked = ts.history.checked()
+    return Facts(
+        ts.user,
+        units,
+        sessions,
+        float(config.workflow.claim_hours),
+        checked=frozenset(checked),
+        unchecked=len(rows.unchecked(units, config, checked)),
+        history={r.annotation_id: ts.history.of(r.annotation_id) for r in units},
+    )
 
 
 def read(ts: Any) -> Facts:
@@ -72,22 +98,14 @@ def read(ts: Any) -> Facts:
         ts.refresh(sessions=True)
         if ts.access is None:  # a set made in this run
             ts.access = ts.omero_writes.access(ts.conn, ts.table_id, None)
-    config = ts.config
-    checked = ts.history.checked()
-    facts = Facts(
-        ts.user,
-        ts.units(),
-        config.sessions,
-        float(config.workflow.claim_hours),
-        frozenset(checked),
-        len(rows.unchecked(ts.rows, config, checked)),
-    )
-    if outlined_in(config) is not None:
+    facts = known(ts)
+    if outlined_in(ts.config) is not None:
         facts.names[EXTERNAL_TOOL] = "Copied from the first set"
     if not ts.is_local:
         users = {s.user for s in facts.sessions if s.user}
         users |= {claims.user_of(r.claimed_by) for r in facts.rows if r.claimed_by}
         facts.names |= full_names(ts.conn, sorted(users))
+    count_objects(ts, facts.rows, 0)  # as far as they were counted before
     return facts
 
 
@@ -100,6 +118,23 @@ def count(number: int, noun: str) -> str:
 
 def objects_words(number: int | None) -> str:
     return "objects not counted" if number is None else count(number, "object")
+
+
+def apart_words(pairs: Sequence[tuple[str, str]], *, people: bool = False) -> str:
+    """What :func:`omero_annotate_ai.rows.apart` found, as a warning."""
+    if not pairs:
+        return ""
+    a, b = pairs[0]
+    more = f" (and {count(len(pairs) - 1, 'other pair')})" if len(pairs) > 1 else ""
+    if people:
+        return (
+            f"{a} and {b}{more} outlined no condition in common. A difference between "
+            "them can then also be a difference between the conditions."
+        )
+    return (
+        f"Nobody outlined images in both {a} and {b}{more}. A difference between them "
+        "can then also be a difference between how two people outline."
+    )
 
 
 def when(moment: datetime | None, now: datetime | None = None) -> str:
@@ -118,6 +153,7 @@ def when(moment: datetime | None, now: datetime | None = None) -> str:
 def clock(moment: datetime, now: datetime | None = None) -> str:
     """A moment by day and time, as short as the distance allows."""
     now = now or datetime.now().astimezone()
+    moment = moment.astimezone()  # a claim is stored in UTC
     days = (moment.date() - now.date()).days
     time = f"{moment.hour}:{moment.minute:02}"
     near = {0: f"today {time}", -1: f"yesterday {time}", 1: f"tomorrow {time}"}
@@ -177,22 +213,23 @@ class OverviewPage(QWidget):
         self.facts: Facts | None = None
         self._closed = False
         self._reading = False
+        self._read_at = datetime.now().astimezone()
+        self._failed = False  # the last time
+        self._noun = "image"
 
         top = QFrame()
         top.setProperty("role", "bar-top")
         bar = QHBoxLayout(top)
         bar.setContentsMargins(8, 8, 12, 8)
         self.back = _button("Sets", window.go_home, link=True)
-        name = QLabel(ts.name)
-        name.setProperty("role", "strong")
         self.account = AccountButton(window)
         bar.addWidget(self.back)
-        bar.addWidget(name)
-        bar.addStretch(1)
+        bar.addWidget(NameLabel(ts.name), 1)
         bar.addWidget(self.account)
 
         self.summary = QLabel()
         self.summary.setProperty("role", "title")
+        self.old = _words()
         self.progress = _bar()
         self.outline = _button("Outline images", self.outline_images)
         self.outline.setProperty("primary", "true")
@@ -244,7 +281,7 @@ class OverviewPage(QWidget):
         column = QVBoxLayout(body)
         column.setContentsMargins(48, 28, 48, 24)
         column.setSpacing(12)
-        for widget in (self.summary, self.progress, self.may, self.news):
+        for widget in (self.summary, self.progress, self.old, self.may, self.news):
             column.addWidget(widget)
         column.addLayout(actions)
         column.addSpacing(12)
@@ -288,43 +325,93 @@ class OverviewPage(QWidget):
         self._reading = True
 
         def done(facts: Facts) -> None:
+            self._reading = self._failed = False
+            if self._closed:
+                return
+            self.timer.start()
+            self._read_at = datetime.now().astimezone()
+            self.old.say("")
+            in_use = self.people.isAncestorOf(self.focusWidget() or self)
+            new = facts != self.facts
+            if not new and in_use:
+                return  # nothing new: keep the focus on the button it is on
+            first = self.facts is None
+            self.facts = facts
+            self._show(conditions=new)
+            self._count_objects(facts)
+            if first and self.back.hasFocus() and self.outline.isVisible():
+                self.outline.setFocus()
+
+        def failed(exc: BaseException) -> None:
             self._reading = False
             if self._closed:
                 return
             self.timer.start()
-            in_use = self.people.isAncestorOf(self.focusWidget() or self)
-            if facts == self.facts and in_use:
-                return  # nothing new: keep the focus on the button it is on
-            first = self.facts is None
-            self.facts = facts
-            self._show()
-            if first and self.back.hasFocus() and self.outline.isVisible():
-                self.outline.setFocus()
-
-        def failed(_: BaseException) -> None:
-            self._reading = False
-            self.timer.stop()  # said once, not every minute
-            if not self._closed and self.facts is None:
+            if not self._failed:  # said once, not every minute
+                self.window_.problem(exc, "read the set")
+            self._failed = True
+            if self.facts is None:
                 self.summary.setText("The set could not be read")
+            else:
+                self.old.say(
+                    "The set could not be read again. These numbers are from "
+                    f"{clock(self._read_at)}; it is tried again every minute."
+                )
 
-        self.window_.run_io(lambda: read(self.ts), done, "read the set", failed)
+        self.window_.io.run(lambda: read(self.ts), done, failed)
 
-    def _show(self) -> None:
+    def _count_objects(self, facts: Facts) -> None:
+        """Count what the table does not say in short jobs, then show it."""
+
+        def uncounted() -> int:
+            return sum(r.processed and r.n_objects is None for r in facts.rows)
+
+        missing = uncounted()
+        if not missing:
+            return
+
+        def count_some(left: Sequence[Row]) -> None:
+            # Without a connection it stays uncounted; the next reading says why.
+            self.window_.io.run(
+                lambda: count_objects(self.ts, left), counted, lambda _: None
+            )
+
+        def counted(left: list[Row]) -> None:
+            if self._closed or self.facts is not facts:
+                return
+            if left:
+                count_some(left)
+            elif uncounted() < missing:  # some outlines are in no place to count
+                self._show()
+
+        count_some(facts.rows)
+
+    def _count(self, number: int) -> str:
+        """'3 images', or parts of images."""
+        return count(number, self._noun)
+
+    def _show(self, *, conditions: bool = True) -> None:
+        """Show the facts; the ``conditions`` only when they changed (a plate has
+        hundreds), the rest also because "5 minutes ago" does not stay true."""
         facts = self.facts
         if facts is None:
             return
         (total,) = rows.by_condition(facts.rows, "") or [Tally("", 0, 0, 0)]
+        self._noun = rows.unit_noun(facts.rows)
+        images = len({r.image_uri for r in facts.rows})
+        of_images = f" of {count(images, 'image')}" if self._noun != "image" else ""
         self.summary.setText(
-            f"{total.done} of {count(total.images, 'image')} done, "
+            f"{total.done} of {self._count(total.images)}{of_images} done, "
             f"{objects_words(total.objects)}"
             + (f", {facts.unchecked} not checked" if facts.unchecked else "")
         )
         self.progress.setMaximum(max(total.images, 1))
         self.progress.setValue(total.done)
-        self.may.say(access_words(self.ts.access), muted=not self.ts.read_only)
+        self.may.say(access_words(self.ts.access), muted=self.ts.may_write)
         self.news.say(self._news(facts))
         self._show_actions(facts)
-        self._show_conditions(facts)
+        if conditions:
+            self._show_conditions(facts)
         self._show_people(facts)
 
     def _name(self, user: str) -> str:
@@ -333,14 +420,16 @@ class OverviewPage(QWidget):
         return self.facts.names.get(user, user) if self.facts else user
 
     def _show_actions(self, facts: Facts) -> None:
-        may_write = not self.ts.read_only
+        may_write = self.ts.may_write
         self.outline.setVisible(may_write and bool(self._open_images(facts)))
         others = self.others_images()
         self.check_others.setText(f"Check outlines of others ({len(others)})")
         self.check_others.setVisible(may_write and bool(others))
         drawn = any(r.processed and not r.excluded for r in facts.rows)
         self.check_all.setVisible(may_write and drawn)
-        self.note.setVisible(may_write and self._my_session(facts) is not None)
+        self.note.setVisible(
+            not self.ts.read_only and self._my_session(facts) is not None
+        )
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -378,11 +467,9 @@ class OverviewPage(QWidget):
             return ""
         parts: list[str] = []
         for entry in rows.since(facts.rows, facts.sessions, facts.user, moment):
-            did = (
-                [f"outlined {count(entry.outlined, 'image')}"] if entry.outlined else []
-            )
+            did = [f"outlined {self._count(entry.outlined)}"] if entry.outlined else []
             if entry.corrected:
-                did.append(f"corrected {count(entry.corrected, 'image')}")
+                did.append(f"corrected {self._count(entry.corrected)}")
             name = self._name(entry.name)
             text = f"{name} {' and '.join(did)}" if did else name
             parts.append(text + (f", and wrote: “{entry.note}”" if entry.note else ""))
@@ -392,27 +479,37 @@ class OverviewPage(QWidget):
 
     def _show_conditions(self, facts: Facts) -> None:
         key = self.key.currentText()
+        self.conditions.hide()  # or Qt lays out all rows again for each cell
         self.conditions.clear()
+        drawers: dict[str, Counter[str]] = {}
+        for r in facts.rows:
+            if r.processed and not r.excluded:
+                who = self._name(rows.drawn_by(r, facts.sessions))
+                drawers.setdefault(rows.condition(r, key), Counter())[who] += 1
         for tally in rows.by_condition(facts.rows, key):
-            who: dict[str, int] = {}
-            for r in facts.rows:
-                if (
-                    r.processed
-                    and not r.excluded
-                    and rows.condition(r, key) == tally.name
-                ):
-                    name = self._name(rows.drawn_by(r, facts.sessions))
-                    who[name] = who.get(name, 0) + 1
             bar = _bar()
             bar.setMaximum(tally.images)
             bar.setValue(tally.done)
             self.conditions.add(
-                _strong(tally.name),
+                NameLabel(tally.name),
                 bar,
-                QLabel(f"{tally.done} of {count(tally.images, 'image')}"),
+                QLabel(f"{tally.done} of {self._count(tally.images)}"),
                 QLabel(objects_words(tally.objects) if tally.done else ""),
-                _muted(", ".join(f"{n} {c}" for n, c in who.items())),
+                NameLabel(
+                    ", ".join(
+                        f"{n} {c}" for n, c in drawers.get(tally.name, {}).items()
+                    ),
+                    "muted",
+                ),
             )
+        omero = self.ts.config.omero
+        plates = len(omero.get_all_container_ids()) > 1
+        if key == "well" and (omero.container_type == "screen" or plates):
+            self.conditions.add_note(
+                "Wells with the same name on different plates are counted together.",
+                None,
+            )
+        self.conditions.show()
         self._show_warning(facts, key)
 
     def _show_warning(self, facts: Facts, key: str) -> None:
@@ -420,17 +517,10 @@ class OverviewPage(QWidget):
         pairs = rows.apart(facts.rows, facts.sessions, key) if key else []
         self._balance_ids: list[str] = []
         self.balance.hide()
-        if not pairs:
-            self.warning.say("")
+        self.warning.say(apart_words(pairs))
+        if not pairs or not self.ts.may_write:
             return
         a, b = pairs[0]
-        more = f" (and {count(len(pairs) - 1, 'other pair')})" if len(pairs) > 1 else ""
-        self.warning.say(
-            f"Nobody outlined images in both {a} and {b}{more}. A difference between "
-            "them can then also be a difference between how two people outline."
-        )
-        if self.ts.read_only:
-            return
         mine = {
             rows.condition(r, key)
             for r in facts.rows
@@ -446,7 +536,7 @@ class OverviewPage(QWidget):
             ]
             if ids:
                 self._balance_ids = ids
-                self.balance.setText(f"Outline images of {name} next")
+                self.balance.setText(f"Outline images of {on_button(name)} next")
                 self.balance.show()
                 return
 
@@ -455,13 +545,11 @@ class OverviewPage(QWidget):
         people = rows.by_person(facts.rows, facts.sessions, facts.claim_hours)
         for person in people:
             self.people.add(
-                _strong(self._name(person.name)),
-                QLabel(f"{count(person.done, 'image')} done"),
+                NameLabel(self._name(person.name)),
+                QLabel(f"{self._count(person.done)} done"),
                 QLabel(objects_words(person.objects) if person.done else ""),
                 _muted(when(person.last_active)),
-                QLabel(
-                    f"working on {count(person.now, 'image')}" if person.now else ""
-                ),
+                QLabel(f"working on {self._count(person.now)}" if person.now else ""),
             )
             self._show_claims(person, facts)
         if not people:
@@ -475,12 +563,12 @@ class OverviewPage(QWidget):
         one = person.now == 1
         if person.now and mine:
             said.append(
-                f"You hold {count(person.now, 'image')} on another computer or in "
+                f"You hold {self._count(person.now)} on another computer or in "
                 f"another window, until {until}. Once freed, the first outline "
                 "saved counts; the other computer does not overwrite it."
             )
         elif person.now:
-            what = "this image" if one else f"these {person.now} images"
+            what = f"this {self._noun}" if one else f"these {self._count(person.now)}"
             said.append(
                 f"Nobody else gets {what} now. {'It comes' if one else 'They come'} "
                 f"free when {self._name(person.name)} saves {'it' if one else 'them'} "
@@ -488,7 +576,7 @@ class OverviewPage(QWidget):
             )
         if person.stale:
             said.append(
-                f"{count(person.stale, 'image')} left open more than "
+                f"{self._count(person.stale)} left open more than "
                 f"{facts.claim_hours:g} hours ago, probably by accident."
             )
         if not said:
@@ -497,7 +585,7 @@ class OverviewPage(QWidget):
         if (person.stale or mine) and not self.ts.read_only:
             free = person.stale + (person.now if mine else 0)
             button = _button(
-                "Free this image" if free == 1 else "Free these images",
+                f"Free this {self._noun}" if free == 1 else f"Free these {self._noun}s",
                 lambda: self.free_images(person.name),
             )
         self.people.add_note(" ".join(said), button)
@@ -529,9 +617,9 @@ class OverviewPage(QWidget):
         def done(freed: list[str]) -> None:
             if not self._closed:
                 self.window_.say(
-                    f"{count(len(freed), 'image')} can be outlined again."
+                    f"{self._count(len(freed))} can be outlined again."
                     if freed
-                    else "Somebody took these images meanwhile; nothing was freed."
+                    else f"Somebody took these {self._noun}s meanwhile; nothing was freed."
                 )
                 self.refresh()
 
@@ -564,12 +652,12 @@ class OverviewPage(QWidget):
     # --- window hooks -------------------------------------------------------------------
 
     def connection_changed(self) -> None:
-        """Another user or group may not see this set: back to the list, unless it is
-        only on this computer."""
-        if self.ts.is_local:
-            self.account.refresh()
-        else:
+        """Another user or group may not see this set, and its images are read with
+        the old connection: back to the list, unless it is all on this computer."""
+        if needs_omero(self.ts.config):
             self.window_.go_home()
+        else:
+            self.account.refresh()
 
     def close_page(self) -> None:
         self._closed = True
@@ -601,10 +689,7 @@ def _strong(text: str) -> QLabel:
 
 
 def _muted(text: str) -> QLabel:
-    label = QLabel(text)
-    label.setProperty("role", "muted")
-    label.setWordWrap(True)
-    return label
+    return wrapped(text, "muted")
 
 
 def _heading(text: str) -> QHBoxLayout:
@@ -619,7 +704,9 @@ class _words(QLabel):  # noqa: N801 - used like the functions above
 
     def __init__(self) -> None:
         super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setWordWrap(True)
+        self.setMinimumWidth(1)  # a long name in it does not widen the window
         self.hide()
 
     def say(self, text: str, *, muted: bool = True) -> None:

@@ -1,6 +1,7 @@
 """Who drew, changed and checked each outline, and the outlines there were before."""
 
 import csv
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -8,11 +9,18 @@ import numpy as np
 import pytest
 import tifffile
 
-from omero_annotate_ai import claims
+from omero_annotate_ai import bundle, claims, history
 from omero_annotate_ai.annotators import ScriptedAnnotator
 from omero_annotate_ai.bundle import pixel_digest
-from omero_annotate_ai.errors import TableWriteError
-from omero_annotate_ai.history import BY_HAND, Event, from_records, in_words
+from omero_annotate_ai.errors import IntegrityError, TableWriteError
+from omero_annotate_ai.history import (
+    BY_HAND,
+    Event,
+    from_records,
+    in_words,
+    read_file,
+)
+from omero_annotate_ai.rows import EXTERNAL_TOOL
 from omero_annotate_ai.trainingset import TrainingSet
 from tests.fakes import (
     Crash,
@@ -180,6 +188,67 @@ class TestEvents:
             == "Changed by ben on 3 March 2027, first drawn by Anna Visser"
         )
         assert in_words([event("drawn", "anna", "")]) == "Drawn by anna"
+        checked = event("checked", "cleo", "2027-03-04T10:00:00+00:00")
+        assert in_words([drawn, changed, checked]) == (
+            "Checked by cleo on 4 March 2027, changed by ben, first drawn by anna"
+        )
+        elsewhere = replace(drawn, tool=EXTERNAL_TOOL)
+        assert in_words([elsewhere]) == "Brought in by anna on 1 February 2027"
+
+
+class TestWhatOthersWrote:
+    """Everybody in an OMERO group can write the table of events."""
+
+    @pytest.mark.parametrize(
+        "wrong",
+        [
+            {"annotation_id": "../../elsewhere"},
+            {"mask": "../../../elsewhere"},
+            {"mask": "a" * 63},
+            {"action": "deleted"},
+            {"time": "yesterday"},
+            {"session": float("inf")},
+        ],
+    )
+    def test_what_is_no_event_is_left_out(self, tmp_path, wrong):
+        ts, source, omero = make(tmp_path)
+        annotate(ts)
+        (sound,) = omero.history[ts.table_id]
+        omero.history[ts.table_id].append({**sound, "session": 9, **wrong})
+        again = reopen(ts, source, omero, home=tmp_path / "other")
+        assert [e.session for e in again.history.events] == [1]
+        assert list((tmp_path).glob("**/elsewhere*")) == []
+
+    def test_a_damaged_file_gives_what_can_be_read(self, tmp_path, monkeypatch):
+        ts, source, omero = make(tmp_path, "local")
+        annotate(ts)
+        path = ts.bundle_dir / "history.csv"
+        with path.open("ab") as file:
+            file.write(b"\xff" + b"x" * 200_000 + b"\n")
+        assert len(read_file(ts.bundle_dir)) == 1
+        monkeypatch.setattr(history, "MOST_BYTES", 1000)
+        assert read_file(ts.bundle_dir) == []
+
+    def test_a_file_too_large_for_the_image_is_not_unfolded(self, two, monkeypatch):
+        anna, ben, omero, _ = two
+        unit = anna.rows[0].annotation_id
+        first = anna.history.of(unit)[0].mask
+        correct(anna, 7)
+        kept = next(iter(omero.retired))
+        monkeypatch.setattr(bundle, "_ALWAYS_FINE", 1)
+        download = omero.download_label
+
+        def checked(conn, label_id, most):
+            if label_id != kept:
+                raise IntegrityError("holds too many pixels")
+            return download(conn, label_id, most)
+
+        monkeypatch.setattr(omero, "download_label", checked)
+        ben.refresh(sessions=True)
+        omero.retired[99] = ben.table_id
+        omero.labels[99] = omero.labels[kept]
+        assert pixel_digest(ben.history.mask(unit, first)) == first
+        assert ben.history.mask("../" + unit, first) is None
 
 
 class TestInterrupted:

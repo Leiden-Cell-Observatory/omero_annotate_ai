@@ -34,11 +34,18 @@ from ..errors import IntegrityError, RemoteError
 from ..processing.model_record import ModelInfo, file_sha256
 from . import tracking_table
 from ._untyped import omero_model, omero_rtypes
-from .omero_functions import MODELS_NS, _table_containers, find_model_files
+from .omero_functions import (
+    MODELS_NS,
+    _delete_and_wait,
+    _table_containers,
+    find_model_files,
+)
 
 __all__ = [
     "ModelInfo",
     "attach",
+    "delete",
+    "delete_local",
     "fetch",
     "list_models",
     "local_models",
@@ -188,6 +195,16 @@ def fetch(
     return target
 
 
+def delete(conn: Any, table_id: int, info: ModelInfo) -> None:
+    """Delete a model and its record from OMERO."""
+    names = _files_of(info)
+    with _group_of(conn, table_id):
+        files = find_model_files(conn, table_id)
+        ids = [i for i, name in files.items() if name in names]
+        if ids:
+            _delete_and_wait(conn, "Annotation", ids)
+
+
 # --- on disk --------------------------------------------------------------------
 
 
@@ -225,12 +242,23 @@ def local_models(folder: Path) -> list[ModelInfo]:
     return sorted(models, key=lambda m: m.created, reverse=True)
 
 
+def _files_of(info: ModelInfo) -> tuple[str, ...]:
+    name = info.file_name
+    return name, f"{name}.json", f"{name}{FOUND}"
+
+
 def _write_found(path: Path, found: Mapping[str, np.ndarray]) -> None:
     with zipfile.ZipFile(path, "w") as archive:
         for annotation_id, labels in found.items():
             image = io.BytesIO()
             tifffile.imwrite(image, labels, compression="zlib")
             archive.writestr(f"{annotation_id}.tif", image.getvalue())
+
+
+def delete_local(folder: Path, info: ModelInfo) -> None:
+    """Delete a model and its record from ``folder``, if they are there."""
+    for name in _files_of(info):
+        (folder / name).unlink(missing_ok=True)
 
 
 def _write_record(target: Path, info: ModelInfo) -> None:

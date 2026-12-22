@@ -63,8 +63,25 @@ class ConnectionFailed(OmeroAnnotateAIError):
 
 
 class NoWriteAccess(OmeroAnnotateAIError):
-    """The OMERO user may look at the training set but not change it."""
+    """The training set can only be looked at: its OMERO user may not change it, or it
+    was opened with ``read_only=True``."""
 
 
 class InvalidTrainingData(OmeroAnnotateAIError, ValueError):
     """A training-data folder is missing a split, has unpaired files, or mismatched shapes."""
+
+
+class WrongServer(ConfigError):
+    """The training set is on another OMERO server than the one logged in to.
+
+    ``host`` is the address it was made at (None: not recorded).
+    """
+
+    def __init__(self, name: str, host: str | None) -> None:
+        self.host = host
+        super().__init__(
+            f"{name} belongs to the OMERO server {host}. Log in there to open it."
+            if host
+            else f"The images of {name} are not on this OMERO server, or in a group "
+            "you cannot see. Log in to the server it was made on to open it."
+        )

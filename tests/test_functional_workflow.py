@@ -1523,6 +1523,41 @@ def end_session(params, session_key: str) -> None:
     other.close(hard=True)
 
 
+class TestCheckedServer:
+    """The app's check of the server, against OMERO's own self-signed certificate."""
+
+    def test_remembered_then_refused_when_it_changes(
+        self, docker_omero_server, monkeypatch
+    ):
+        from omero_annotate_ai.omero import certificates
+        from omero_annotate_ai.omero.simple_connection import (
+            SimpleOMEROConnection,
+            ensure_connected,
+        )
+
+        p = docker_omero_server
+        host, port = p["host"], p["port"]
+        monkeypatch.setattr(certificates, "_required", True)
+
+        def connect():
+            return SimpleOMEROConnection().connect(
+                host, p["user"], p["password"], port=port, verbose=False
+            )
+
+        conn = connect()
+        assert conn.getUser().getName() == p["user"]
+        assert "nobody can check" in certificates.note(host, port)
+        drop_network(conn)
+        ensure_connected(conn)
+        assert conn.getUser().getName() == p["user"]
+        conn.close()
+
+        address = certificates.address_of(host, port)
+        certificates.trust(certificates.CertificateChanged(address, "ab" * 32))
+        with pytest.raises(certificates.CertificateChanged):
+            connect()
+
+
 class TestReconnect:
     """A dropped connection is restored (pins omero-py's BlitzGateway internals)."""
 

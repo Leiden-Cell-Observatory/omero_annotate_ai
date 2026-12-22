@@ -20,6 +20,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
 from . import claims
+from .errors import UnsupportedTableError
 from .planning import ImageIdentity, Unit
 from .sources.uri import omero_uri
 
@@ -280,7 +281,7 @@ def _int(row: Any, key: str, default: int) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return default
 
 
@@ -305,7 +306,7 @@ def _id(value: Any) -> int | None:
         return None
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return None if parsed in (OMERO_ID_UNSET, -1) else parsed
 
@@ -385,12 +386,30 @@ def new_table_frame(rows: Sequence[Row]) -> pd.DataFrame:
     return frame.drop(columns=["projection", "n_objects"])
 
 
+UNIT_ID = re.compile("[A-Za-z0-9_-]+")
+"""What a unit's id can look like: it becomes a file name."""
+
+
+def _checked_id(row: Any) -> str:
+    """The unit's id: it becomes a file name, and everybody in an OMERO group can
+    write the table, so it must not lead out of the set's folder."""
+    found = _str(row, "annotation_id")
+    if not UNIT_ID.fullmatch(found):
+        raise UnsupportedTableError(
+            f"This training set is not opened: its table names an image {found[:60]!r}, "
+            "which could write files outside the set's folder. Ask the owner of the "
+            "set who changed its table."
+        )
+    return found
+
+
 def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
     """The rows of a tracking table (OMERO or CSV).
 
     Raises:
         ValueError: The table has no ``annotation_id`` column (tables written before
             0.5.0 are not supported).
+        UnsupportedTableError: An ``annotation_id`` cannot be a file name.
     """
     if frame is None or len(frame) == 0:
         return []
@@ -407,7 +426,7 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 image_id=_id(row.get("image_id")),
                 image_uri=_str(row, "image_uri"),
                 image_name=_str(row, "image_name"),
-                annotation_id=_str(row, "annotation_id"),
+                annotation_id=_checked_id(row),
                 level=_int(row, "level", 0),
                 well=_str(row, "well"),
                 field=_str(row, "field"),
@@ -507,6 +526,12 @@ def _split_level(rows: Iterable[Row], key: Callable[[Row], str]) -> dict[str, An
         },
         "spanning_splits": sorted(k for k, s in splits.items() if len(s) > 1),
     }
+
+
+def unit_noun(rows: Sequence[Row]) -> str:
+    """What to call a unit: "image", or "part" when an image has several (timepoints,
+    slices or patches), so nobody takes their number for that of the images."""
+    return "part" if len({r.image_uri for r in rows}) < len(rows) else "image"
 
 
 def split_report(
@@ -641,7 +666,7 @@ def as_moment(text: datetime | str | None) -> datetime | None:
         return (
             text if isinstance(text, datetime) else datetime.fromisoformat(text)
         ).astimezone()
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -668,12 +693,12 @@ def by_condition(rows: Sequence[Row], key: str) -> list[Tally]:
         groups.setdefault(condition(row, key), []).append(row)
     return [
         Tally(name, len(group), sum(r.processed for r in group), _objects(group))
-        for name, group in sorted(groups.items(), key=lambda item: _counting(item[0]))
+        for name, group in sorted(groups.items(), key=lambda item: natural(item[0]))
     ]
 
 
-def _counting(name: str) -> list[tuple[int, float, str]]:
-    """Sort key that compares the numbers in a name as numbers."""
+def natural(name: str) -> list[tuple[int, float, str]]:
+    """Sort key that compares the numbers in a name as numbers (B2 before B10)."""
     parts = re.split(r"(\d+(?:\.\d+)?)", name.lower())
     return [(0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts)]
 
@@ -769,18 +794,24 @@ def apart(
     sessions: Sequence[SessionRecord],
     key: str,
     at_least: int = 3,
+    *,
+    people: bool = False,
 ) -> list[tuple[str, str]]:
-    """Pairs of conditions in which nobody outlined images of both.
+    """Pairs of conditions in which nobody outlined images of both; with ``people``,
+    pairs of people who outlined no condition in common.
 
-    Comparing such a pair compares two people as much as two conditions. Conditions
-    with fewer than ``at_least`` outlined images are left out: too early to tell.
+    Comparing such a pair compares two people as much as two conditions. Those with
+    fewer than ``at_least`` outlined images are left out: too early to tell.
     """
-    drawers: dict[str, list[str]] = {}
+    met: dict[str, list[str]] = {}
     for row in rows:
         if row.processed and not row.excluded:
-            who = drawn_by(row, sessions)
-            drawers.setdefault(condition(row, key), []).append(who)
-    enough = {name: set(who) for name, who in drawers.items() if len(who) >= at_least}
+            where, who = condition(row, key), drawn_by(row, sessions)
+            name, other = (who, where) if people else (where, who)
+            met.setdefault(name, []).append(other)
+    enough = {
+        name: set(others) for name, others in met.items() if len(others) >= at_least
+    }
     return [(a, b) for a, b in combinations(enough, 2) if not enough[a] & enough[b]]
 
 

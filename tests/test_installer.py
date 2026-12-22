@@ -567,6 +567,45 @@ class TestMenuAndUninstall:
         assert "already has a folder python" in done.stderr
         assert [p.name for p in tmp_path.iterdir()] == ["python"]
 
+    @pytest.fixture
+    def released(self, tmp_path):
+        """install.sh as attached to a release, a stand-in for curl that hands out
+        ``bundle.tar.gz``, and a current folder with a planted installer."""
+        here = tmp_path / "downloads"
+        (here / "installer").mkdir(parents=True)
+        (here / "installer" / "install.py").write_text("planted")
+        (here / "installer" / "uv.lock").write_text("planted")
+        bundle = tmp_path / "bundle.tar.gz"
+        bundle.write_bytes(b"not the bundle of the release")
+        (tmp_path / "bin").mkdir()
+        curl = tmp_path / "bin" / "curl"
+        curl.write_text(
+            f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "{bundle}" "$2"\n'
+        )
+        curl.chmod(0o755)
+        shell = (ROOT / "install.sh").read_text("utf-8")
+        shell = shell.replace('RELEASE=""', 'RELEASE="app-v9"', 1)
+        return here, shell.replace('RELEASE_SUM=""', f'RELEASE_SUM="{"0" * 64}"', 1)
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="install.sh")
+    def test_piped_it_takes_the_checked_release_not_the_current_folder(
+        self, tmp_path, released
+    ):
+        here, shell = released
+        target = tmp_path / "target"
+        done = subprocess.run(
+            ["sh", "-s", "--", "--target", str(target)],
+            input=shell,
+            cwd=here,
+            env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path)},
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == 1
+        assert "Downloading OMERO Annotate app-v9" in done.stdout
+        assert "installer.tar.gz is damaged" in done.stderr
+        assert not (target / "setup").exists()
+
     def test_weights_are_readable_for_everybody(self, tmp_path):
         weights = tmp_path / "cellpose4" / "cpsam_v2"
         weights.parent.mkdir()
@@ -599,6 +638,20 @@ class TestLockedVersions:
         torch = {p["version"] for p in packages if p["name"] == "torch"}
         for build in ("cpu", "cu126", "cu130", "rocm7.2"):
             assert f"2.14.1+{build}" in torch
+
+    def test_training_elsewhere_uses_the_same_versions(self):
+        pytest.importorskip("qtpy")
+        from omero_annotate_ai.app.training import _PACKAGES
+
+        lock = tomllib.loads((ROOT / "installer/uv.lock").read_text("utf-8"))
+        locked = {f"{p['name']}=={p.get('version')}" for p in lock["package"]}
+        assert set(_PACKAGES) - {"tifffile"} <= locked
+
+    def test_the_windows_setup_removes_only_folders_it_checked(self):
+        inno = (ROOT / "installer/OMEROAnnotate.iss").read_text("utf-8")
+        removed = re.findall(r'^Type: filesandordirs; Name: "{app}\\(\w+)"', inno, re.M)
+        checked = re.findall(r"Occupied\('(\w+)'\)", inno)
+        assert removed and sorted(removed) == sorted(checked)
 
     def test_the_scripts_agree_on_python_and_uv(self):
         shell = (ROOT / "install.sh").read_text("utf-8")

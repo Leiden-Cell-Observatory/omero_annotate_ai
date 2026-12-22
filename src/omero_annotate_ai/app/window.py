@@ -9,18 +9,20 @@ window to go elsewhere (:meth:`MainWindow.open_set`, :meth:`MainWindow.go_home`,
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 from collections.abc import Callable
+from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
+import Ice
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -30,16 +32,29 @@ from qtpy.QtWidgets import (
 )
 
 from ..bundle import home_dir
-from ..errors import ConnectionFailed, OmeroAnnotateAIError
-from ..napari_plugin._workers import Worker
+from ..core.annotation_config import AnnotationConfig
+from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
+from ..napari_plugin._workers import Worker, is_gone
 from . import theme
 from .background import Background, JobLine
+from .explore_data import View
+from .labels import wrapped
 from .models import ModelError, ModelWorkers
 from .run_model import outlined_in
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "OMERO Annotate"
+CLOSE_SECONDS = 15
+"""How long a closed (hidden) window waits for what OMERO is still saving. An upload
+takes a second or two; one cut off here is repaired when the set is opened again."""
+SLOW_SECONDS = 10
+"""When a call to OMERO that still runs is mentioned: one that hangs never fails."""
+LOOK_MS = 1000
+WAITING = (
+    f"Still waiting for OMERO, for more than {SLOW_SECONDS} seconds now. If this goes "
+    "on, check the network."
+)
 Ref = int | Path
 """A training set as the core opens it: a tracking-table ID or a set folder."""
 
@@ -51,6 +66,11 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     if isinstance(exc, ModelError):
         return str(exc), exc.details or details
     if isinstance(exc, ConnectionFailed):
+        if _no_answer(exc):
+            return (
+                "The OMERO server does not answer. Check its address and the network.",
+                details,
+            )
         return (
             str(exc).splitlines()[0]
             or "The connection to OMERO failed. Check the network and log in again.",
@@ -66,6 +86,15 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     )
 
 
+def _no_answer(exc: BaseException | None) -> bool:
+    """Whether the network is behind ``exc``: OMERO's own library names only that."""
+    while exc is not None:
+        if isinstance(exc, Ice.LocalException):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 class MessageLine(QFrame):
     """One line at the bottom of the window; *Copy details* when there are any."""
 
@@ -74,8 +103,7 @@ class MessageLine(QFrame):
         self.setProperty("role", "bar-bottom")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 4, 8, 4)
-        self.text = QLabel()
-        self.text.setWordWrap(True)
+        self.text = wrapped()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.copy = QPushButton("Copy details")
         self.copy.setProperty("role", "link")
@@ -117,7 +145,10 @@ class MessageLine(QFrame):
         if clipboard is not None:
             clipboard.setText(self.details)
         self.copy.setText("Copied")
-        QTimer.singleShot(1500, lambda: self.copy.setText("Copy details"))
+        QTimer.singleShot(1500, self._copy_again)  # a method: not called once deleted
+
+    def _copy_again(self) -> None:
+        self.copy.setText("Copy details")
 
 
 class MainWindow(QMainWindow):
@@ -135,9 +166,14 @@ class MainWindow(QMainWindow):
         self.models = models if models is not None else ModelWorkers()
         self.conn: Any = None
         self.server = ""  # "user @ host" of the connection
+        self._opening = False
+        self.explored: dict[Path, View] = {}
+        """What was chosen on the explore page, per set folder."""
         self._closing = False
         self._closed = False
         self.job: Background | None = None  # what goes on whatever page is shown
+        self.unfinished = False
+        """After closing: a call to OMERO or a model never ended (see ``__main__``)."""
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -151,6 +187,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.message)
         self.setCentralWidget(central)
         self.resize(1240, 800)
+        self._look = QTimer(self)
+        self._look.setInterval(LOOK_MS)
+        self._look.timeout.connect(self._say_if_slow)
+        self._look.start()
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=self.toggle_theme)
 
     # --- pages ------------------------------------------------------------------
@@ -186,38 +226,75 @@ class MainWindow(QMainWindow):
         *,
         review: bool = False,
         ids: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
+        back: Callable[[], None] | None = None,
         go_on: bool = False,
     ) -> None:
         """Open a set (repairing what an interrupted run left), then annotate it. A set
         over all images opens on the page of its run; ``go_on`` continues that."""
-        running = getattr(self.job, "target", None)
-        if running is not None and ref in (running.table_id, running.bundle_dir):
-            self.run_model(running)  # opened again, its session would be ended
+        if (running := self._running(ref)) is not None:
+            self.run_model(running)
             return
-        if isinstance(ref, int) and self.conn is None:
-            self.log_in(lambda: self.open_set(ref, review=review, ids=ids, go_on=go_on))
-            return
-        from ..trainingset import TrainingSet
-        from .account import enter_group_of
 
-        conn, home = self.conn, self.home
-        self.say("Opening the set, and repairing it if a run was interrupted")
-
-        def open_it() -> TrainingSet:
-            if isinstance(ref, int):
-                enter_group_of(conn, ref)
-            return TrainingSet.open(ref, conn, home=home)
-
-        def opened(ts: TrainingSet) -> None:
-            self.message.clear()
-            if outlined_in(ts.config) is not None:
+        def opened(ts: Any) -> None:
+            if outlined_in(ts.config) is not None and not (review or ids):
                 self.run_model(ts, go_on=go_on)
             elif ts.read_only:  # the overview says what is possible, before any work
                 self.overview(ts)
             else:
-                self.annotate(ts, review=review, ids=ids)
+                self.annotate(ts, review=review, ids=ids, at=at, back=back)
 
-        self.run_io(open_it, opened, "open the set")
+        self._open(
+            ref, opened, "Opening the set, and repairing it if a run was interrupted"
+        )
+
+    def _running(self, ref: Ref) -> Any:
+        """The set a run goes on in, if ``ref`` is that one: opening it again would end
+        the session of the run."""
+        target = getattr(self.job, "target", None)
+        mine = target is not None and ref == _ref(target)
+        return target if mine else None
+
+    def explore_set(self, ref: Ref) -> None:
+        """Look through a set without repairing it or writing anything to it."""
+        self._open(ref, self.explore, "Opening the set", read_only=True)
+
+    def _open(
+        self,
+        ref: Ref,
+        then: Callable[[Any], None],
+        words: str,
+        read_only: bool = False,
+    ) -> None:
+        if isinstance(ref, int) and self.conn is None:
+            self.log_in(lambda: self._open(ref, then, words, read_only))
+            return
+        if self._opening:  # a double-click asks twice
+            return
+        from ..trainingset import TrainingSet, needs_omero
+        from .account import enter_group_of
+
+        conn, home = self.conn, self.home
+        self._opening = True
+        self.say(words)
+
+        def open_it() -> TrainingSet:
+            enter_group_of(conn, ref)
+            return TrainingSet.open(ref, conn, home=home, read_only=read_only)
+
+        def opened(ts: TrainingSet) -> None:
+            self._opening = False
+            self.message.clear()
+            if self.conn is not conn and needs_omero(ts.config):
+                return  # logged out meanwhile: it could not read an image
+            then(ts)
+
+        def failed(exc: BaseException) -> None:
+            self._opening = False
+            if isinstance(exc, WrongServer):
+                self.log_in(lambda: self._open(ref, then, words, read_only), exc.host)
+
+        self.run_io(open_it, opened, "open the set", failed)
 
     def annotate(
         self,
@@ -225,11 +302,22 @@ class MainWindow(QMainWindow):
         *,
         review: bool = False,
         ids: Any = None,
-        at: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
         back: Callable[[], None] | None = None,
     ) -> None:
-        """Outline images, or check outlines. ``at`` maps an annotation ID to the
-        ``(y, x)`` to show it at; ``back`` is where leaving goes instead of home."""
+        """Outline images, or check outlined ones (``review``).
+
+        ``at`` maps an annotation ID to the pixel (y, x) to show in the middle; ``back``
+        is called instead of :meth:`go_home` when the user leaves.
+        """
+        if ts.read_only:  # opened only to look at: open it again, for work
+            self.with_login(
+                ts.config,
+                lambda: self.open_set(
+                    _ref(ts), review=review, ids=ids, at=at, back=back
+                ),
+            )
+            return
         from .annotate_page import AnnotatePage
 
         self.show_page(AnnotatePage(self, ts, review=review, ids=ids, at=at, back=back))
@@ -251,11 +339,38 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
+    def train(self, ts: Any) -> None:
+        from .train_page import TrainPage
+
+        page = TrainPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
+    def explore(self, ts: Any) -> None:
+        """Look through the images and objects of a set (changes nothing)."""
+        from .explore_page import ExplorePage
+
+        page = ExplorePage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
     def run_model(self, ts: Any, *, go_on: bool = False) -> None:
         """The page that runs a trained model on all images; ``ts`` is the set it was
         trained on or the one over all images. ``go_on`` continues without asking."""
         from .run_page import RunPage
 
+        if (running := self._running(_ref(ts))) is not None:
+            ts = running
+        elif ts.read_only and ts.may_write:  # opened only to look at
+            self.with_login(
+                ts.config,
+                lambda: self._open(
+                    _ref(ts),
+                    lambda t: self.run_model(t, go_on=go_on),
+                    "Opening the set",
+                ),
+            )
+            return
         page = RunPage(self, ts, go_on=go_on)
         self.show_page(page)
         page.refresh()
@@ -286,7 +401,7 @@ class MainWindow(QMainWindow):
         if job is not None:
             if job.conn is not self.conn:  # another login meanwhile
                 self.io.run(
-                    lambda: _close_quietly(job.conn), lambda _: None, lambda _: None
+                    lambda: close_quietly(job.conn), lambda _: None, lambda _: None
                 )
             job.deleteLater()
 
@@ -306,7 +421,12 @@ class MainWindow(QMainWindow):
             return
 
         def go() -> None:
-            if found.server and self.server != found.server:
+            page = self.page
+            if reason := getattr(page, "busy_reason", lambda: "")():
+                self.say(
+                    f"{reason} Go on with the run from the list of sets when it is done."
+                )
+            elif found.server and self.server != found.server:
                 user, _, host = found.server.partition(" @ ")
                 self.log_in(lambda: self.open_set(found.ref, go_on=True), host, user)
             else:
@@ -331,6 +451,17 @@ class MainWindow(QMainWindow):
             dialog.connected.connect(lambda: then())
         dialog.open()
 
+    def with_login(self, config: AnnotationConfig, then: Callable[[], None]) -> None:
+        """Run ``then``, after a login if the set needs OMERO and there is none. (A
+        login to the wrong server is found, and told, when the set is opened.)"""
+        from ..trainingset import needs_omero
+
+        if self.conn is None and needs_omero(config):
+            server = config.omero_server
+            self.log_in(then, server.host if server else None)
+        else:
+            then()
+
     def set_connection(self, conn: Any, server: str) -> None:
         job = self.job
         if job is not None and server == self.server:
@@ -338,7 +469,7 @@ class MainWindow(QMainWindow):
         old, self.conn, self.server = self.conn, conn, server
         kept = job is not None and job.conn is old
         if old is not None and old is not conn and not kept:
-            self.io.run(lambda: _close_quietly(old), lambda _: None, lambda _: None)
+            self.io.run(lambda: close_quietly(old), lambda _: None, lambda _: None)
         self.account_changed()
 
     def account_changed(self) -> None:
@@ -360,7 +491,7 @@ class MainWindow(QMainWindow):
 
         def on_error(exc: BaseException) -> None:
             self.problem(exc, doing)
-            if failed is not None:
+            if failed is not None and not is_gone(failed):
                 failed(exc)
 
         self.io.run(fn, done, on_error)
@@ -376,10 +507,36 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self.message.show_text(text, details, action)
 
+    def _say_if_slow(self) -> None:
+        since = self.io.busy_since
+        slow = since is not None and time.monotonic() - since > SLOW_SECONDS
+        told = self.message.text.text() == WAITING
+        if slow and self.conn is not None and not self.message.details:
+            if not told:
+                self.say(WAITING)
+        elif told:
+            self.message.clear()
+
     def problem(self, exc: BaseException, doing: str) -> None:
         text, details = sentence(exc, doing)
         logger.error("Could not %s", doing, exc_info=exc)
         self.say(text, details)
+
+    def unexpected(self, kind: type[BaseException], exc: BaseException, _: Any) -> None:
+        """``sys.excepthook`` of the app: an error nobody handled becomes a message.
+
+        Without it PyQt ends the process when a slot raises, with every outline that
+        is not saved yet. The details name code lines, not the values in them.
+        """
+        if issubclass(kind, KeyboardInterrupt):  # Ctrl+C in the terminal
+            self.close()
+            return
+        logger.error("Unexpected error", exc_info=exc)
+        self.say(
+            "Something went wrong, but the app is still running. Copy the details and "
+            "send them to whoever looks after the app.",
+            "".join(traceback.format_exception(exc)),
+        )
 
     def toggle_theme(self) -> None:
         app = QApplication.instance()
@@ -411,6 +568,8 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._closing = True
+        self.hide()  # gone at once, whatever the network does
+        until = time.monotonic() + CLOSE_SECONDS
         if page is not None:
             self._close_page(page)
         job = self.job
@@ -419,17 +578,17 @@ class MainWindow(QMainWindow):
         # The IO worker runs jobs in order: once the connection is closed, whatever
         # the page queued (ending its session, releasing claims) has run too.
         last = self.io.run(
-            lambda: [_close_quietly(c) for c in {self.conn, job.conn if job else None}],
+            lambda: [close_quietly(c) for c in {self.conn, job.conn if job else None}],
             lambda _: None,
             lambda _: None,
         )
-        try:
-            last.result(timeout=30)
-        except Exception:  # noqa: BLE001 - quitting; the next open repairs the set
-            logger.warning("Closing: the last OMERO calls did not finish in time")
-        self.io.shutdown()
-        self.models.close()  # first: ends a model call that would take minutes
-        self.compute.shutdown()
+        wait([last], CLOSE_SECONDS)
+        done = self.io.shutdown(timeout=0)
+        self.models.close()  # ends the call the compute worker may be waiting for
+        done &= self.compute.shutdown(timeout=max(0, until - time.monotonic()))
+        self.unfinished = not done
+        if not done:  # the next open repairs the set
+            logger.warning("Closing: the last calls did not finish in time")
         self._closed = True
         super().closeEvent(event)
 
@@ -442,7 +601,11 @@ class MainWindow(QMainWindow):
                 logger.exception("Closing %s", type(page).__name__)
 
 
-def _close_quietly(conn: Any) -> None:
+def _ref(ts: Any) -> Ref:
+    return ts.bundle_dir if ts.is_local else ts.table_id
+
+
+def close_quietly(conn: Any) -> None:
     if conn is None:
         return
     try:

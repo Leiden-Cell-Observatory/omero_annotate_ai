@@ -166,6 +166,21 @@ class TestConnectionHistory:
         assert manager.load_connection_history() == []
         assert manager.delete_connection("omero.example.org", "alice") is False
 
+    def test_two_servers_on_one_machine_are_two_entries(self, manager):
+        """They overwrote each other: the list offered only the last one."""
+
+        def ports():
+            return [s.port for s in manager.known_servers()]
+
+        for port in (6064, 4064, None):  # 4064 is the default
+            manager.save_connection_details("localhost", "alice", None, port)
+        assert ports() == [None, 6064]
+        first, second = manager.known_servers()
+        manager.forget_server(first)
+        assert ports() == [6064]
+        manager.forget_server(second)
+        assert ports() == []
+
     def test_history_round_trips_the_port(self, manager):
         manager.save_connection_details("omero.example.org", "alice", None, 6064)
 
@@ -257,7 +272,7 @@ class TestConnectGatewayArgs:
         from unittest.mock import MagicMock
 
         gw_cls = MagicMock()
-        monkeypatch.setattr(sc, "BlitzGateway", gw_cls)
+        monkeypatch.setattr(sc, "CheckedGateway", gw_cls)
         return gw_cls
 
     @pytest.mark.parametrize(
@@ -475,6 +490,21 @@ class TestSavedLogins:
         if os.name == "posix":  # Windows: the profile folder's ACL keeps it private
             assert path.stat().st_mode & 0o777 == 0o600
         assert b"s3cret-pw" not in path.read_bytes()
+
+    @pytest.mark.skipif(os.name != "posix", reason="Windows keeps profiles private")
+    def test_nobody_else_can_read_or_prepare_the_file(self, tmp_path, monkeypatch):
+        from omero_annotate_ai.omero import tokens
+
+        folder = tmp_path / "shared"
+        folder.mkdir(mode=0o777)
+        folder.chmod(0o777)
+        planted = folder / "tokens.tmp"
+        planted.touch()
+        planted.chmod(0o666)
+        monkeypatch.setattr(tokens, "tokens_file", lambda: folder / "tokens.json")
+        tokens.save_login(_TokenConn(), "omero.example.org", None)
+        assert (folder / "tokens.json").stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
 
     def test_without_remember_nothing_is_saved(self, manager, monkeypatch):
         from omero_annotate_ai.omero.tokens import saved_logins

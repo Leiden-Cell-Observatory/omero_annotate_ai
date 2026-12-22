@@ -13,7 +13,8 @@
 # installs that version, on its own it downloads the release it belongs to.
 set -eu
 
-RELEASE=""  # set in the copy attached to a release
+RELEASE=""  # set in the copy attached to a release, with the SHA-256 of its bundle
+RELEASE_SUM=""
 REPOSITORY=https://github.com/Leiden-Cell-Observatory/omero_annotate_ai
 UV_VERSION=0.11.32
 PYTHON=3.12.13
@@ -102,11 +103,15 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 
-here="$(CDPATH='' cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" || here=""
-if [ ! -f "$here/installer/install.py" ]; then
+here=""
+case "$0" in  # piped into a shell there is no folder of this file, only a current one
+    install.sh | */install.sh) here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)" ;;
+esac
+if [ -z "$here" ] || [ ! -f "$here/installer/install.py" ]; then
     [ -n "$RELEASE" ] || fail "Start install.sh in a copy of $REPOSITORY, or use the one attached to a release."
     echo "Downloading OMERO Annotate $RELEASE"
     download "$REPOSITORY/releases/download/$RELEASE/omero-annotate-installer.tar.gz" "$work/installer.tar.gz"
+    check_sum "$work/installer.tar.gz" "$RELEASE_SUM"
     mkdir "$work/release"
     tar -xzf "$work/installer.tar.gz" -C "$work/release"
     here="$work/release"

@@ -7,6 +7,7 @@ from .base import (
     Region,
     clamp_region,
     focus_slice,
+    most_pixels,
     project,
     read_unit,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "clamp_region",
     "focus_slice",
     "make_image_source",
+    "most_pixels",
     "project",
     "read_unit",
 ]

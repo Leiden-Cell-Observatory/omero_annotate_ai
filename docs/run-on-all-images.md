@@ -11,7 +11,7 @@ a difference between two conditions is then never a difference between two model
 ## Before the run
 
 The app first tries the model on three images and shows them with their outlines. Look at them:
-if they are wrong, more outlines and a new training help more than a run.
+if they are wrong, more outlines and [a new training](training-in-the-app.md) help more than a run.
 
 | Column | What it counts |
 |---|---|

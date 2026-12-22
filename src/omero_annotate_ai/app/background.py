@@ -23,7 +23,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton
+from qtpy.QtWidgets import QFrame, QHBoxLayout, QProgressBar, QPushButton
+
+from .labels import wrapped
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -71,18 +73,20 @@ class Awake:
             *("tail", f"--pid={pid}", "-f", "/dev/null"),
         ]
 
-    def start(self) -> None:
+    def start(self) -> bool:
+        """Whether it can be done here."""
         if sys.platform == "win32":
             # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, until this thread says otherwise
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)
-            return
+            return True
         command = self.command()
         if shutil.which(command[0]) is None:
             logger.info("%s not found: the computer may go to sleep", command[0])
-            return
+            return False
         self.process = subprocess.Popen(
             command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
+        return True
 
     def stop(self) -> None:
         if sys.platform == "win32":
@@ -130,12 +134,12 @@ class Background(QObject):
         self.total = 0
         self.running = True
         self.stopping = False
-        self.awake = Awake()
+        self.awake, self.stays_awake = Awake(), False
         self._group: int | None = None
         self._moments: deque[float] = deque(maxlen=20)
 
     def start(self) -> None:
-        self.awake.start()
+        self.stays_awake = self.awake.start()
 
         def group() -> int | None:
             return None if self.conn is None else self.conn.getEventContext().groupId
@@ -228,7 +232,7 @@ class JobLine(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 4, 8, 4)
         layout.setSpacing(12)
-        self.text = QLabel()
+        self.text = wrapped()
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedSize(160, 6)

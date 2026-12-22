@@ -482,7 +482,7 @@ class Installer:
         new, old = (
             final.with_name(f".{environment}-{part}") for part in ("new", "old")
         )
-        shutil.rmtree(new, ignore_errors=True)
+        delete(new)
         chosen = group(environment, self.build, self.computer)
         try:
             with _Progress(name, self.target, self.size(environment)):
@@ -513,7 +513,7 @@ class Installer:
                 "test": {"ok": False, "problem": "It was not tested yet."},
             }
             _write_json(new / RECORD, record)
-            shutil.rmtree(old, ignore_errors=True)
+            delete(old)
             try:
                 if final.exists():
                     final.rename(old)
@@ -527,8 +527,8 @@ class Installer:
                 f"{name} was not installed. {explain(error.output)}"
             ) from error
         finally:
-            shutil.rmtree(new, ignore_errors=True)
-            shutil.rmtree(old, ignore_errors=True)
+            delete(new)
+            delete(old)
 
     def _uv(self, *args: str, environment: Path | None = None) -> str:
         uv = self.setup / ("uv.exe" if os.name == "nt" else "uv")
@@ -682,8 +682,8 @@ class Installer:
                     raise Refused(
                         f"{MODELS[model]} is in use. Close {APP} and try again."
                     ) from error
-                shutil.rmtree(gone, ignore_errors=True)
-            shutil.rmtree(self.target / "weights" / model, ignore_errors=True)
+                delete(gone)
+            delete(self.target / "weights" / model)
             say(f"{MODELS[model]} is removed.")
         self._clean_cache()
 
@@ -702,7 +702,7 @@ class Installer:
             raise Refused(f"{APP} is not installed in {self.target}.")
         remove_shortcut(self.target, self.computer.system)
         for name in ("envs", "app", "weights", "cache", "python"):
-            shutil.rmtree(self.target / name, ignore_errors=True)
+            delete(self.target / name)
             if (self.target / name).exists():
                 raise Refused(
                     f"{self.target / name} could not be removed completely. Close "
@@ -760,6 +760,13 @@ def _versions(freeze: str) -> dict[str, str]:
     line = re.compile(r"([\w.-]+)(?:==| @ \S*/[^/-]+-)([^-\s]+)")
     found = (line.match(text) for text in freeze.splitlines())
     return {match[1]: match[2] for match in found if match}
+
+
+def delete(folder: Path) -> None:
+    """Delete a folder as far as possible, on Windows also with paths of over 260
+    characters: TensorFlow has them."""
+    where = folder.absolute()
+    shutil.rmtree(rf"\\?\{where}" if os.name == "nt" else where, ignore_errors=True)
 
 
 def _write_json(path: Path, content: Mapping[str, Any]) -> None:

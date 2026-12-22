@@ -16,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from ..history import MOST_BYTES
 from . import tracking_table
 from ._untyped import omero_model, omero_sys
 
@@ -41,11 +42,17 @@ def _event_tables(conn: Any, table_id: int) -> list[int]:
 
 
 def read_events(conn: Any, table_id: int) -> list[dict[str, Any]]:
-    """Every event of the set; one whose reply got lost can be in it twice."""
+    """Every event of the set; one whose reply got lost can be in it twice.
+
+    Raises:
+        ValueError: The tables are larger than a history can be.
+    """
     return [
         event
         for i in _event_tables(conn, table_id)
-        for event in tracking_table.read_any_table(conn, i).to_dict("records")
+        for event in tracking_table.read_any_table(conn, i, MOST_BYTES).to_dict(
+            "records"
+        )
     ]
 
 

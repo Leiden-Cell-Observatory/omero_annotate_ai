@@ -110,6 +110,9 @@ class ContainerBrowser(QWidget):
         self._all: list[tuple[str, int]] = []
         self._picks: list[int] = []
         self._quiet = False
+        self._asked = 0
+        self.first_group: int | None = None
+        """The group the connection worked in when it was given to the browser."""
 
         self.group = combo()
         self.owner = combo()
@@ -182,6 +185,7 @@ class ContainerBrowser(QWidget):
     def set_connection(self, conn: Any) -> None:
         """Read the groups, owners and the user's containers of the current type."""
         self._conn, self._picks, self._all = conn, [], []
+        self.first_group, asked = None, self._ask()
         self._show()
         if conn is None:
             return
@@ -198,6 +202,7 @@ class ContainerBrowser(QWidget):
 
         def show(result: tuple) -> None:
             groups, current, me, members, containers = result
+            self.first_group = current
             self._quiet = True
             self.group.clear()
             for name, gid in groups:
@@ -205,6 +210,9 @@ class ContainerBrowser(QWidget):
             self.group.setCurrentIndex(self.group.findData(current))
             self._fill_owners(me, members)
             self._quiet = False
+            if asked != self._asked:
+                self._load()  # another type was chosen, before its owner was known
+                return
             self._all = containers
             self._show()
             self.picked.emit()
@@ -221,6 +229,12 @@ class ContainerBrowser(QWidget):
         self.picked.emit()
 
     # --- data ---------------------------------------------------------------------
+
+    def _ask(self) -> int:
+        """The number of a new question for containers. An answer to an older one is
+        dropped: it is not what the fields say now."""
+        self._asked += 1
+        return self._asked
 
     def _fill_owners(self, me: int, members: list[tuple[str, int]]) -> None:
         self.owner.clear()
@@ -239,9 +253,12 @@ class ContainerBrowser(QWidget):
         if self._quiet or self._conn is None:
             return
         conn, kind, owner = self._conn, self.kind, self._owner_filter()
+        asked = self._ask()
         self.count.setText("Loading…")
 
         def show(found: list[tuple[str, int]]) -> None:
+            if asked != self._asked:
+                return
             self._all = found
             known = {cid for _, cid in found}
             dropped = [cid for cid in self._picks if cid not in known]
@@ -258,7 +275,7 @@ class ContainerBrowser(QWidget):
         gid = self.group.currentData()
         if self._quiet or self._conn is None or gid is None:
             return
-        conn, kind = self._conn, self.kind
+        conn, kind, asked = self._conn, self.kind, self._ask()
 
         def switch() -> tuple[int, list, list]:
             conn.setGroupForSession(int(gid))
@@ -274,6 +291,9 @@ class ContainerBrowser(QWidget):
             self._quiet = True
             self._fill_owners(me, members)
             self._quiet = False
+            if asked != self._asked:
+                self._load()
+                return
             self._picks, self._all = [], containers
             self._show()
             self.picked.emit()
@@ -289,7 +309,7 @@ class ContainerBrowser(QWidget):
 
     def _filter(self) -> None:
         text = self.search.text().strip()
-        self.find.setEnabled(text.isdigit() and self._conn is not None)
+        self.find.setEnabled(text.isdecimal() and self._conn is not None)
         self._show()
 
     def _on_return(self) -> None:
@@ -347,7 +367,7 @@ class ContainerBrowser(QWidget):
         self.picked_info.setVisible(len(self._picks) > 1)
 
     def _find(self) -> None:
-        conn, kind = self._conn, self.kind
+        conn, kind, asked = self._conn, self.kind, self._asked
         cid = int(self.search.text().strip())
         current = self.group.currentData()
 
@@ -363,7 +383,8 @@ class ContainerBrowser(QWidget):
         def found(result: tuple) -> None:
             group, switched = result
             if group is None:
-                self.count.setText(f"No {kind} with ID {cid} that you can read.")
+                if asked == self._asked:
+                    self.count.setText(f"No {kind} with ID {cid} that you can read.")
                 return
             self._quiet = True
             if switched is not None:
@@ -373,6 +394,10 @@ class ContainerBrowser(QWidget):
                 self.group.setCurrentIndex(self.group.findData(group))
                 self._fill_owners(me, members)
                 self._picks = []
+            if asked != self._asked:  # another type was chosen: its containers instead
+                self._quiet = False
+                self._load()
+                return
             self.owner.setCurrentIndex(self.owner.findData(ALL_MEMBERS))
             self.search.clear()
             self._quiet = False

@@ -199,7 +199,7 @@ class _Reconciler:
         labels, _ = writes.find_tagged(conn, unit.image_id, tag)
         digest = file_digest(mask)
         for label_id in sorted((i for i in labels if i > unit.label_id), reverse=True):
-            pixels = writes.download_label(conn, label_id)  # OMERO IDs only grow
+            pixels = self.training_set.download_mask(unit, label_id)  # IDs only grow
             if pixels is not None and pixel_digest(pixels) == digest:
                 return label_id
         return None
@@ -258,7 +258,7 @@ class _Reconciler:
         """The local copy has upload IDs the table lacks: check them, then adopt."""
         writes, conn = self.training_set.omero_writes, self.training_set.conn
         assert local.label_id is not None
-        pixels = writes.download_label(conn, local.label_id)
+        pixels = self.training_set.download_mask(unit, local.label_id)
         if pixels is None:  # the label file is gone: as if it was never uploaded
             self.find_tagged(unit, mask)
             return
@@ -292,7 +292,7 @@ class _Reconciler:
         labels, rois = writes.find_tagged(conn, unit.image_id, tag)
         label_id = self._keep_first(unit, "FileAnnotation", labels)
         roi_id = self._keep_first(unit, "Roi", rois)
-        pixels = writes.download_label(conn, label_id) if label_id else None
+        pixels = self.training_set.download_mask(unit, label_id) if label_id else None
         if pixels is None and not mask.exists():
             return  # nothing annotated, nothing uploaded
         if pixels is not None and self._delete_replaced(unit, mask, pixels):

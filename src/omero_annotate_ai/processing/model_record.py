@@ -99,7 +99,7 @@ class ModelInfo:
             if not all(isinstance(value, kind) for value, kind in kinds):
                 raise ValueError("Not a model record: name, trained_on or record")
             return info
-        except (KeyError, TypeError) as error:
+        except (KeyError, TypeError, RecursionError) as error:
             raise ValueError(f"Not a model record: {error!r}") from error
 
 

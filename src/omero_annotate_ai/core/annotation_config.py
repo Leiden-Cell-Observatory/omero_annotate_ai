@@ -39,6 +39,29 @@ class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+MAX_YAML = 2**20
+"""Characters of a config; one of a set with hundreds of sessions has a tenth."""
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses aliases (``*name``): a few lines of them unfold to gigabytes, and the
+    configs of a whole OMERO group are read when its sets are listed."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise ConfigError(
+                "This config uses YAML aliases (*name), which are not read. Write the "
+                "values out where they are used"
+            )
+        return super().compose_node(parent, index)
+
+
+def _load_yaml(text: str) -> Any:
+    if len(text) > MAX_YAML:
+        raise ConfigError(f"This config is longer than {MAX_YAML} characters")
+    return yaml.load(text, Loader=_Loader)
+
+
 _CONTEXT_COLORMAP_CYCLE = ["blue", "magenta", "green", "yellow", "cyan"]
 
 
@@ -78,13 +101,23 @@ class DisplayConfig(_Section):
         return self
 
     def specs(self) -> list[tuple[int, str, str]]:
-        """``[(channel_index, display_name, colormap), ...]`` per context channel."""
+        """``[(channel_index, display_name, colormap), ...]`` per context channel.
+
+        Every front-end keeps pixels and colours by the display name, so a name that
+        was given before gets a number: ``Fluo``, ``Fluo (2)``.
+        """
+        given = self.context_channel_names or [f"ch{c}" for c in self.context_channels]
+        names: list[str] = []
+        for name in given:
+            unique, number = name, 1
+            while unique in names or (number > 1 and unique in given):
+                number += 1
+                unique = f"{name} ({number})"
+            names.append(unique)
         return [
             (
                 ch,
-                self.context_channel_names[i]
-                if self.context_channel_names
-                else f"ch{ch}",
+                names[i],
                 self.context_channel_colormaps[i]
                 if self.context_channel_colormaps
                 else _CONTEXT_COLORMAP_CYCLE[i % len(_CONTEXT_COLORMAP_CYCLE)],
@@ -341,7 +374,11 @@ class Identity(_Section):
 
     server: str | None = Field(default=None, description="OMERO server slug")
     table_id: int | None = Field(default=None, description="OMERO tracking table ID")
-    local_uuid: str | None = Field(default=None, description="ID of a local-only set")
+    local_uuid: str | None = Field(
+        default=None,
+        pattern="^[A-Za-z0-9_-]+$",  # part of a folder name
+        description="ID of a local-only set",
+    )
 
 
 class SessionRecord(_Section):
@@ -643,7 +680,8 @@ class AnnotationConfig(BaseModel):
 
         # Use SafeDumper and ensure our Path is handled
         class _Dumper(yaml.SafeDumper):
-            pass
+            def ignore_aliases(self, data: Any) -> bool:
+                return True  # from_yaml refuses them
 
         _Dumper.add_representer(Path, path_representer)
 
@@ -679,11 +717,11 @@ class AnnotationConfig(BaseModel):
 
         # A multi-line string is YAML text; Path.exists() raises on long ones.
         if "\n" not in str(yaml_source) and yaml_path.exists():
-            config_dict = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            config_dict = _load_yaml(yaml_path.read_text(encoding="utf-8"))
             return cls.from_dict(config_dict)
 
         # Not a file path - treat as YAML string
-        config_dict = yaml.safe_load(str(yaml_source))
+        config_dict = _load_yaml(str(yaml_source))
         return cls.from_dict(config_dict)
 
     def to_json(self, **kwargs) -> str:

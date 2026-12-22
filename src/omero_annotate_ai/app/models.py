@@ -107,7 +107,35 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 # (Apple) or "cpu". Loading gets `gpu`, False where a GPU gave wrong results when the
 # model was installed. Cellpose's `gpu=True` takes any of the three, best first.
 
-MICROSAM_LOAD = """
+# From macOS 26 on, PyTorch (2.8 to 2.14) on the GPU gives wrong numbers, without an error,
+# for linear layers with a bias of some sizes: Cellpose 4 finds nothing and micro-SAM
+# outlines something else. In two steps the numbers are right. Its attention routine
+# failed to compile there in 16 bits, which micro-SAM uses; written out it works. Measured
+# on GitHub's Macs: the same outlines as on the processor. macOS 15 needs neither.
+TORCH = """
+import math, platform
+import torch
+if torch.backends.mps.is_available() and int(platform.mac_ver()[0].split(".")[0]) > 15:
+    functional = torch.nn.functional
+    whole_linear = functional.linear
+    whole_attention = functional.scaled_dot_product_attention
+    def linear(x, weight, bias=None):
+        y = whole_linear(x, weight)
+        return y if bias is None else y + bias
+    def attention(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, **more):
+        if attn_mask is not None or dropout_p or is_causal or more:
+            return whole_attention(
+                q, k, v, attn_mask, dropout_p, is_causal, scale=scale, **more
+            )
+        scale = scale or 1 / math.sqrt(q.shape[-1])
+        return ((q * scale) @ k.transpose(-2, -1)).softmax(-1) @ v
+    functional.linear = linear
+    functional.scaled_dot_product_attention = attention
+"""
+
+MICROSAM_LOAD = (
+    TORCH
+    + """
 from collections import OrderedDict
 import numpy as np
 from micro_sam.util import get_device
@@ -171,6 +199,7 @@ def outline(key, points, labels, box, out):
 task.export(embed=embed, outline=outline)
 task.outputs["device"] = device
 """
+)
 
 MICROSAM_EMBED = """
 embed(key, image.ndarray().copy(), path, model_type, keep)
@@ -181,22 +210,37 @@ outline(key, points, labels, box, out.ndarray())
 """
 
 LOAD = {
-    "cellpose4": """
+    "cellpose4": TORCH
+    + """
+import time
 from cellpose import core, models
 device = core.assign_device(gpu=gpu)[0]
 cache = {}
+def seconds(dtype):
+    x, w = torch.ones(512, 1024, dtype=dtype), torch.ones(1024, 1024, dtype=dtype)
+    times = []
+    for _ in range(4):
+        started = time.perf_counter()
+        torch.nn.functional.linear(x, w)
+        times.append(time.perf_counter() - started)
+    return min(times)
+# 16 bits, Cellpose's default, gives the same outlines. It is up to 5 times faster on
+# processors made for it and 10 to 20 times slower on all others.
+half = device.type != "mps" and (
+    device.type != "cpu" or seconds(torch.bfloat16) < seconds(torch.float32)
+)
 def get(variant, own_model):
     key = own_model or variant
     if key not in cache:
-        # In 16 bits a Mac's GPU finds no objects at all, without an error.
         cache[key] = models.CellposeModel(
-            gpu=gpu, pretrained_model=key, use_bfloat16=device.type != "mps"
+            gpu=gpu, pretrained_model=key, use_bfloat16=half
         )
     return cache[key]
 task.export(get=get)
 task.outputs["device"] = str(device)
 """,
-    "cellpose3": """
+    "cellpose3": TORCH
+    + """
 from cellpose import core, models
 device = core.assign_device(gpu=gpu)[0]
 cache = {}
@@ -298,17 +342,32 @@ task.outputs["dtype"] = str(model.keras_model.compute_dtype)
 
 @dataclass(frozen=True, slots=True)
 class Scripts:
-    """The worker scripts of one model family: ``load`` once, then the calls."""
+    """The worker scripts of one model family: ``load`` once, then the calls.
+
+    ``imports`` are the modules that need NumPy, itself included. They are loaded before
+    the process listens for calls: on Windows importing NumPy while it does waits forever
+    (numpy issue 24290).
+    """
 
     load: str
     calls: Mapping[str, str]
+    imports: str = "numpy"
 
 
 SCRIPTS: dict[str, Scripts] = {
     "microsam": Scripts(
-        MICROSAM_LOAD, {"embed": MICROSAM_EMBED, "outline": MICROSAM_OUTLINE}
+        MICROSAM_LOAD,
+        {"embed": MICROSAM_EMBED, "outline": MICROSAM_OUTLINE},
+        "numpy, micro_sam.v2.util, micro_sam.v2.prompt_based_segmentation",
     ),
-    **{m: Scripts(LOAD[m], {"run": RUN[m]}) for m in LOAD},
+    **{
+        model: Scripts(LOAD[model], {"run": RUN[model]}, f"numpy, {package}.models")
+        for model, package in {
+            "cellpose4": "cellpose",
+            "cellpose3": "cellpose",
+            "stardist": "stardist",
+        }.items()
+    },
 }
 
 
@@ -336,16 +395,30 @@ class Prompt:
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
 
 
-def worker_env(model: str = "") -> dict[str, str | None]:
+def worker_env(model: str) -> dict[str, str | None]:
     """Environment changes for a model process: no library folders of the app's
     environment (a worker would load the app's libraries instead of its own), no
     plotting backend it does not have, its weights where the installer put them, and
-    TensorFlow not taking all memory of a GPU it shares with the other models."""
+    TensorFlow not taking all memory of a GPU it shares with the other models.
+
+    A Cellpose model file may come from anybody in the OMERO group, and a pickle can run
+    code: PyTorch is told to read weights only, whatever its version or the user's
+    environment says (Cellpose 4.2 leaves it to that default when it looks up which
+    network a file holds).
+
+    A model that computes wrongly on this computer's GPU does not see it, so that a
+    training stays away from it too.
+    """
     changes: dict[str, str | None] = {
         "MPLBACKEND": "Agg",
         "TF_FORCE_GPU_ALLOW_GROWTH": "true",
         **envs.weights(model),
     }
+    if envs.processor_only(model):
+        changes["CUDA_VISIBLE_DEVICES"] = "-1"
+    if model.startswith("cellpose"):
+        changes["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+        changes["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = None
     paths = os.environ.get("LD_LIBRARY_PATH")
     if paths is not None:
         host = os.path.realpath(sys.prefix)
@@ -389,7 +462,8 @@ class _Service:
         self.scripts = scripts
         bins = [str(prefix / "bin"), str(prefix / "Scripts"), str(prefix)]
         env = appose.custom().bin_paths(*bins).base(str(prefix)).build()
-        self.service = env.python().env(**worker_env(model)).start()
+        service = env.python().init(f"import {scripts.imports}")
+        self.service = service.env(**worker_env(model)).start()
         self.loaded = False
         self.device = ""
         self.identities: dict[tuple[str, str], dict[str, str]] = {}
@@ -592,8 +666,12 @@ class ModelWorkers:
 
     def close(self) -> None:
         """Stop every model process, for good: no call starts one again."""
+        self._closed = True
+        self.release()
+
+    def release(self) -> None:
+        """End the model processes, for their memory; the next call starts one again."""
         with self._lock:
-            self._closed = True
             services = list(self._services.values())
             self._services.clear()
         for service in services:

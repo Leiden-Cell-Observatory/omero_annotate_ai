@@ -137,6 +137,15 @@ def focus_slice(source: ImageSource, row: Row) -> int:
     return row.z_start + sharpest(volume)
 
 
+def most_pixels(source: ImageSource, row: Row) -> int:
+    """How many pixels a mask of the row's unit can have, from its image."""
+    image = source.metadata(source.get_image(row.image_uri))
+    plane = image.size_y * image.size_x
+    if (region := _region(row)) is not None:
+        plane = min(plane, region[2] * region[3])
+    return plane * (image.size_z if row.is_volumetric else 1)
+
+
 def read_unit(source: ImageSource, row: Row, channel: int) -> np.ndarray:
     """The pixels of one tracking-table row in ``channel``, at native bit depth.
 

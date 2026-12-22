@@ -18,20 +18,20 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import stat
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from omero.gateway import BlitzGateway
+from .certificates import CheckedGateway
+from .private_files import write_private
 
 DEFAULT_IDLE_DAYS = 7
 _DAY_MS = 24 * 3600 * 1000
 _DEFAULT_PORT = 4064
 
 
-def _port(port: Any) -> int | None:
+def stored_port(port: Any) -> int | None:
     """The port to store: ``None`` for the default 4064, so both spellings match."""
     return None if port is None or int(port) == _DEFAULT_PORT else int(port)
 
@@ -68,20 +68,11 @@ def _read_ours() -> list[SavedLogin]:
     except (OSError, ValueError):
         return []
     logins = [SavedLogin(**record) for record in records]
-    return [replace(login, port=_port(login.port)) for login in logins]
+    return [replace(login, port=stored_port(login.port)) for login in logins]
 
 
 def _write_ours(logins: list[SavedLogin]) -> None:
-    path = tokens_file()
-    path.parent.mkdir(exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    # Created readable by the user only, before the token is written into it.
-    fd = os.open(
-        tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR
-    )
-    with os.fdopen(fd, "w") as handle:
-        json.dump([asdict(login) for login in logins], handle, indent=2)
-    tmp.replace(path)
+    write_private(tokens_file(), [asdict(login) for login in logins])
 
 
 def _omero_user_token() -> SavedLogin | None:
@@ -91,7 +82,7 @@ def _omero_user_token() -> SavedLogin | None:
         token = (Path(directory) / "token").read_text().strip()
         key, server = token.split("@", 1)
         host, port = server.rsplit(":", 1)
-        return SavedLogin(host, _port(port), "", key, source="omero-user-token")
+        return SavedLogin(host, stored_port(port), "", key, source="omero-user-token")
     except (OSError, ValueError):
         return None
 
@@ -110,7 +101,7 @@ def login_for(host: str, username: str, port: Any = None) -> SavedLogin | None:
     """The newest saved login for this server and user (or a user-less
     ``omero-user-token`` one), if any."""
     for login in saved_logins():
-        same_server = (login.host, login.port) == (host, _port(port))
+        same_server = (login.host, login.port) == (host, stored_port(port))
         if same_server and login.username in (username, ""):
             return login
     return None
@@ -132,7 +123,7 @@ def save_login(
     session = conn.getSessionService().createUserSession(
         0, int(idle_days * _DAY_MS), context.groupName
     )
-    port = _port(port)
+    port = stored_port(port)
     login = SavedLogin(
         host=host,
         port=port,
@@ -171,7 +162,7 @@ def _end_session(login: SavedLogin) -> bool:
     kwargs: dict[str, Any] = {"host": login.host, "secure": login.secure}
     if login.port is not None:
         kwargs["port"] = login.port
-    conn = BlitzGateway(**kwargs)
+    conn = CheckedGateway(**kwargs)
     with contextlib.suppress(Exception):  # expired, or server unreachable
         if conn.connect(sUuid=login.key):
             conn.close(hard=True)

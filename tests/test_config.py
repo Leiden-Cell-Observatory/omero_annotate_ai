@@ -13,6 +13,7 @@ from omero_annotate_ai.core.annotation_config import (
     load_config,
     load_config_from_yaml,
 )
+from omero_annotate_ai.errors import ConfigError
 
 
 @pytest.mark.unit
@@ -289,8 +290,6 @@ class TestConfigEdgeCases:
         )
 
     def test_other_config_versions_are_refused(self):
-        from omero_annotate_ai.errors import ConfigError
-
         with pytest.raises(ConfigError, match="config_version"):
             AnnotationConfig.from_dict({"name": "x", "config_version": 3})
 
@@ -750,6 +749,20 @@ class TestDisplayConfig:
         )
         assert config.display.specs() == [(1, "DAPI", "blue")]
 
+    def test_channels_of_the_same_name_stay_apart(self):
+        """Pixels and colours are kept by name: one of the two channels was missing."""
+        config = AnnotationConfig.from_dict(
+            {
+                "name": "x",
+                "display": {
+                    "context_channels": [1, 2, 3],
+                    "context_channel_names": ["Fluo", "Fluo", "Fluo (2)"],
+                },
+            }
+        )
+        names = [name for _, name, _ in config.display.specs()]
+        assert names == ["Fluo", "Fluo (3)", "Fluo (2)"]
+
     def test_overlap_with_label_channel_is_rejected(self):
         with pytest.raises(ValueError, match="overlap"):
             AnnotationConfig.from_dict(
@@ -781,3 +794,25 @@ class TestProjection:
             AnnotationConfig.from_dict(
                 {"name": "x", "projection": "max", "sampling": {"volumetric": True}}
             )
+
+
+class TestYamlFromSomebodyElse:
+    """A config on OMERO is read when the sets of a group are listed."""
+
+    BOMB = "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]\n"
+
+    def test_aliases_are_refused_and_never_written(self):
+        with pytest.raises(ConfigError, match="aliases"):
+            AnnotationConfig.from_yaml(self.BOMB)
+        same = ["x", "y"]
+        config = AnnotationConfig(name="n", extensions={"a": same, "b": same})
+        assert AnnotationConfig.from_yaml(config.to_yaml()) == config
+
+    def test_a_very_long_one_is_refused(self):
+        with pytest.raises(ConfigError, match="longer than"):
+            AnnotationConfig.from_yaml("name: x\n" + "#" * 2**20)
+
+    @pytest.mark.parametrize("name", ["../../x", "/tmp/x", "a\\b", ""])
+    def test_a_local_id_is_no_path(self, name):
+        with pytest.raises(ValueError, match="local_uuid"):
+            AnnotationConfig(name="n", identity={"local_uuid": name})

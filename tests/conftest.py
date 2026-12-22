@@ -54,6 +54,13 @@ def isolated_cwd(tmp_path, monkeypatch):
         from omero_annotate_ai.omero import tokens
 
         monkeypatch.setattr(tokens, "tokens_file", lambda: tmp_path / "tokens.json")
+    # Nor are the certificates of servers.
+    with contextlib.suppress(ImportError):
+        from omero_annotate_ai.omero import certificates
+
+        monkeypatch.setattr(
+            certificates, "servers_file", lambda: tmp_path / "servers.json"
+        )
     # Nor is the connection history.
     with contextlib.suppress(ImportError):
         from omero_annotate_ai.omero.simple_connection import SimpleOMEROConnection

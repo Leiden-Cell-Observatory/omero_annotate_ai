@@ -35,10 +35,12 @@ from qtpy.QtWidgets import (
 from ..errors import ConnectionFailed
 from ..processing.model_record import ModelInfo, outdated, weakest_condition
 from ..rows import Row, checked_by_person, condition, unchecked
-from ..trainingset import TrainingSet
+from ..trainingset import TrainingSet, needs_omero
 from . import run_model, theme
 from .account import AccountButton
 from .background import Background, duration, ready_at
+from .explore_cache import count_objects
+from .labels import NameLabel
 from .overview import (
     _bar,
     _button,
@@ -84,7 +86,7 @@ def remember_running(ts: TrainingSet, server: str) -> None:
     """Note in the settings that a run goes on, so the next start can offer it."""
     store = theme.settings()
     store.setValue("run/set", str(ts.table_id or ts.bundle_dir))
-    store.setValue("run/server", server if ts.table_id else "")
+    store.setValue("run/server", server if needs_omero(ts.config) else "")
     store.setValue("run/name", ts.name)
 
 
@@ -98,7 +100,7 @@ def interrupted() -> Interrupted | None:
     if not ref:
         return None
     return Interrupted(
-        int(ref) if server else Path(ref),
+        int(ref) if ref.isdigit() else Path(ref),  # a set's folder is a full path
         server,
         f"The model was not done with {store.value('run/name', '')} when the app was "
         "closed.",
@@ -411,10 +413,9 @@ class RunPage(QWidget):
         bar = QHBoxLayout(top)
         bar.setContentsMargins(8, 8, 12, 8)
         self.back = _button("Sets", window.go_home, link=True)
-        self.name = _strong(ts.name)
+        self.name = NameLabel(ts.name)
         bar.addWidget(self.back)
-        bar.addWidget(self.name)
-        bar.addStretch(1)
+        bar.addWidget(self.name, 1)
         self.account = AccountButton(window)
         bar.addWidget(self.account)
 
@@ -441,11 +442,13 @@ class RunPage(QWidget):
         self.save = _button("Save for CellProfiler", self._save)
         self.over = _button("Overview", self._overview)
         self.again = _button("Try again", self._try)
+        self.train = _button("Train a model", lambda: window.train(self.ts))
         actions = QHBoxLayout()
         actions.setSpacing(8)
         for button in (
             self.run,
             self.again,
+            self.train,
             self.stop,
             self.check,
             self.one,
@@ -580,6 +583,8 @@ class RunPage(QWidget):
             "Train a model on this set first. It can then outline every image of the "
             "set's dataset or plate, also the ones nobody outlined by hand."
         )
+        self.train.show()
+        self._make_primary(self.train)
         self.over.show()
 
     def _model_chosen(self) -> None:
@@ -626,21 +631,22 @@ class RunPage(QWidget):
         )
 
     def _count_objects(self, target: TrainingSet) -> None:
-        """Count what a colleague's run found, image by image."""
+        """Count what a colleague's run found, in short jobs."""
+        rows = target.units()
 
-        def counted(more: bool) -> None:
-            if more and not self._closed and self.job is None:
-                count_one()
+        def counted(left: list[Row]) -> None:
+            if left and not self._closed and self.job is None:
+                count_some(left)
             elif not self._closed:
                 self._show()
 
-        def count_one() -> None:
+        def count_some(left: Sequence[Row]) -> None:
             self.window_.io.run(
-                lambda: run_model.count_next(target), counted, lambda _: None
+                lambda: count_objects(target, left), counted, lambda _: None
             )
 
-        if any(r.n_objects is None and r.processed for r in target.units()):
-            count_one()
+        if any(r.n_objects is None and r.processed for r in rows):
+            count_some(rows)
 
     def _drop_plan(self) -> None:
         if self.plan is not None and self.job is None:
@@ -871,7 +877,7 @@ class RunPage(QWidget):
         self.key.setVisible(len(keys) > 1)
 
     def _make_primary(self, chosen: QWidget | None) -> None:
-        for button in (self.run, self.check):
+        for button in (self.run, self.check, self.train):
             button.setProperty("primary", "true" if button is chosen else "false")
             button.style().unpolish(button)
             button.style().polish(button)
@@ -942,8 +948,12 @@ class RunPage(QWidget):
             widget.hide()
         self.warning.say("")
         self.news.say(
-            "You can work on something else in the app meanwhile. The computer does "
-            "not go to sleep."
+            "You can work on something else in the app meanwhile. "
+            + (
+                "The computer does not go to sleep."
+                if job.stays_awake
+                else "Keep the computer awake."
+            )
         )
         self.summary.setText(f"{job.done} of {count(job.total, 'image')} done")
         self.progress.setMaximum(max(job.total, 1))
@@ -1002,7 +1012,7 @@ class RunPage(QWidget):
         for name, rows in _by_condition(plan.target.units(), key):
             ids = {r.annotation_id for r in rows}
             table.add(
-                _strong(name),
+                NameLabel(name),
                 *(
                     QLabel(str(number)) if number else _muted("none")
                     for number in (
@@ -1038,7 +1048,7 @@ class RunPage(QWidget):
             counts = [r.n_objects for r in done if r.n_objects is not None]
             middle = f"{statistics.median(counts):g} (median)" if counts else ""
             table.add(
-                _strong(name),
+                NameLabel(name),
                 QLabel(f"{sum(r.processed for r in rows)} of {len(rows)}"),
                 QLabel(middle),
                 QLabel(str(counts.count(0)) if counts else ""),
@@ -1078,7 +1088,7 @@ class RunPage(QWidget):
             button.setAccessibleName(f"Check: {group.why}")
             button.setVisible(bool(left) and not target.read_only)
             self.groups.add(
-                _strong(group.why),
+                NameLabel(group.why),
                 QLabel(count(len(group.ids), "image")),
                 _muted(f"{len(left)} not checked" if left else "all checked"),
                 button,
@@ -1188,7 +1198,7 @@ class RunPage(QWidget):
     # --- window hooks ----------------------------------------------------------------------------
 
     def connection_changed(self) -> None:
-        if self.ts.is_local or self.job is not None:
+        if not needs_omero(self.ts.config) or self.job is not None:
             self.account.refresh()
         else:
             self.window_.go_home()
@@ -1259,7 +1269,7 @@ def _picture(jpeg: bytes, caption: str) -> QWidget:
         )
     )
     image.setAccessibleName(caption)
-    words = _muted(caption)
+    words = NameLabel(caption, "muted")
     words.setMaximumWidth(340)
     column.addWidget(image)
     column.addWidget(words)

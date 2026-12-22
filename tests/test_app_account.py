@@ -186,6 +186,41 @@ class TestSwitchLogin:
         assert ben.user.text() == "ben"
 
 
+class TestLogOut:
+    @pytest.fixture
+    def saved(self, monkeypatch):
+        """Maria's saved login; returns the ones whose session was ended."""
+        servers, ended = [known("maria"), known("ben")], []
+        monkeypatch.setattr(SimpleOMEROConnection, "known_servers", lambda _: servers)
+
+        def forget(login):
+            servers[0] = known("maria", saved=False)
+            ended.append(login.username)
+            return True
+
+        monkeypatch.setattr(account, "forget_login", forget)
+        return ended
+
+    def test_leaves_no_login_with_one_click(self, qtbot, window, maria, saved):
+        servers = SimpleOMEROConnection().known_servers
+        entry(maria.build_menu(servers()), "Log out").trigger()
+        assert window.conn is None
+        qtbot.waitUntil(lambda: saved == ["maria"], timeout=5000)
+        menu = texts(window.page.account.build_menu(servers()))
+        assert f"Log in as maria @ {HOST}, with password" in menu
+        assert f"Log in as ben @ {HOST}" in menu  # not logged out
+
+    def test_a_token_of_another_tool_is_left_alone(
+        self, qtbot, window, maria, saved, monkeypatch
+    ):
+        theirs = SavedLogin(HOST, None, "maria", "key", source="omero-user-token")
+        server = KnownServer(HOST, None, "maria", None, theirs)
+        monkeypatch.setattr(SimpleOMEROConnection, "known_servers", lambda _: [server])
+        maria.log_out()
+        qtbot.wait(100)
+        assert saved == []
+
+
 class TestForget:
     def test_ends_the_session_and_says_so(self, qtbot, window, maria, monkeypatch):
         forgotten = []

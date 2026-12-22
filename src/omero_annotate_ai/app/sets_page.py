@@ -2,13 +2,15 @@
 """The first page: the training sets on this computer and on OMERO.
 
 Sets with a folder on this computer are listed first, read on the IO worker before
-OMERO is asked, so they show without a server. Sets found only on OMERO follow;
-their progress fills in one by one. Last used first, progress in words.
+OMERO is asked, so they show without a server. Sets found only on OMERO follow; the
+progress of all sets on this OMERO server is then read one by one. Last used first,
+progress in words.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,9 +30,10 @@ from qtpy.QtWidgets import (
 from ..core.annotation_config import AnnotationConfig
 from ..omero.omero_utils import set_access
 from ..omero.tracking_table import find_tables
-from ..trainingset import TrainingSetSummary, summarize
+from ..trainingset import TrainingSetSummary, on_server, summarize
 from . import theme
 from .account import AccountButton
+from .labels import NameLabel, plain
 from .models_dialog import show_models
 
 if TYPE_CHECKING:
@@ -38,33 +41,46 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+LISTED = 200
+"""Sets asked from OMERO, the newest: longer lists make the window slow."""
+
 
 @dataclass
 class SetEntry:
-    """One row of the list. ``ref`` opens it: a table ID or a folder."""
+    """One row of the list. ``ref`` opens it: its folder, or for a set found only on
+    the OMERO server logged in to its table ID."""
 
     ref: int | Path
     name: str
     place: str
     progress: str = ""
-    host: str | None = None
-    """Server of an OMERO set, when known (to log in to the right one)."""
+    config: AnnotationConfig | None = None
+    """Of a set with a folder: tells which server it needs."""
+
+
+def table_on(entry: SetEntry, conn: Any) -> int | None:
+    """The tracking table of ``entry`` if it is on the server of ``conn``: the same
+    number is another set elsewhere."""
+    if isinstance(entry.ref, int):
+        return entry.ref
+    config = entry.config
+    return config.identity.table_id if config and on_server(config, conn) else None
 
 
 def progress_words(summary: TrainingSetSummary) -> str:
-    """'14 of 60 images', over all splits; and how many only a model has outlined."""
+    """'14 of 60 images', over all splits (parts for timepoints or patches), and how
+    many only a model has outlined."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
-    noun = "image" if total == 1 else "images"
     left = f", {summary.unchecked} not checked" if summary.unchecked else ""
-    return f"{done} of {total} {noun}{left}"
+    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
     """Every set with a folder under ``home``, last used first.
 
-    Folders of OMERO sets (``home/<server>/<table id>_<name>``) open by table ID;
-    their progress is read from the folder, so it shows without logging in.
+    Of OMERO sets too the progress is read from the folder first, so it shows without
+    logging in.
     """
     found: list[tuple[float, SetEntry]] = []
     for config_file in home.glob("*/*/config.yaml"):
@@ -75,41 +91,28 @@ def local_sets(home: Path) -> list[SetEntry]:
         except Exception:  # noqa: BLE001 - one broken folder must not hide the rest
             logger.warning("Could not read the set in %s", folder, exc_info=True)
             continue
-        table_id = config.identity.table_id
-        if folder.parent.name == "local" or table_id is None:
-            entry = SetEntry(folder, config.name, "on this computer")
-        else:
-            server = config.omero_server
-            host = server.host if server is not None else None
-            entry = SetEntry(
-                int(table_id), config.name, f"OMERO {host or ''}", "", host
-            )
-        entry.progress = progress_words(summary)
+        place = "on this computer"
+        if config.identity.table_id is not None:
+            place = f"OMERO {config.omero_server.host if config.omero_server else ''}"
+        words = progress_words(summary)
+        entry = SetEntry(folder, config.name, place, words, config)
         table = folder / "tracking_table.csv"
         used = (table if table.exists() else config_file).stat().st_mtime
         found.append((used, entry))
     return [entry for _, entry in sorted(found, key=lambda x: -x[0])]
 
 
-def omero_sets(conn: Any, known: set[int]) -> list[SetEntry]:
+def omero_sets(conn: Any, known: Sequence[SetEntry]) -> list[SetEntry]:
     """The sets on OMERO not in ``known``, newest first (progress left empty)."""
     host = str(getattr(conn, "host", "") or "")
+    here = {table_on(entry, conn) for entry in known}
     entries = []
-    for table_id, file_name, _created in find_tables(conn):
-        if table_id in known:
+    for table_id, file_name, _created in find_tables(conn, LISTED):
+        if table_id in here:
             continue
         name = file_name.removesuffix(".csv").removesuffix(".h5")
-        entries.append(SetEntry(table_id, name, f"OMERO {host}", "", host))
+        entries.append(SetEntry(table_id, name, f"OMERO {host}"))
     return entries
-
-
-def _same_host(conn: Any, host: str) -> bool:
-    """Whether ``conn`` is logged in to ``host`` (``"name"`` or ``"name:port"``)."""
-    if conn is None:
-        return False
-    name = str(getattr(conn, "host", "") or "")
-    port = getattr(conn, "port", None)
-    return host in (name, f"{name}:{port}")
 
 
 class SetRow(QWidget):
@@ -117,16 +120,20 @@ class SetRow(QWidget):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 10, 16, 10)
-        self.name = QLabel(entry.name)
-        self.name.setProperty("role", "strong")
-        self.place = QLabel(entry.place)
-        self.place.setProperty("role", "muted")
+        self.name = NameLabel(entry.name)
+        self.place = plain(entry.place, "muted")
         self.progress = QLabel(entry.progress)
-        self.progress.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.progress.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         layout.addWidget(self.name)
         layout.addWidget(self.place)
         layout.addStretch(1)
         layout.addWidget(self.progress)
+        self.explore = QPushButton("Explore")
+        self.explore.setProperty("role", "link")
+        self.explore.setAccessibleName(f"Explore {entry.name}")
+        layout.addWidget(self.explore)
 
 
 class SetsPage(QWidget):
@@ -216,15 +223,14 @@ class SetsPage(QWidget):
         )
 
     def _list_omero(self, conn: Any, generation: int) -> None:
-        known = {e.ref for e in self.entries if isinstance(e.ref, int)}
+        known = list(self.entries)
 
         def listed(found: list[SetEntry]) -> None:
             if generation != self._generation:
                 return
             self._show(self.entries + found)
             self._done()
-            for entry in found:
-                self._fill_progress(conn, entry, generation)
+            self._fill_progress(conn, iter(self.entries), generation)
 
         def failed(_: BaseException) -> None:
             if generation == self._generation:
@@ -234,21 +240,30 @@ class SetsPage(QWidget):
             lambda: omero_sets(conn, known), listed, "list the sets on OMERO", failed
         )
 
-    def _fill_progress(self, conn: Any, entry: SetEntry, generation: int) -> None:
+    def _fill_progress(
+        self, conn: Any, entries: Iterator[SetEntry], generation: int
+    ) -> None:
+        """Read how far the sets on OMERO are, also those with a folder here: others
+        work on them too. One job at a time, so opening a set need not wait for all."""
+        entry = next(entries, None)
+        if entry is None or generation != self._generation:
+            return
+
         def read() -> str:
-            if self._closed or generation != self._generation:
-                return ""  # the page moved on: leave the IO worker free
-            words = progress_words(summarize(entry.ref, conn))
-            look = isinstance(entry.ref, int) and not set_access(conn, entry.ref).write
-            return f"{words}, look only" if look else words
+            table = table_on(entry, conn)
+            if table is None:
+                return ""
+            words = progress_words(summarize(table, conn))
+            return words if set_access(conn, table).write else f"{words}, look only"
 
         def done(words: str) -> None:
             if words and generation == self._generation:
                 entry.progress = words
                 self._update_row(entry)
+            self._fill_progress(conn, entries, generation)
 
-        # A set that cannot be read stays listed without progress.
-        self.window_.io.run(read, done, lambda _: None)
+        # A set that cannot be read stays listed as it was.
+        self.window_.io.run(read, done, lambda _: done(""))
 
     def _show(self, entries: list[SetEntry]) -> None:
         self.entries = entries
@@ -257,7 +272,9 @@ class SetsPage(QWidget):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, entry)
             row = SetRow(entry)
-            item.setSizeHint(row.sizeHint() + QSize(0, 1))  # the line below it
+            row.explore.clicked.connect(lambda _, e=entry: self._explore(e))
+            # As wide as the list, whatever the name; 1 for the line below it.
+            item.setSizeHint(QSize(0, row.sizeHint().height() + 1))
             self.list.addItem(item)
             self.list.setItemWidget(item, row)
 
@@ -270,7 +287,15 @@ class SetsPage(QWidget):
                     row.progress.setText(entry.progress)
 
     def _done(self) -> None:
-        if self.entries:
+        on_omero = [
+            e for e in self.entries if not e.config or e.config.identity.table_id
+        ]
+        if self.window_.conn is not None and len(on_omero) >= LISTED:
+            self.status.setText(
+                f"Of the sets on OMERO the {LISTED} newest are listed; older ones may "
+                "be missing."
+            )
+        elif self.entries:
             self.status.setText(
                 ""
                 if self.window_.conn is not None
@@ -289,20 +314,27 @@ class SetsPage(QWidget):
 
     def _activated(self, item: QListWidgetItem) -> None:
         entry = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(entry, SetEntry):
-            return
-        window = self.window_
-        on_omero = isinstance(entry.ref, int)
-        if on_omero and entry.host and not _same_host(window.conn, entry.host):
-            if window.conn is not None:
-                window.say(f"{entry.name} is on {entry.host}. Log in there to open it.")
-            window.log_in(lambda: self.open_set.emit(entry.ref), entry.host)
-            return
-        self.open_set.emit(entry.ref)
+        if isinstance(entry, SetEntry):
+            self._open(entry, self.open_set.emit)
+
+    def _explore(self, entry: SetEntry) -> None:
+        window, config = self.window_, entry.config
+        if config is not None and config.storage == "local":
+            window.explore_set(entry.ref)  # its images are here as well, once read
+        else:
+            self._open(entry, window.explore_set)
+
+    def _open(self, entry: SetEntry, how: Callable[[Any], None]) -> None:
+        if entry.config is None:  # found on the server logged in to
+            how(entry.ref)
+        else:
+            self.window_.with_login(entry.config, lambda: how(entry.ref))
 
     # --- window hooks --------------------------------------------------------------
 
     def connection_changed(self) -> None:
+        # The other table IDs mean nothing on the next server.
+        self._show([e for e in self.entries if isinstance(e.ref, Path)])
         self.account.refresh()
         self.refresh()
 
@@ -311,4 +343,4 @@ class SetsPage(QWidget):
 
     def close_page(self) -> None:
         self._closed = True
-        self._generation += 1  # answers still on their way find no page
+        self._generation += 1  # answers still on their way are for no one

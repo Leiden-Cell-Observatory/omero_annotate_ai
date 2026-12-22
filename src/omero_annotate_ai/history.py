@@ -24,18 +24,21 @@ import csv
 import io
 import logging
 import os
+import re
 import shutil
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 import tifffile
 
-from .bundle import atomic_write, file_digest, mask_path, pixel_digest
-from .rows import UNKNOWN, Row, as_moment
+from .bundle import atomic_write, file_digest, mask_path, pixel_digest, read_tiff
+from .errors import IntegrityError
+from .rows import EXTERNAL_TOOL, UNIT_ID, UNKNOWN, Row, as_moment
 
 if TYPE_CHECKING:
     from .core.annotation_config import SessionRecord
@@ -81,6 +84,22 @@ class Event:
 
 COLUMNS = tuple(f.name for f in fields(Event))
 
+MOST_BYTES = 2**28
+"""A larger history is not read: that is 200,000 events, or somebody's mistake."""
+
+_DIGEST = re.compile("[0-9a-f]{64}")
+
+
+def _sound(event: Event) -> bool:
+    """Whether an event is one this package can have written. Everybody in an OMERO
+    group can write the table, and the id and the mask become a file name."""
+    return (
+        UNIT_ID.fullmatch(event.annotation_id) is not None
+        and event.action in get_args(Action)
+        and (not event.mask or _DIGEST.fullmatch(event.mask) is not None)
+        and (not event.time or as_moment(event.time) is not None)
+    )
+
 
 def from_records(records: Iterable[Mapping[str, Any]]) -> list[Event]:
     """The events in table rows; what is no event is left out."""
@@ -89,9 +108,13 @@ def from_records(records: Iterable[Mapping[str, Any]]) -> list[Event]:
         try:
             values: dict[str, Any] = {name: str(record[name]) for name in COLUMNS}
             values["session"] = int(record["session"])
-            found.append(Event(**values))
-        except (KeyError, TypeError, ValueError):
-            logger.warning("Not an event of the history: %s", record)
+            event = Event(**values)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            event = None
+        if event is not None and _sound(event):
+            found.append(event)
+        else:
+            logger.warning("Not an event of the history: %s", str(record)[:300])
     return found
 
 
@@ -100,9 +123,19 @@ def read_file(folder: Path) -> list[Event]:
     path = folder / HISTORY_FILE
     if not path.exists():
         return []
-    text = path.read_text(encoding="utf-8")
+    if path.stat().st_size > MOST_BYTES:
+        logger.warning("%s is too large for a history and is not read", path)
+        return []
+    text = path.read_text(encoding="utf-8", errors="replace")
     whole = text[: text.rfind("\n") + 1]  # a crash can leave half a line at the end
-    return from_records(csv.DictReader(io.StringIO(whole)))
+    return from_records(_records(whole))
+
+
+def _records(text: str) -> Iterable[Mapping[str, Any]]:
+    try:
+        yield from csv.DictReader(io.StringIO(text))
+    except csv.Error:  # e.g. a field of 100 kB: what comes before it can be read
+        logger.warning("The history is damaged", exc_info=True)
 
 
 def checked(rows: Iterable[Row], events: Iterable[Event]) -> set[str]:
@@ -125,19 +158,25 @@ _WORDS: dict[Action, str] = {
 
 
 def in_words(events: Sequence[Event], names: Mapping[str, str] | None = None) -> str:
-    """A unit's history (:meth:`History.of`) in a line: "Changed by ben on 3 March
-    2027, first drawn by anna". ``names`` gives people's full names."""
+    """A unit's history (:meth:`History.of`) in a line: "Checked by cleo on 3 March
+    2027, changed by ben, first drawn by anna". ``names`` gives people's full names.
+    Names are text other people wrote."""
     if not events:
         return ""
 
     def by(event: Event) -> str:
-        who = event.tool or event.who
-        return f"{_WORDS[event.action]} by {(names or {}).get(who, who)}"
+        done, who = _WORDS[event.action], event.tool or event.who
+        if event.tool == EXTERNAL_TOOL:  # drawn elsewhere: who is not known
+            done, who = "brought in", event.who
+        return f"{done} by {(names or {}).get(who, who)}"
 
     first, last = events[0], events[-1]
     text = by(last)
     if when := as_moment(last.time):
         text += f" on {when.day} {when:%B %Y}"
+    earlier = [e for e in events[1:-1] if e.action != "checked"]
+    if last.action == "checked" and earlier:
+        text += f", {by(earlier[-1])}"
     if first is not last and first.action == "drawn":
         text += f", first {by(first)}"
     return text[0].upper() + text[1:]
@@ -180,27 +219,32 @@ class History:
     def mask(self, annotation_id: str, digest: str) -> np.ndarray | None:
         """The outlines a unit had: ``digest`` is an event's ``mask``. From the set's
         folder, else from OMERO; None when nobody kept them."""
+        row = next(
+            (r for r in self._set.rows if r.annotation_id == annotation_id), None
+        )
+        if row is None or not _DIGEST.fullmatch(digest):
+            return None
         kept = self._kept_path(annotation_id, digest)
-        for path in (mask_path(self._set.bundle_dir, annotation_id), kept):
-            if path.exists():
-                pixels = np.asarray(tifffile.imread(path))
-                if pixel_digest(pixels) == digest:
-                    return pixels
+        reads: list[Callable[[], np.ndarray | None]] = [
+            partial(read_tiff, path, partial(self._set.most_pixels, row))
+            for path in (mask_path(self._set.bundle_dir, annotation_id), kept)
+            if path.exists()
+        ]
+        for pixels in _readable(reads):
+            if pixel_digest(pixels) == digest:
+                return pixels
         table_id = self._set.table_id
         if table_id is None:
             return None
-        writes, conn = self._set.omero_writes, self._set.conn
-        labels = writes.retired_labels(
-            conn, table_id, self._set.upload_tag(annotation_id)
+        labels = self._set.omero_writes.retired_labels(
+            self._set.conn, table_id, self._set.upload_tag(annotation_id)
         )
-        labels += [
-            r.label_id
-            for r in self._set.rows
-            if r.annotation_id == annotation_id and r.label_id is not None
-        ]
-        for label_id in labels:
-            pixels = writes.download_label(conn, label_id)
-            if pixels is not None and pixel_digest(pixels) == digest:
+        if row.label_id is not None:
+            labels.append(row.label_id)
+        for pixels in _readable(
+            [partial(self._set.download_mask, row, i) for i in labels]
+        ):
+            if pixel_digest(pixels) == digest:
                 return pixels
         return None
 
@@ -339,7 +383,7 @@ class History:
         return True
 
     def _add(self, events: Sequence[Event]) -> None:
-        news = [e for e in events if self._take(e)]
+        news = [e for e in events if _sound(e) and self._take(e)]
         self._append(news)
         self._waiting += news
 
@@ -355,10 +399,10 @@ class History:
             writer.writerow([" ".join(str(v).splitlines()) for v in values])
         try:
             with path.open("a+b") as handle:
-                handle.seek(0)
-                there = handle.read()
-                whole = there.rfind(b"\n") + 1
-                if whole < len(there):  # half a line, left by a crash
+                size = handle.seek(0, io.SEEK_END)
+                start = handle.seek(max(0, size - 2**16))
+                whole = start + handle.read().rfind(b"\n") + 1
+                if whole < size:  # half a line, left by a crash
                     handle.truncate(whole)
                 header = b"" if whole else (",".join(COLUMNS) + "\n").encode()
                 handle.write(header + text.getvalue().encode())
@@ -370,6 +414,21 @@ class History:
     def _kept_path(self, annotation_id: str, digest: str) -> Path:
         folder = self._set.bundle_dir / "history"
         return folder / f"{annotation_id}_{digest[:16]}.tif"
+
+
+def _readable(
+    reads: Iterable[Callable[[], np.ndarray | None]],
+) -> Iterator[np.ndarray]:
+    """What ``reads`` give, one by one; a file that is no mask of the unit is left out:
+    anybody in the group can have put it there."""
+    for read in reads:
+        try:
+            pixels = read()
+        except (IntegrityError, tifffile.TiffFileError):
+            logger.warning("Not read as earlier outlines", exc_info=True)
+            continue
+        if pixels is not None:
+            yield pixels
 
 
 def _made_with(

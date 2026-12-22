@@ -138,7 +138,7 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
             if annotation.label_id is not None:
                 annotation.roi_id = rois[0] if rois else None
             elif labels:
-                pixels = writes.download_label(training_set.conn, labels[0])
+                pixels = training_set.download_mask(annotation, labels[0])
                 if pixels is None or pixel_digest(pixels) != pixel_digest(label_img):
                     annotation.processed = False
                     annotation.error = (
@@ -197,7 +197,7 @@ def delete_attempts(
     labels, rois = writes.find_tagged(conn, annotation.image_id, tag)
     others = False
     for label_id in (i for i in labels if i not in keep):
-        pixels = writes.download_label(conn, label_id)
+        pixels = training_set.download_mask(annotation, label_id)
         if pixels is not None and pixel_digest(pixels) in digests:
             writes.delete_objects(conn, "FileAnnotation", [label_id])
         else:

@@ -21,6 +21,10 @@ the same images and patches as before. A local set (`storage: local`) is opened 
 folder: `TrainingSet.open("~/omero_annotate_ai/local/<id>_<name>")`. In the widget,
 choose *Open training set* and pick the set.
 
+To only look at a set, open it with `read_only=True`: nothing is repaired, claimed or
+written, also when a session on this computer was interrupted. What would change it raises
+`NoWriteAccess`; open it again without `read_only` to go on.
+
 On an opened set you can change only what does not alter the existing rows:
 
 - more timepoints of images in the set:

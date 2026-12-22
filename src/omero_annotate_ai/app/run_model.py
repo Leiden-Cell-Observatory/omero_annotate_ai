@@ -669,20 +669,6 @@ def drop_image(ts: TrainingSet, annotation_id: str) -> None:
     (path.parent.parent / "model_input" / path.name).unlink(missing_ok=True)
 
 
-def count_next(ts: TrainingSet) -> bool:
-    """Count the objects of one image whose count is not known on this computer (the
-    table on OMERO does not have it); False when there was none (IO thread)."""
-    row = next(
-        (r for r in ts.rows if r.processed and not r.excluded and r.n_objects is None),
-        None,
-    )
-    if row is None:
-        return False
-    labels = ts.saved_mask(row)
-    row.n_objects = 0 if labels is None else int(np.count_nonzero(np.unique(labels)))
-    return True
-
-
 # --- What to look at first ----------------------------------------------------------------
 
 

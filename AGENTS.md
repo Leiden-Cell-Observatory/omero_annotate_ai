@@ -59,7 +59,7 @@ a new file per feature.
 | `annotators.py` / `presegment.py` | `test_annotators.py` / `test_presegment*.py` |
 | `sources/` | `test_image_sources.py` |
 | `provenance.py` / `schema_export.py` | `test_provenance.py` / `test_schema_export.py` |
-| `omero/` | `test_omero_functions.py`, `test_simple_connection.py` |
+| `omero/` | `test_omero_functions.py`, `test_simple_connection.py`, `test_certificates.py` |
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
@@ -67,7 +67,9 @@ a new file per feature.
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/run_model.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
+| `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
+| `app/explore_*.py` | `test_app_explore.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 

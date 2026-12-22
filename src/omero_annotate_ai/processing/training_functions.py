@@ -3,6 +3,7 @@
 import logging
 import shutil
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -15,13 +16,13 @@ import numpy as np
 import pandas as pd
 from tifffile import imread
 
-from ..bundle import file_digest
+from ..bundle import file_digest, pixel_digest, read_tiff
 from ..core.annotation_config import NormalizationConfig
 from ..errors import IntegrityError
 from ..omero._untyped import ezomero
 from ..provenance import describe_change
 from ..rows import EXCLUDED, rows_from_frame
-from ..sources import OmeroImageSource, read_unit
+from ..sources import OmeroImageSource, most_pixels, read_unit
 from ..utils.logging import create_training_logger
 from .bia_data import changed_input, integrity_message
 from .normalization import NormalizationRecorder, write_native_sidecar
@@ -418,7 +419,8 @@ def _records_from_table(
 
     Raises:
         IntegrityError: A label file's pixels no longer match the ``mask_digest``
-            recorded when it was annotated (raised here), or an image region no
+            recorded when it was annotated or are more than its image has (raised
+            here), or an image region no
             longer matches its ``input_digest`` (raised when the image is read,
             while the layout is written). Rows without a digest are not checked.
 
@@ -441,13 +443,10 @@ def _records_from_table(
                 logger.warning(f"Skipping annotation {annotation_id}: no label")
             continue
         recorded = str(row.get("mask_digest") or "")
-        if recorded and recorded != "nan" and file_digest(label_path) != recorded:
+        label = read_tiff(label_path, partial(most_pixels, source, unit))
+        if recorded and recorded != "nan" and pixel_digest(label) != recorded:
             iscc = str(row.get("mask_iscc") or "")
-            change = describe_change(
-                iscc if iscc != "nan" else None,
-                np.asarray(imread(label_path)),
-                mask=True,
-            )
+            change = describe_change(iscc if iscc != "nan" else None, label, mask=True)
             changed.append(f"{annotation_id} ({change})" if change else annotation_id)
 
         category = str(row["category"])

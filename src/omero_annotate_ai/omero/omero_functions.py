@@ -3,8 +3,9 @@
 import logging
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import ezomero
@@ -15,6 +16,7 @@ import pandas as pd
 import tifffile
 from omero.sys import ParametersI
 
+from ..bundle import read_tiff
 from ..core.annotation_config import AnnotationConfig
 from ..processing.image_functions import label_to_rois
 from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
@@ -727,14 +729,17 @@ def find_tagged(conn, image_id: int, tag: str) -> tuple[list[int], list[int]]:
     )
 
 
-def download_label(conn, label_id: int) -> np.ndarray | None:
-    """Pixels of an uploaded label file, or None if it no longer exists."""
+def download_label(conn, label_id: int, most: Callable[[], int]) -> np.ndarray | None:
+    """Pixels of an uploaded label file, or None if it no longer exists.
+
+    Raises:
+        IntegrityError: It holds more than ``most()`` pixels, those of its image.
+    """
     if conn.getObject("FileAnnotation", int(label_id)) is None:
         return None
     with tempfile.TemporaryDirectory() as tmp:
-        return np.asarray(
-            tifffile.imread(ezomero.get_file_annotation(conn, int(label_id), tmp))
-        )
+        path = ezomero.get_file_annotation(conn, int(label_id), tmp)
+        return None if path is None else read_tiff(Path(path), most)
 
 
 def upload_annotation_input_image(

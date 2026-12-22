@@ -8,7 +8,7 @@ Only `name` is required. Everything else has a default.
 !!! tip "Typos are errors"
     Unknown keys are refused when a config is loaded, in every section, so a misspelt
     setting never falls back to a default unnoticed. Keys from older versions name their
-    replacement.
+    replacement. YAML aliases (`*name`) are refused: write the values out.
 
 ## A minimal example
 
@@ -196,7 +196,7 @@ When `methodology.tools` is empty, the exports describe the tool from this secti
 |---|---|---|
 | `label_colormap` | `gray` | napari colormap of the annotated channel. |
 | `context_channels` | `[]` | Extra channels shown in napari for orientation only; never used for training. Must differ from the label channel. |
-| `context_channel_names` | – | Display names for the context channels (same length). |
+| `context_channel_names` | – | Display names for the context channels (same length). A name given twice is shown with a number: `Fluo`, `Fluo (2)`. |
 | `context_channel_colormaps` | – | napari colormaps for the context channels, e.g. `[magenta, green]`. |
 
 ### `workflow`: how the run behaves
@@ -321,8 +321,10 @@ The selection is written to the MIFA annotation coverage, to Croissant
 `train_n`/`validate_n`/`test_n` and the fractions count units:
 
 - `image` (default): an image (a plate field) with all its timepoints and z-slices.
-  Fields from one well may end up in different splits.
-- `well`: all fields of a plate well. Needs plate data with well information
+  Images of one well are not used both to train on and to validate or test, as far as
+  there are enough wells: every split (and, with `stratify_by`, every condition in it)
+  still gets the number of images asked for, and a well is shared where that needs it.
+- `well`: all fields of a plate well, never divided. Needs plate data with well information
   (OMERO plates or OME-Zarr HCS plates).
 
 Whether fields of one well are independent enough to be split apart depends on the
@@ -475,7 +477,9 @@ annotated.
 uses and the server's `database_uuid`, which stays the same if the server moves. The
 exported set needs it, because its records name images only as `omero:image:<id>`.
 It is taken from the connection when a set is created, and filled in when an older set,
-made before it was recorded, is opened with a connection. You can add `web_url`, the address of the
+made before it was recorded, is opened with a connection. Opening a set from its folder
+while logged in to another server raises `WrongServer`, which names the right one: image
+and table IDs mean something else there. You can add `web_url`, the address of the
 server's OMERO.web, for readers of the exported set. The
 rows (one per annotation unit, with its split and state) live in `tracking_table.csv`
 and the OMERO table, not in the config. To start a new set from a saved config, remove

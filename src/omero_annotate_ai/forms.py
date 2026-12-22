@@ -44,6 +44,20 @@ _CONTEXT_COLORMAPS = ("blue", "magenta", "green", "yellow", "cyan")
 _UNIQUE_KEY_MIN_WELLS = 12
 
 
+def seed_number(text: str) -> int | None:
+    """The seed typed in a form; None when left empty.
+
+    Raises:
+        ValueError: It is not a whole number from 0.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    if not text.isdecimal():  # isdigit() also takes superscripts, int() does not
+        raise ValueError(f"Seed must be a whole number, 0 or more, not {text!r}")
+    return int(text)
+
+
 def default_counts(n_images: int) -> dict[str, int]:
     """Images per split to start from: 20 / 5 / 5, or with fewer images two thirds,
     one sixth and one sixth, at least one each as far as they go."""
@@ -258,10 +272,7 @@ class NewSetForm:
         )
         for category, key in SPLITS:
             setattr(config.training, key, int(self.counts.get(category, 0)))
-        seed = self.seed.strip()
-        if seed and not seed.lstrip("-").isdigit():
-            raise ValueError(f"Seed must be a whole number, not {seed!r}")
-        config.split.seed = int(seed) if seed else None
+        config.split.seed = seed_number(self.seed)
         config.ai_model.pretrained_from = self.model
         config.workflow.batch_size = int(self.batch_size)
         config.storage = self.storage

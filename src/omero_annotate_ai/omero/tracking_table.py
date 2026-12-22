@@ -314,9 +314,17 @@ def read_table(conn, table_id: int) -> pd.DataFrame:
     return _read_all(_open(conn, table_id))
 
 
-def read_any_table(conn, table_id: int) -> pd.DataFrame:
-    """All rows of a table that is not a tracking table."""
-    return _read_all(_open_file(conn, table_id, _file_annotation(conn, table_id)))
+def read_any_table(conn, table_id: int, most_bytes: int) -> pd.DataFrame:
+    """All rows of a table that is not a tracking table; ``ValueError`` when they take
+    more than ``most_bytes`` (anybody in the group can have written them)."""
+    table = _open_file(conn, table_id, _file_annotation(conn, table_id))
+    size = table.getNumberOfRows() * sum(
+        getattr(h, "size", 8) for h in table.getHeaders()
+    )
+    if size > most_bytes:
+        table.close()
+        raise ValueError(f"Table {table_id} holds {size} bytes and is not read")
+    return _read_all(table)
 
 
 def append_rows(conn, table_id: int, df: pd.DataFrame) -> None:

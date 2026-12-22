@@ -1,5 +1,6 @@
 """Model processes through Appose: stand-in workers (numpy only), real micro-SAM opt-in."""
 
+import importlib.util
 import json
 import os
 import re
@@ -18,10 +19,12 @@ from omero_annotate_ai.app.models import (  # noqa: E402
     DEFAULT_SAM,
     MICROSAM_LOAD,
     SCRIPTS,
+    TORCH,
     ModelError,
     ModelWorkers,
     Prompt,
     Scripts,
+    _Service,
     describe,
 )
 
@@ -87,6 +90,38 @@ class TestStandInWorkers:
         gone = str(tmp_path / "organoids_ab12cd34")
         with pytest.raises(ModelError, match="organoids_ab12cd34 is no longer on"):
             workers.propose("cellpose4", discs(), {"own_model": gone})
+
+    def test_a_model_file_cannot_run_code(self, tmp_path, monkeypatch):
+        """A model may come from anybody in the OMERO group, and a pickle runs code."""
+        if importlib.util.find_spec("torch") is None:
+            pytest.skip("PyTorch is not installed")
+        monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")  # the worst case
+        own, ran = tmp_path / "model", tmp_path / "ran"
+        own.touch()
+        save = f"""
+import pathlib, torch
+class Model:
+    def __reduce__(self):
+        return pathlib.Path.touch, (pathlib.Path({str(ran)!r}),)
+torch.save(Model(), own_model)
+torch.load(own_model, map_location="cpu", mmap=True)  # as Cellpose 4.2.1.1 does
+"""
+        w = ModelWorkers(
+            lambda model: Path(sys.prefix), {"cellpose4": Scripts("", {"run": save})}
+        )
+        try:
+            with pytest.raises(ModelError, match="weights_only"):
+                w.propose("cellpose4", discs(), {"own_model": str(own)})
+        finally:
+            w.close()
+        assert not ran.exists()
+
+    def test_released_processes_start_again(self, workers):
+        workers.propose("echo", discs(), {})
+        (service,) = workers._services.values()
+        workers.release()
+        service.service._process.wait(timeout=10)
+        assert np.array_equal(workers.propose("echo", discs(), {}), discs())
 
     def test_labels_come_back_unchanged(self, workers):
         image = discs()
@@ -297,6 +332,18 @@ time.sleep(60)
         finally:
             w.close()
 
+    def test_the_libraries_are_loaded_before_the_process_listens(self):
+        # On Windows importing NumPy later waits forever.
+        early = "import sys; task.outputs['early'] = "
+        script = Scripts("", {"run": early + "'csv' in sys.modules"}, "numpy, csv")
+        service = _Service("echo", Path(sys.prefix), script)
+        try:
+            assert service.run(script.calls["run"], {})["early"]
+            assert service.run(early + "'numpy' in sys.modules", {})["early"]
+        finally:
+            service.close()
+        assert all(s.imports.startswith("numpy") for s in SCRIPTS.values())
+
     @pytest.mark.parametrize("model", ["cellpose4", "cellpose3"])
     def test_cellpose_takes_any_gpu(self, model):
         # Asking CUDA first would leave out Apple's GPU (MPS).
@@ -337,6 +384,9 @@ class TestMicroSamScript:
         prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
         prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
         prompts.tiled_promptable_segmentation_2d = None
+        mps = SimpleNamespace(is_available=lambda: False)
+        torch = SimpleNamespace(backends=SimpleNamespace(mps=mps))
+        monkeypatch.setitem(sys.modules, "torch", torch)
         for name in ("micro_sam", "micro_sam.v2"):
             monkeypatch.setitem(sys.modules, name, ModuleType(name))
         devices = ModuleType("micro_sam.util")
@@ -369,6 +419,67 @@ class TestMicroSamScript:
             script.embed("a", pixels, "p", model, 4)
         assert script.computed == [("one", "p"), ("two", "p")]
         assert script.closed == ["p"]  # the first one's file, before it is written
+
+
+@pytest.mark.unit
+class TestTorchScripts:
+    @pytest.mark.parametrize(("system", "changed"), [("26.7.3", True), ("15.8", False)])
+    def test_on_a_new_macos_layers_are_done_in_steps(
+        self, monkeypatch, system, changed
+    ):
+        torch = pytest.importorskip("torch")
+        functional = torch.nn.functional
+        linear, attention = functional.linear, functional.scaled_dot_product_attention
+        monkeypatch.setattr(functional, "linear", linear)  # put back afterwards
+        monkeypatch.setattr(functional, "scaled_dot_product_attention", attention)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+        monkeypatch.setattr("platform.mac_ver", lambda: (system, ("", "", ""), ""))
+        exec(TORCH, {})
+        assert (functional.linear is not linear) is changed
+        x, weight, bias = torch.randn(2, 5), torch.randn(3, 5), torch.randn(3)
+        for b in (bias, None):
+            assert torch.allclose(functional.linear(x, weight, b), linear(x, weight, b))
+        q, k, v = torch.randn(3, 2, 4, 6, 8)
+        mask = torch.ones(6, 6, dtype=torch.bool).tril()
+        for how in ({}, {"dropout_p": 0.0}, {"scale": 0.3}, {"attn_mask": mask}):
+            ours = functional.scaled_dot_product_attention(q, k, v, **how)
+            assert torch.allclose(ours, attention(q, k, v, **how), atol=1e-6)
+
+    @pytest.mark.parametrize(
+        ("device", "slow", "half"),
+        [
+            ("cpu", "bfloat16", False),
+            ("cpu", "float32", True),
+            ("cuda", "bfloat16", True),
+            ("mps", "float32", False),
+        ],
+    )
+    def test_cellpose_4_uses_the_fastest_numbers(self, monkeypatch, device, slow, half):
+        clock, asked = [0.0], []
+        torch = SimpleNamespace(
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+            ones=lambda *_, dtype: dtype,
+            bfloat16="bfloat16",
+            float32="float32",
+        )
+
+        def linear(x, _):
+            clock[0] += 5 if x == slow else 1
+
+        torch.nn = SimpleNamespace(functional=SimpleNamespace(linear=linear))
+        cellpose = ModuleType("cellpose")
+        cellpose.core = SimpleNamespace(
+            assign_device=lambda gpu: (SimpleNamespace(type=device), True)
+        )
+        cellpose.models = SimpleNamespace(CellposeModel=lambda **how: asked.append(how))
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        monkeypatch.setitem(sys.modules, "cellpose", cellpose)
+        monkeypatch.setattr("time.perf_counter", lambda: clock[0])
+        task = SimpleNamespace(export=lambda **_: None, outputs={})
+        scope = {"task": task, "gpu": True}
+        exec(SCRIPTS["cellpose4"].load, scope)
+        scope["get"]("cpsam_v2", "")
+        assert asked[0]["use_bfloat16"] is half
 
 
 @pytest.mark.unit

@@ -35,7 +35,7 @@ import numpy as np
 import tifffile
 from qtpy.QtCore import QObject, QTimer, Signal
 
-from ..bundle import atomic_write, conflict_path, mask_path, pixel_digest
+from ..bundle import atomic_write, conflict_path, mask_path, pixel_digest, read_tiff
 from ..errors import ConnectionFailed
 from ..session import NEEDS_REVIEW
 from .window import sentence
@@ -536,7 +536,9 @@ class AnnotateLoop(QObject):
             # Accepted in an earlier run that could not save it: not to be drawn twice.
             left = mask_path(self._ts.bundle_dir, item.annotation_id)
             with contextlib.suppress(Exception):
-                labels = np.asarray(tifffile.imread(left)) if left.exists() else None
+                labels = (
+                    read_tiff(left, lambda: item.pixels.size) if left.exists() else None
+                )
             if labels is not None and labels.shape != item.pixels.shape[:2]:
                 labels = None
         name, well, condition = item.annotation_id, "", ""
