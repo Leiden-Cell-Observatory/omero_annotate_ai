@@ -671,6 +671,7 @@ class TestAcceptedHere:
         events = []
         again = reopen(ts, source, omero, events, user="anna", home=tmp_path / "a")
         assert drawn_by(again.rows[0], again.config.sessions) == "ben"
+        assert "unknown" not in {e.who for e in again.history.of(unit)}
         assert (again.saved_mask(again.rows[0]) == 8).all()
         assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
         assert [e.action for e in events if isinstance(e, ReconcileAction)][
@@ -678,6 +679,26 @@ class TestAcceptedHere:
         ] == "kept"
         (event,) = again.history.unsaved(unit)
         assert (again.history.mask(unit, event.mask) == 7).all()
+
+    def test_their_upload_goes_when_somebody_was_first(self, tmp_path):
+        """anna's computer died when the label file was sent; ben went on meanwhile."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session(review=True)
+        batch = session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        omero.crash = {"label_after": omero.calls["label_after"] + 1}
+        with pytest.raises(Crash):
+            session.save(batch, unit, path)
+        omero.crash = {}
+        omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""  # long ago
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        ben.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        again = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert len(again.history.unsaved(unit)) == 1 and not again.rows[0].error
 
     def test_outlines_put_back_by_somebody_stay(self, tmp_path):
         """anna's correction, saved long ago, is still in her folder and says that it
@@ -692,6 +713,24 @@ class TestAcceptedHere:
             again = reopen(ts, source, omero, user=user, home=tmp_path / home)
             assert again.rows[0].mask_digest == first
         assert len(again.history.of(unit)) == 3
+
+    def test_also_when_anna_never_saw_that(self, tmp_path):
+        """She corrected them offline before ben changed them and put them back."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit, first = ts.rows[0].annotation_id, ts.rows[0].mask_digest
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session(review=True)
+        session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        session.keep(unit, path)
+        session.finish()
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        ben.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        ben.restore(unit, first)
+        again = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        assert again.rows[0].mask_digest == first
+        assert len(again.history.unsaved(unit)) == 1
 
     def test_outlines_accepted_as_they_were_leave_no_file(self, tmp_path):
         ts, source, omero = annotated_set(tmp_path, n_images=1)

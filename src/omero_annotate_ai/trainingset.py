@@ -1838,11 +1838,15 @@ class TrainingSet:
     def _catch_up_history(self) -> None:
         """Write down what the rows tell that is in no history: work an interrupted run
         or version 0.6 did."""
-        known = {s.id for s in self._config.sessions}
-        if any(r.processed and r.session not in known for r in self.rows):
-            self._merge_remote_config()  # other computers' sessions: who they belong to
+        self.meet_sessions(self.rows)
         self.history.note(self.rows)
         self.history.publish()
+
+    def meet_sessions(self, rows: Iterable[Row]) -> None:
+        """Read the sessions of other computers that saved ``rows``: whose they are."""
+        known = {s.id for s in self._config.sessions}
+        if any(r.processed and r.session not in known for r in rows):
+            self._merge_remote_config()
 
     def _check_images_are_here(self) -> None:
         """For a set that does not say which server it is on: refuse this one if its

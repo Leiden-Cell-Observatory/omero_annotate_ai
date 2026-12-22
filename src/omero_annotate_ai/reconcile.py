@@ -185,6 +185,8 @@ class _Reconciler:
     unsaved: dict[str, list[Path]]
     changed: bool = False
     repaired: set[str] = field(default_factory=set[str])
+    left: dict[str, str] = field(default_factory=dict[str, str])
+    """Units that somebody else changed first, perhaps while this computer uploaded."""
     made: dict[str, str | None] = field(default_factory=dict[str, "str | None"])
     """The models that took part in what is saved now, for the history."""
 
@@ -247,10 +249,15 @@ class _Reconciler:
         """Whether nobody else changed the unit after these outlines were accepted."""
         if not unit.processed:
             return True
+        saved = as_moment(unit.annotation_updated_at)
+        later = saved is None or this.moment > saved.timestamp()
         if this.accepted.session == unit.session:
-            saved = as_moment(unit.annotation_updated_at)
-            return saved is None or this.moment > saved.timestamp()
-        return not unit.excluded and this.accepted.replaces == (unit.mask_digest or "")
+            return later
+        same = not unit.excluded and this.accepted.replaces == (unit.mask_digest or "")
+        events = self.training_set.history.of(unit.annotation_id)
+        times = [e.time for e in events if e.mask and e.mask == unit.mask_digest]
+        put_back = len(times) > 1  # perhaps after these were accepted
+        return same and (later or not put_back)
 
     def save(
         self, unit: Row, local: Row | None, mask: Path, found: list[_Waiting]
@@ -266,6 +273,7 @@ class _Reconciler:
         if not self._may_save(unit, last):
             for this in found:
                 self._lose(unit, this.path, this.accepted)
+            self.left[unit.annotation_id] = "an upload may be left on the image"
             return None
         ts, bundle = self.training_set, self.training_set.bundle_dir
         for this in older:
@@ -649,11 +657,6 @@ def reconcile(
             fixer.event(unit.annotation_id, "adopted", "exclusion from the local copy")
         elif step == "mirror":
             fixer.mirror(unit, mask, digest)
-            if local is not None and local.error:
-                if held_by_other(unit.claimed_by, unit.claimed_at, me, hours):
-                    unit.error = local.error  # not while a colleague changes it
-                else:
-                    fixer.tidy(unit, local.error)
         elif step == "verify":
             assert local is not None
             fixer.verify(unit, local, mask, accepted)
@@ -661,6 +664,12 @@ def reconcile(
             fixer.find_tagged(unit, mask, accepted)
         elif step == "reset":
             fixer.event(unit.annotation_id, "reset", "marked done locally, but no mask")
+        left = fixer.left.get(unit.annotation_id) or (local.error if local else None)
+        if left and step in ("mirror", "excluded"):
+            if held_by_other(unit.claimed_by, unit.claimed_at, me, hours):
+                unit.error = left  # not while a colleague changes it
+            else:
+                fixer.tidy(unit, left)
         fixer.clean(unit)
         if not unit.processed:
             if (
@@ -679,7 +688,7 @@ def reconcile(
     changed += [r for r in rows if r.annotation_id not in remote_ids]
     if changed and not training_set.is_local:
         training_set.write_table(changed)
-    training_set.history.note(
-        [r for r in changed if r.annotation_id in fixer.made], fixer.made
-    )
+    made = [r for r in changed if r.annotation_id in fixer.made]
+    training_set.meet_sessions(made)
+    training_set.history.note(made, fixer.made)
     return fixer.changed
