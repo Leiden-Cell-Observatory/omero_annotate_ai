@@ -22,7 +22,8 @@ local ``tracking_table.csv`` row and the mask file, and :func:`decide` picks a s
                    then write them to the table.
 ``find_tagged``    A mask exists (or the local copy is gone) but no IDs: look
                    for uploads carrying the unit's tag, adopt them, upload what
-                   is missing - never a second copy.
+                   is missing - never a second copy. An upload of a mask the
+                   annotator replaced here since is deleted first.
 ``reset``          The local copy says done but has no mask and no IDs: the
                    unit goes back to pending.
 ``nothing``        Nothing to repair.
@@ -43,12 +44,25 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import tifffile
 
-from .bundle import atomic_write, file_digest, input_path, mask_path, pixel_digest
+from .bundle import (
+    atomic_write,
+    conflict_path,
+    file_digest,
+    input_path,
+    mask_path,
+    pixel_digest,
+)
 from .claims import is_live
 from .events import Progress, ReconcileAction, RepairKind
 from .provenance import describe_change, file_code, image_code
 from .rows import EXCLUDED, keep_local_values
-from .session import NEEDS_REVIEW, check_cancel, count_objects, upload_unit
+from .session import (
+    NEEDS_REVIEW,
+    check_cancel,
+    count_objects,
+    delete_attempts,
+    upload_unit,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -248,6 +262,9 @@ class _Reconciler:
         if pixels is None:  # the label file is gone: as if it was never uploaded
             self.find_tagged(unit, mask)
             return
+        if self._delete_replaced(unit, mask, pixels):
+            self.find_tagged(unit, mask)
+            return
         if not self._match_mask(unit, mask, pixels):
             unit.label_id, unit.roi_id = local.label_id, local.roi_id  # for next time
             return
@@ -259,6 +276,7 @@ class _Reconciler:
             _, rois = writes.find_tagged(conn, unit.image_id, tag)
             unit.roi_id = self._keep_first(unit, "Roi", rois)
         unit.session = local.session
+        unit.segmented_with = local.segmented_with or unit.segmented_with
         unit.input_digest = local.input_digest or unit.input_digest
         unit.input_iscc = local.input_iscc or unit.input_iscc
         unit.annotation_created_at = local.annotation_created_at
@@ -276,6 +294,8 @@ class _Reconciler:
         pixels = writes.download_label(conn, label_id) if label_id else None
         if pixels is None and not mask.exists():
             return  # nothing annotated, nothing uploaded
+        if pixels is not None and self._delete_replaced(unit, mask, pixels):
+            pixels = roi_id = None
         if pixels is not None:
             if not self._match_mask(unit, mask, pixels):
                 unit.label_id, unit.roi_id = label_id, roi_id  # for next time
@@ -295,6 +315,27 @@ class _Reconciler:
             else:
                 self.event(unit.annotation_id, "duplicate", f"{kind} {ids[1:]}")
         return ids[0] if ids else None
+
+    def _delete_replaced(self, unit: Row, mask: Path, pixels: np.ndarray) -> bool:
+        """Delete an upload this computer made and the annotator then replaced with
+        ``mask``, which could not be uploaded any more (see
+        :meth:`~omero_annotate_ai.session.AnnotationSession.keep`)."""
+        digest = pixel_digest(pixels)
+        if not mask.exists() or file_digest(mask) == digest:
+            return False
+        folder = conflict_path(self.training_set.bundle_dir, "", 0).parent
+        ours = [
+            path
+            for path in folder.glob(f"{unit.annotation_id}_session*.tif")
+            if file_digest(path) == digest
+        ]
+        if not ours:
+            return False
+        delete_attempts(self.training_set, unit, {digest})
+        for path in ours:
+            path.unlink()
+        self.event(unit.annotation_id, "pruned", "an upload replaced since")
+        return True
 
     def _match_mask(self, unit: Row, mask: Path, pixels: np.ndarray) -> bool:
         """Write the mask from the upload if missing; report it if it differs."""
@@ -382,6 +423,13 @@ def reconcile(
             assert local is not None
             fixer.verify(unit, local, mask)
         elif step == "find_tagged":
+            if (
+                local is not None
+                and mask.exists()
+                and local.mask_digest == file_digest(mask)
+            ):  # saved here but never uploaded: who drew it, and with which model
+                unit.session = local.session
+                unit.segmented_with = local.segmented_with
             fixer.find_tagged(unit, mask)
         elif step == "reset":
             fixer.event(unit.annotation_id, "reset", "marked done locally, but no mask")

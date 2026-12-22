@@ -1162,7 +1162,14 @@ class TrainingSet:
             if theirs is None:
                 continue
             newer = (theirs.label_id or 0) > (row.label_id or 0)  # OMERO IDs only grow
-            if theirs.processed and (not row.processed or newer):
+            # Excluded here, then drawn, and that upload failed: our row knows what
+            # it left on OMERO, and the exclusion is no news.
+            drawn = row.mask_digest is not None and theirs.session == row.session
+            if theirs.excluded and drawn:
+                newer = False
+            elif theirs.processed and not row.processed:
+                newer = True
+            if theirs.processed and newer:
                 keep_local_values(theirs, row)
                 self.rows[position] = theirs
             else:
