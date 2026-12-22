@@ -10,9 +10,10 @@ import logging
 import os
 from pathlib import Path
 
+import Ice
 import pytest
 
-from omero_annotate_ai.errors import ConnectionFailed
+from omero_annotate_ai.errors import ConnectionFailed, SessionEnded
 
 try:
     import omero_annotate_ai.omero.simple_connection as sc
@@ -362,7 +363,7 @@ class TestEnsureConnected:
 
     def test_an_ended_session_that_cannot_be_resumed_is_reported(self):
         conn = FakeGateway(alive=False, restores=False)
-        with pytest.raises(ConnectionFailed, match="connect again"):
+        with pytest.raises(SessionEnded, match="connect again"):
             sc.ensure_connected(conn)
 
     def test_a_failed_reconnect_is_not_the_last_one(self):
@@ -376,10 +377,11 @@ class TestEnsureConnected:
                 pass
 
         conn = FakeGateway(alive=False, restores=False)
-        conn.error = TimeoutError("nobody there")
+        conn.error = Ice.ConnectTimeoutException()
         for _ in range(2):
-            with pytest.raises(ConnectionFailed) as failed:
+            with pytest.raises(ConnectionFailed, match="does not answer") as failed:
                 sc.ensure_connected(conn)
+            assert not isinstance(failed.value, SessionEnded)  # waiting may help
             assert failed.value.__cause__ is conn.error  # tells what is the matter
             assert conn._sessionUuid == "key"  # to join it once there is an answer
             conn.c = Client()

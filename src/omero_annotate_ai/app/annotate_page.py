@@ -27,7 +27,7 @@ from ..omero.omero_utils import full_names
 from ..words import are
 from . import theme
 from .history_panel import HistoryPanel
-from .loop import AnnotateLoop, Shown
+from .loop import LOGIN_ENDED, AnnotateLoop, Shown
 from .objects import Objects
 from .outlining import NO_SAM, Outlining
 
@@ -66,6 +66,7 @@ class AnnotatePage(Outlining):
         self._done: set[str] = set()  # by anyone
         self._total = 0
         self._last_accept = 0.0
+        self._server = window.server  # as whom the set was opened
         self._step: Callable[[], None] = self.leave
         self.leave_out_action.setEnabled(not review)
         self.theme_changed()
@@ -133,11 +134,33 @@ class AnnotatePage(Outlining):
             return
         self._leave_image()
         self._no_image(why)
+        if why == LOGIN_ENDED:
+            self._offer(why, "Log in", self._log_in)
 
-    def _on_problem(self, text: str, _details: str) -> None:
-        if self._closed or self._worked:
+    def _log_in(self) -> None:
+        user, _, host = self._server.partition(" @ ")
+        self.window_.log_in(None, host, user)
+
+    def connection_changed(self) -> None:
+        if self.window_.server == self._server:
+            self.loop.use(self.window_.conn)
+        else:
+            self.window_.say(
+                f"These outlines belong to {self._server}. Log in as that user to go on.",
+                action=("Log in", self._log_in),
+            )
+
+    def _on_problem(self, text: str, details: str) -> None:
+        if self._closed:
+            return
+        self._show_progress()
+        if self.loop.login_ended:
+            self.window_.say(text, details, ("Log in", self._log_in))
+        if self._worked:
             return  # else: not even the first image
-        if self.ts.config.sampling.volumetric:
+        if self.loop.login_ended:
+            self._offer(LOGIN_ENDED, "Log in", self._log_in)
+        elif self.ts.config.sampling.volumetric:
             self._offer(text, "Back" if self._back else "Sets", self.leave)
         else:
             self._offer(text, "Try again", self.loop.start)
@@ -186,7 +209,6 @@ class AnnotatePage(Outlining):
         self.accept_button.hide()  # one filled button per screen
 
     def take_step(self) -> None:
-        self._no_image("Getting the first image.")
         self._step()
 
     def _no_image(self, why: str) -> None:
@@ -230,7 +252,10 @@ class AnnotatePage(Outlining):
             return
         verb = "checked" if self.review else "outlined"
         text = f"{len(self._done):,} of {self._total:,} {verb}"
-        if self.loop.n_unsaved:
+        if self.loop.saving_fails:
+            done = "saved" if self.ts.is_local else "uploaded"
+            text += f", {self.loop.n_unsaved} not {done} yet but safe on this computer"
+        elif self.loop.n_unsaved:
             text += f", saving {self.loop.n_unsaved}"
         self.progress.setText(text)
 

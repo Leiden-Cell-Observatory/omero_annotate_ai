@@ -15,9 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import Ice
 from dotenv import dotenv_values
 
-from ..errors import ConnectionFailed
+from ..errors import ConnectionFailed, SessionEnded
 from .certificates import CertificateChanged, CheckedGateway
 from .private_files import private_folder
 from .tokens import (
@@ -53,13 +54,14 @@ def ensure_connected(conn: Any) -> None:
     Objects other than a ``BlitzGateway`` (test fakes) are left alone.
 
     Raises:
-        ConnectionFailed: The connection could not be restored; connect again.
+        SessionEnded: The login has ended; connect again.
+        ConnectionFailed: The connection could not be restored now.
     """
     keep_alive = getattr(conn, "keepAlive", None)
     if keep_alive is None:
         return
     if conn.c is None:  # closed on purpose (e.g. replaced by another login)
-        raise ConnectionFailed("This OMERO connection was closed; connect again")
+        raise SessionEnded("This OMERO connection was closed; connect again")
     with contextlib.suppress(Exception):
         # Without a session factory keepAlive() reconnects by itself but leaves the
         # client's keep-alive pings off: handle that as a drop too. After a failed
@@ -88,10 +90,15 @@ def ensure_connected(conn: Any) -> None:
         if not restored:  # connect() forgets the session when nobody answers
             conn._sessionUuid = session
     if not restored:
-        raise ConnectionFailed(
+        error = conn.getLastError()
+        if isinstance(error, Ice.LocalException):
+            raise ConnectionFailed(
+                "The connection to OMERO was lost and the server does not answer"
+            ) from error
+        raise SessionEnded(
             "The connection to OMERO was lost and its session has ended; "
             "connect again (with your password)"
-        ) from conn.getLastError()
+        ) from error
     if conn.c is not None:
         conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
     # A warning so a notebook shows it without any logging set up.
