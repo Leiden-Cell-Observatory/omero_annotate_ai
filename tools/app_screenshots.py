@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("OMERO_ANNOTATE_AI_HOME", tempfile.mkdtemp(prefix="oai-shots-"))
@@ -28,6 +28,7 @@ from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import theme  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
+from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.sources.base import ImageMeta  # noqa: E402
 
@@ -245,12 +246,128 @@ def new_set_more(window: MainWindow) -> QWidget:
     return dialog
 
 
+def _trained(name: str, score: tuple[int, int, int], **changes: Any) -> Any:
+    """A made-up model: 5 test images, 2 of them under Nutlin-3a 10 µM."""
+    from dataclasses import asdict, replace
+
+    from omero_annotate_ai.processing.model_record import ModelInfo
+    from omero_annotate_ai.processing.scoring import Score
+
+    def counts(truth: int, matched: int, extra: int) -> dict[str, int]:
+        return {"images": 5, **asdict(Score(truth, matched, extra))}
+
+    images = [
+        {
+            "annotation_id": f"none{i}",
+            "split": "test",
+            "mask_digest": "",
+            "conditions": {"Compound": "Nutlin-3a 10 µM" if i > 2 else "DMSO"},
+            "score": asdict(Score(*found)),
+        }
+        for i, found in enumerate(
+            ((20, 20, 1), (19, 19, 0), (17, 17, 2), (18, 14, 1), (17, 13, 2))
+        )
+    ]
+    info = ModelInfo(
+        name,
+        None,
+        "2026-12-21T14:05:00+01:00",
+        20,
+        counts(*score),
+        counts(91, 70, 9),
+        "0" * 64,
+        {"images": images, "scoring": {"untrained": counts(91, 52, 21)}},
+    )
+    return replace(info, **changes)
+
+
+def train(
+    window: MainWindow, *, models: tuple[Any, ...] = (), **changes: Any
+) -> QWidget:
+    """The training page as it is for a set of Maria's; ``changes`` to its facts."""
+    from dataclasses import replace
+
+    from omero_annotate_ai.app import training
+
+    ts = _made_up_set(window)
+    window.run_model = lambda ts: None  # type: ignore[attr-defined]
+    page = TrainPage(window, ts)
+    facts = training.Facts(
+        ts.units(), 20, 5, 5, "", "", (), True, True, True, models=()
+    )
+    page.facts = replace(facts, models=models, **changes)
+    page.shown = models[0].info.digest if models else ""
+    page.name.setText(f"{ts.name} {len(models) + 1}")
+    page._show()  # noqa: SLF001 - without the IO worker
+    window.show_page(page)
+    return window
+
+
+def train_refused(window: MainWindow) -> QWidget:
+    return train(
+        window,
+        problem="Training needs at least 5 outlined images to learn from and 1 to "
+        "check itself with. This set has 3 and 0.",
+        outline=("a", "b", "c"),
+    )
+
+
+def train_running(window: MainWindow) -> QWidget:
+    train(window)
+    page: Any = window.page
+    page._begin("Training Organoids, brightfield 1", Path(), ours=False)  # noqa: SLF001
+    page.busy_reason = lambda: ""  # or closing the window would ask
+    page._since -= 1520  # noqa: SLF001
+    page._tick()  # noqa: SLF001
+    page.stage.setText("Training on all outlined images")
+    page._line(">>> n_epochs=100,")  # noqa: SLF001
+    for done, at in ((0, 14), (5, 88), (10, 160), (20, 312)):
+        page._line(f"{done}, train_loss=0.1, time {at}.0s")  # noqa: SLF001
+    return window
+
+
+def train_failed(window: MainWindow) -> QWidget:
+    train(window)
+    page: Any = window.page
+    page.refresh = lambda: None
+    page._ours = True  # noqa: SLF001
+    page._failed(  # noqa: SLF001
+        "The graphics card ran out of memory. Close other programs that use it and "
+        "train again.",
+        "torch.OutOfMemoryError",
+    )
+    return window
+
+
+def train_away(window: MainWindow) -> QWidget:
+    folder = Path("/data/groups/organoids/organoids-brightfield-1-training-20261221")
+    with patch.object(TrainPage, "_waiting", return_value=folder):
+        return train(window, gpu=False)
+
+
+def train_result(window: MainWindow, **changes: Any) -> QWidget:
+    from omero_annotate_ai.app.training import Model
+
+    second = _trained("Organoids, brightfield 2", (91, 83, 6), **changes)
+    first = _trained("Organoids, brightfield 1", (91, 61, 18), digest="1" * 64)
+    return train(
+        window, models=(Model(second, True, True, ""), Model(first, False, True, ""))
+    )
+
+
 SHOTS: dict[str, Shot] = {
     "sets": sets,
     "login": login,
     "account": account,
     "overview": overview,
     "overview-look-only": lambda window: overview(window, look_only=True),
+    "train-refused": train_refused,
+    "train-ready": train,
+    "train-no-gpu": lambda window: train(window, gpu=False),
+    "train-elsewhere": train_away,
+    "train-running": train_running,
+    "train-failed": train_failed,
+    "train-result": train_result,
     "new-set": new_set,
     "new-set-more": new_set_more,
 }

@@ -207,6 +207,13 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
+    def train(self, ts: Any) -> None:
+        from .train_page import TrainPage
+
+        page = TrainPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
     # --- OMERO ------------------------------------------------------------------
 
     def log_in(
