@@ -878,6 +878,24 @@ class TestFindAnnotationConfigForTable:
 
 
 @pytest.mark.unit
+class TestImageNames:
+    def test_many_images_are_asked_for_in_parts(self):
+        from omero_annotate_ai.omero.omero_functions import image_names
+
+        asked = []
+
+        def projection(query, params, opts):
+            ids = [i.val for i in params.map["ids"].val]
+            asked.append(len(ids))
+            return [(Mock(val=i), Mock(val=f"image {i}")) for i in ids]
+
+        conn = Mock()
+        conn.getQueryService.return_value.projection.side_effect = projection
+        names = image_names(conn, range(1, 6002))
+        assert asked == [5000, 1001]
+        assert names[6001] == "image 6001"
+
+
 class TestDeleteTrainingSet:
     """delete_training_set removes a table and everything tied to it."""
 
@@ -942,16 +960,27 @@ class TestDeleteTrainingSet:
         )
 
     def _run(
-        self, conn, rows, configs=(), labels_on_images=None, dry_run=True, **kwargs
+        self,
+        conn,
+        rows,
+        configs=(),
+        labels_on_images=None,
+        dry_run=True,
+        candidates=(),
+        **kwargs,
     ):
-        """configs: [(ann_id, file_name)]; labels_on_images: {image_id: [(id, desc)]}."""
+        """configs, candidates: [(ann_id, file_name)];
+        labels_on_images: {image_id: [(id, desc)]}."""
         from omero_annotate_ai.omero.omero_functions import (
+            CANDIDATES_NS,
             CONFIG_NS,
             LABELS_NS,
             delete_training_set,
         )
 
         def list_ns(conn_, obj_type, obj_id, ns):
+            if ns == CANDIDATES_NS:
+                return [{"id": i, "file_name": n} for i, n in candidates]
             if ns == CONFIG_NS:
                 return [{"id": i, "file_name": n} for i, n in configs]
             if ns == LABELS_NS:
@@ -1000,6 +1029,18 @@ class TestDeleteTrainingSet:
         assert calls[-1].args == ("Annotation", [self.TABLE_ID])
         assert report["deleted"] is True
         assert report["configs"] == [41]
+
+    def test_the_list_of_candidates_goes_with_the_set(self):
+        report = self._run(
+            self._conn(),
+            self._rows(),
+            configs=[(41, "annotation_config_table_100.yaml")],
+            candidates=[
+                (43, "candidates_table_100.csv"),
+                (44, "candidates_table_200.csv"),
+            ],
+        )
+        assert sorted(report["configs"]) == [41, 43]
 
     def test_trained_models_go_with_the_set(self):
         conn = self._conn(models=[52, 51])

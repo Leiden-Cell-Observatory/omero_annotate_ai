@@ -519,8 +519,12 @@ class TestZarrDiscovery:
             well_metadata=csv,
             well_filters={"compound": ["DMSO"]},
         )
-        refs = discover_zarr_images(cfg, output_dir=self.out)
+        left_out = []
+        refs = discover_zarr_images(cfg, output_dir=self.out, left_out=left_out)
         assert [r.well for r in refs] == ["A1", "B3"]
+        assert [(r.well, r.well_metadata) for r in left_out] == [
+            ("A2", {"compound": "X"})
+        ]
         assert refs[0].well_metadata == {"compound": "DMSO"}
         table = pd.read_csv(self.out / "well_matching.csv")
         assert list(table["well"]) == ["A1", "A2", "B3"]
