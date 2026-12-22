@@ -1,13 +1,16 @@
 # Builds the installers of the desktop app and really installs them, without a terminal
 # to ask anything: Windows, macOS and Linux (x86_64 and ARM). Then every model runs once,
-# and uninstalling must leave nothing. Several GB per run, so only on request and for
-# tags app-v*; those also get a draft release for a person to look at and publish.
+# and uninstalling must leave nothing. Several GB per run, so only when the installer
+# changes, on request, and for tags app-v*; those also get a draft release for a person
+# to look at and publish.
 name: Installer
 
 on:
   workflow_dispatch:
   push:
+    branches: ["**"]
     tags: ["app-v*"]
+    paths: ["installer/**", "install.sh", ".github/workflows/installer.yml"]
 
 permissions:
   contents: read

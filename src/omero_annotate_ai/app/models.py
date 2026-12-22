@@ -104,6 +104,7 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 MICROSAM_LOAD = """
 from collections import OrderedDict
 import numpy as np
+from micro_sam.util import get_device
 from micro_sam.v2.util import (
     get_sam2_model, get_sam2_image_predictor, precompute_image_embeddings,
     resolve_default_tiling, set_precomputed,
@@ -160,6 +161,7 @@ def outline(key, points, labels, box, out):
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
 
 task.export(embed=embed, outline=outline)
+task.outputs["device"] = str(get_device())  # where get_sam2_model puts every model
 """
 
 MICROSAM_EMBED = """
