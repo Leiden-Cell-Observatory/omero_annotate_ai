@@ -747,6 +747,20 @@ class TestDisplayConfig:
         )
         assert config.display.specs() == [(1, "DAPI", "blue")]
 
+    def test_channels_of_the_same_name_stay_apart(self):
+        """Pixels and colours are kept by name: one of the two channels was missing."""
+        config = AnnotationConfig.from_dict(
+            {
+                "name": "x",
+                "display": {
+                    "context_channels": [1, 2, 3],
+                    "context_channel_names": ["Fluo", "Fluo", "Fluo (2)"],
+                },
+            }
+        )
+        names = [name for _, name, _ in config.display.specs()]
+        assert names == ["Fluo", "Fluo (3)", "Fluo (2)"]
+
     def test_overlap_with_label_channel_is_rejected(self):
         with pytest.raises(ValueError, match="overlap"):
             AnnotationConfig.from_dict(
