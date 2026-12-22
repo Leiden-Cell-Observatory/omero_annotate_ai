@@ -94,9 +94,9 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 ## The desktop app
 
 *OMERO Annotate* (`omero-annotate`, its own installer, no Python needed) is napari with a panel of
-five steps: Images, Label, Train (Cellpose 4), Run on all images, Export (CellProfiler, copy to
-share). Offer it to people who do not write code; `docs/app.md` explains each step. A set made in
-the app is an ordinary OMERO set: `TrainingSet.open(table_id, conn)`. What the model labelled is a
+five steps: Images, Label, Train (Cellpose 4), Run on all images, Export (labels and
+measurements, copy to share). Offer it to people who do not write code; `docs/app.md` explains each
+step. A set made in the app is an ordinary OMERO set: `TrainingSet.open(table_id, conn)`. What the model labelled is a
 second set, "<name>, all images", one per model. Not in the app: volumes, new OME-Zarr sets, several training
 channels, `extend`, `restore` and the history, well filters, session notes.
 

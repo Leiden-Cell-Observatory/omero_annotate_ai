@@ -63,7 +63,7 @@ a new file per feature.
 | `provenance.py` / `schema_export.py` | `test_provenance.py` / `test_schema_export.py` |
 | `omero/` | `test_omero_functions.py`, `test_simple_connection.py`, `test_certificates.py` |
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
-| `processing/cellprofiler.py` | `test_cellprofiler.py` |
+| `processing/measurements.py` | `test_measurements.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
 | `omero/model_files.py` | `test_model_files.py` |
 | `words.py` | `test_words.py` |
@@ -72,7 +72,7 @@ a new file per feature.
 | `app/panel.py`, `step.py`, `step_images.py`, `sets.py`, `step_export.py`, `viewer.py`, `image_list.py`, `login.py`, `messages.py` | `test_app_panel.py` |
 | `app/step_label.py` | `test_app_label.py` |
 | `app/training.py`, `step_train.py` | `test_app_train.py` |
-| `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
+| `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_results.py` | `test_app_run.py` |
 | `app/<module>.py` | `test_app_<module>.py` |
 | the real mouse on napari's canvas (needs OpenGL: `pixi run -e dev test-canvas`) | `test_app_canvas.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |

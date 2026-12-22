@@ -34,7 +34,7 @@ flowchart TB
 | `reconcile.py` | Compares table, folder and OMERO when a set is opened, and repairs |
 | `annotators.py`, `presegment.py` | How `ts.annotate()` gets its masks: micro-SAM's annotator, or a function; the optional dock beside it that proposes objects |
 | `sources/`, `omero/` | Pixels from OMERO or OME-Zarr; the table, uploads, logins, certificates, model files |
-| `processing/` | Export and training data, `train()`, CellProfiler, scores, the record kept with a model |
+| `processing/` | Export and training data, `train()`, measurements of objects, scores, the record kept with a model |
 | `sharing.py`, `schema_export.py`, `provenance.py` | Copies for others without login names, in open formats; ISCC codes |
 | `forms.py`, `widgets/`, `napari_plugin/` | The *New training set* form without its looks; its Jupyter and napari front-ends |
 | `events.py`, `errors.py`, `words.py` | What a run reports; exceptions; numbers in sentences |
@@ -60,7 +60,7 @@ Rules the core keeps:
 | Processes and environments of the models; installing them | `models.py`, `envs.py`; `models_dialog.py` |
 | What a training or a run does, without Qt | `training.py`, `run_model.py` |
 | When it does it | `jobs.py` (the training process); `background.py`, `run_job.py` |
-| The two exports | `save_cellprofiler.py`, `publish.py` |
+| The two exports | `save_results.py`, `publish.py` |
 | Login, account, messages, small widgets | `login.py`, `account.py`, `messages.py`, `parts.py`, `labels.py`, `image_list.py` |
 
 - The app never imports PyTorch. A model that crashes does not take the window with it.

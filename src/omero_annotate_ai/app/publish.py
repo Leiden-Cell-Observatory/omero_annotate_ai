@@ -35,7 +35,7 @@ from ..sharing import copying, public_names
 from ..words import count
 from . import parts
 from .labels import wrapped
-from .save_cellprofiler import SaveJob, open_folder
+from .save_results import SaveJob, open_folder
 
 if TYPE_CHECKING:
     from .panel import Panel

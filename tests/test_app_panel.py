@@ -39,6 +39,7 @@ from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.messages import sentence  # noqa: E402
 from omero_annotate_ai.app.sets import SetEntry  # noqa: E402
 from omero_annotate_ai.app.step import Step  # noqa: E402
+from omero_annotate_ai.app.step_export import per_condition  # noqa: E402
 from omero_annotate_ai.app.viewer import Viewer  # noqa: E402
 from omero_annotate_ai.bundle import Accepted, beside, write_mask  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
@@ -484,33 +485,54 @@ class TestClosing:
         assert not panel.unfinished
 
 
+def table(step) -> list[list[str]]:
+    items = [step.table.topLevelItem(i) for i in range(step.table.topLevelItemCount())]
+    return [[item.text(column) for column in range(4)] for item in items]
+
+
 class TestExport:
-    def test_labels_for_cellprofiler(self, qtbot, panel, tmp_path, monkeypatch):
+    def test_labels_and_measurements(self, qtbot, panel, tmp_path, monkeypatch):
         ts = local_set(tmp_path, done=2)
+        ts.rows[0].n_objects = None  # as if a colleague labelled it
         panel.use_set(ts)
         panel.go_to("export")
         step = panel.step
-        qtbot.waitUntil(step.cellprofiler.isEnabled, timeout=5000)
+        qtbot.waitUntil(step.save.isEnabled, timeout=5000)
         assert step.about.text().startswith("2 images with labels: the images you")
+        assert table(step) == [["Labelled images", "2", "–", "–"]]
+        assert step.not_counted.isVisibleTo(step)
         monkeypatch.setattr(
             QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path / "out")
         )
-        step.cellprofiler.click()
+        step.save.click()
         qtbot.waitUntil(lambda: panel.job is None, timeout=5000)
         said = panel.message.text.text()
-        assert said.startswith("Saved 2 images with labels for CellProfiler in ")
+        assert said.startswith("Saved the labels and measurements of 2 images in ")
         assert "1 image is not labelled, so not in it." in said
-        assert (tmp_path / "out/organoids_cellprofiler/load_data.csv").exists()
+        assert (tmp_path / "out/organoids_results/objects.csv").exists()
         assert [p.name for p in (tmp_path / "home/local").iterdir()] == [
             ts.bundle_dir.name
         ]
+
+        assert table(step) == [["Labelled images", "2", "2", "1.0"]]
+        assert not step.not_counted.isVisibleTo(step)
+
+    def test_objects_per_condition(self, tmp_path):
+        ts = local_set(tmp_path, done=3)
+        for row, drug, n in zip(
+            ts.rows, ("x 10", "x 2", "x 10"), (7, 0, 4), strict=True
+        ):
+            row.well_metadata, row.n_objects = {"drug": drug}, n
+        assert per_condition(ts.rows, ts.config) == [("x 2", 1, 0), ("x 10", 2, 11)]
+        ts.rows[0].mark_excluded(1)
+        assert per_condition(ts.rows, ts.config)[1] == ("x 10", 1, 4)
 
     def test_without_labels_there_is_nothing_to_save(self, qtbot, panel, tmp_path):
         panel.use_set(local_set(tmp_path, done=0))
         panel.go_to("export")
         about = panel.step.about
         qtbot.waitUntil(lambda: about.text() == "There are no labels yet.")
-        assert not panel.step.cellprofiler.isEnabled()
+        assert not panel.step.save.isEnabled()
         assert not panel.step.share.isEnabled()
 
 

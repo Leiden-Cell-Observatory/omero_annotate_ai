@@ -244,9 +244,9 @@ def go_through(person: app_lab.Person, out: Path) -> None:
     person.until(lambda: person.panel.viewer.labels is not None)
     take(person, out, "run")
 
-    # 5 Export, after saving for CellProfiler.
+    # 5 Export, after saving labels and measurements.
     person.press(person.step.export)
-    person.press(person.step.cellprofiler)
+    person.press(person.step.save)
     person.until(
         lambda: "Saved" in person.panel.message.text.text() and not person.panel.job
     )

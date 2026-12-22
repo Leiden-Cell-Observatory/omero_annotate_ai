@@ -29,8 +29,8 @@ Every run is described by one YAML file, so you can resume it, repeat it or shar
 
 *OMERO Annotate* is napari with a panel of five steps, for people who do not write Python: choose
 images on OMERO, label objects (alone or with colleagues), train Cellpose on the labels, run the
-model on the whole dataset or plate, and export for CellProfiler or to share. Training needs an
-NVIDIA graphics card, or hours; the rest works without.
+model on the whole dataset or plate, and save measurements of every object or a copy to share.
+Training needs an NVIDIA graphics card, or hours; the rest works without.
 
 - **Windows:** `OMERO-Annotate-Setup.exe` from the [releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 - **macOS (Apple processor) and Linux:** `install.sh` from the same page, then `sh install.sh`.

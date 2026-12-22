@@ -1,22 +1,49 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""Step 5, Export: the labels for CellProfiler, or as a copy to share with others."""
+"""Step 5, Export: labels and measurements, or a copy to share with others."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
+
+from ..core.annotation_config import AnnotationConfig
+from ..rows import Row, natural
 from ..trainingset import needs_omero
 from ..words import count
 from . import parts
-from .labels import wrapped
+from .image_list import condition_of
+from .labels import tip, wrapped
 from .publish import PublishDialog
 from .run_job import run_of
 from .run_model import find, forget_plan, make_plan
-from .save_cellprofiler import save_for_cellprofiler
+from .save_results import save_results
 from .step import Step
 
 if TYPE_CHECKING:
     from .panel import Panel
+
+
+_RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+MOST_LINES = 8
+"""Conditions in the table before it scrolls."""
+
+
+def per_condition(
+    rows: Iterable[Row], config: AnnotationConfig
+) -> list[tuple[str, int, int | None]]:
+    """The conditions with their number of labelled images and of objects in them; None
+    when not all are counted, as for images a colleague labelled."""
+    counts: dict[str, list[int | None]] = {}
+    for row in rows:
+        if row.processed and not row.excluded:
+            counts.setdefault(condition_of(row, config), []).append(row.n_objects)
+    return [
+        (name, len(found), None if None in found else sum(n or 0 for n in found))
+        for name, found in sorted(counts.items(), key=lambda item: natural(item[0]))
+    ]
 
 
 class ExportStep(Step):
@@ -24,14 +51,26 @@ class ExportStep(Step):
         super().__init__(panel)
         self.ts = panel.ts
         self.about = wrapped("Looking for labels")
-        self.cellprofiler = parts.button(
-            "Save for CellProfiler",
-            lambda: save_for_cellprofiler(panel, panel.all_images or self.ts),
+        self.table = QTreeWidget()
+        self.table.setHeaderLabels(["Condition", "Images", "Objects", "Per image"])
+        self.table.setRootIsDecorated(False)
+        self.table.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        header = self.table.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 4):
+            self.table.headerItem().setTextAlignment(column, _RIGHT)
+        self.table.hide()
+        self.not_counted = wrapped(
+            "– is not counted yet. Saving counts all objects.", "muted"
         )
-        parts.fill(self.cellprofiler, True)
-        self.cellprofiler_words = wrapped(
-            "A folder with the images, their labels and a table. In CellProfiler, open "
-            "the table with the module LoadData.",
+        self.not_counted.hide()
+        self.save = parts.button("Save labels and measurements", self._save)
+        parts.fill(self.save, True)
+        self.save_words = wrapped(
+            "Label images, and tables with the area and intensity of every object.",
             "muted",
         )
         self.share = parts.button("Make a copy to share", self._share)
@@ -42,8 +81,10 @@ class ExportStep(Step):
         )
         self.add(
             self.about,
-            self.cellprofiler,
-            self.cellprofiler_words,
+            self.table,
+            self.not_counted,
+            self.save,
+            self.save_words,
             self.share,
             self.share_words,
         )
@@ -77,7 +118,8 @@ class ExportStep(Step):
         if all_images is not None:
             self.panel.all_images = all_images
         ts = self.panel.all_images or self.ts
-        labelled = sum(r.processed and not r.excluded for r in ts.units())
+        found = per_condition(ts.units(), ts.config)
+        labelled = sum(images for _, images, _ in found)
         whose = (
             "all images, labelled by the model and by you"
             if ts is not self.ts
@@ -88,11 +130,37 @@ class ExportStep(Step):
             if labelled
             else "There are no labels yet."
         )
+        self._fill(found)
         self._enable(bool(labelled))
 
+    def _fill(self, found: list[tuple[str, int, int | None]]) -> None:
+        self.table.clear()
+        for name, images, objects in found:
+            name = name or ("Other images" if len(found) > 1 else "Labelled images")
+            numbers = ("–", "–")
+            if objects is not None:
+                numbers = (f"{objects:,}", f"{objects / images:,.1f}")
+            item = QTreeWidgetItem([name, f"{images:,}", *numbers])
+            item.setToolTip(0, tip(name))
+            for column in range(1, 4):
+                item.setTextAlignment(column, _RIGHT)
+            self.table.addTopLevelItem(item)
+        lines = min(len(found), MOST_LINES) * self.table.sizeHintForRow(0)
+        frame = 2 * self.table.frameWidth()
+        self.table.setFixedHeight(
+            self.table.header().sizeHint().height() + lines + frame
+        )
+        self.table.setVisible(bool(found))
+        self.not_counted.setVisible(any(objects is None for *_, objects in found))
+
     def _enable(self, on: bool) -> None:
-        self.cellprofiler.setEnabled(on)
+        self.save.setEnabled(on)
         self.share.setEnabled(on)
+
+    def _save(self) -> None:
+        save_results(self.panel, self.panel.all_images or self.ts)
+        if self.panel.job is not None:  # it counts what is not counted yet
+            self.panel.job.ended.connect(lambda: self._show(None))
 
     def _share(self) -> None:
         PublishDialog(self.panel, self.ts).open()
