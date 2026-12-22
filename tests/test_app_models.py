@@ -16,10 +16,12 @@ from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
     MICROSAM_LOAD,
     SCRIPTS,
+    TORCH,
     ModelError,
     ModelWorkers,
     Prompt,
     Scripts,
+    _Service,
     describe,
 )
 
@@ -267,6 +269,18 @@ time.sleep(60)
         finally:
             w.close()
 
+    def test_the_libraries_are_loaded_before_the_process_listens(self):
+        # On Windows importing NumPy later waits forever.
+        early = "import sys; task.outputs['early'] = "
+        script = Scripts("", {"run": early + "'csv' in sys.modules"}, "numpy, csv")
+        service = _Service("echo", Path(sys.prefix), script)
+        try:
+            assert service.run(script.calls["run"], {})["early"]
+            assert service.run(early + "'numpy' in sys.modules", {})["early"]
+        finally:
+            service.close()
+        assert all(s.imports.startswith("numpy") for s in SCRIPTS.values())
+
     @pytest.mark.parametrize("model", ["cellpose4", "cellpose3"])
     def test_cellpose_takes_any_gpu(self, model):
         # Asking CUDA first would leave out Apple's GPU (MPS).
@@ -307,6 +321,9 @@ class TestMicroSamScript:
         prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
         prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
         prompts.tiled_promptable_segmentation_2d = None
+        mps = SimpleNamespace(is_available=lambda: False)
+        torch = SimpleNamespace(backends=SimpleNamespace(mps=mps))
+        monkeypatch.setitem(sys.modules, "torch", torch)
         for name in ("micro_sam", "micro_sam.v2"):
             monkeypatch.setitem(sys.modules, name, ModuleType(name))
         devices = ModuleType("micro_sam.util")
@@ -339,6 +356,64 @@ class TestMicroSamScript:
             script.embed("a", pixels, "p", model, 4)
         assert script.computed == [("one", "p"), ("two", "p")]
         assert script.closed == ["p"]  # the first one's file, before it is written
+
+
+@pytest.mark.unit
+class TestTorchScripts:
+    def test_a_linear_layer_on_a_mac_is_done_in_two_steps(self, monkeypatch):
+        torch = pytest.importorskip("torch")
+        asked = []
+        plain = torch.nn.functional.linear
+
+        def linear(x, weight, bias=None):
+            asked.append(bias)
+            return plain(x, weight, bias)
+
+        monkeypatch.setattr(torch.nn.functional, "linear", linear)
+        monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+        layer, x = torch.nn.Linear(5, 3), torch.ones(2, 5)
+        expected = layer(x)
+        exec(TORCH, {})
+        assert torch.allclose(layer(x), expected)
+        without = torch.nn.Linear(5, 3, bias=False)
+        assert torch.equal(without(x), plain(x, without.weight))
+        assert asked[1:] == [None, None]  # never with a bias
+
+    @pytest.mark.parametrize(
+        ("device", "slow", "half"),
+        [
+            ("cpu", "bfloat16", False),
+            ("cpu", "float32", True),
+            ("cuda", "bfloat16", True),
+            ("mps", "float32", False),
+        ],
+    )
+    def test_cellpose_4_uses_the_fastest_numbers(self, monkeypatch, device, slow, half):
+        clock, asked = [0.0], []
+        torch = SimpleNamespace(
+            backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: False)),
+            ones=lambda *_, dtype: dtype,
+            bfloat16="bfloat16",
+            float32="float32",
+        )
+
+        def linear(x, _):
+            clock[0] += 5 if x == slow else 1
+
+        torch.nn = SimpleNamespace(functional=SimpleNamespace(linear=linear))
+        cellpose = ModuleType("cellpose")
+        cellpose.core = SimpleNamespace(
+            assign_device=lambda gpu: (SimpleNamespace(type=device), True)
+        )
+        cellpose.models = SimpleNamespace(CellposeModel=lambda **how: asked.append(how))
+        monkeypatch.setitem(sys.modules, "torch", torch)
+        monkeypatch.setitem(sys.modules, "cellpose", cellpose)
+        monkeypatch.setattr("time.perf_counter", lambda: clock[0])
+        task = SimpleNamespace(export=lambda **_: None, outputs={})
+        scope = {"task": task, "gpu": True}
+        exec(SCRIPTS["cellpose4"].load, scope)
+        scope["get"]("cpsam_v2", "")
+        assert asked[0]["use_bfloat16"] is half
 
 
 @pytest.mark.unit

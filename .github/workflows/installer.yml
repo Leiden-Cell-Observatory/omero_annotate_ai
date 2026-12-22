@@ -78,7 +78,8 @@ jobs:
         run: |
           run=""
           [ "$RUNNER_OS" != Linux ] || run="xvfb-run -a"
-          $run "$TARGET/app/bin/python" "$TARGET/setup/check.py"
+          # micro-SAM leaves a Mac's GPU alone when it thinks it runs on GitHub
+          env -u GITHUB_ACTIONS $run "$TARGET/app/bin/python" "$TARGET/setup/check.py"
           sh bundle/install.sh --target "$TARGET" --status
       - name: Installer log
         if: failure()
