@@ -1,6 +1,6 @@
 # omero-annotate-ai reference
 
-Describes version 0.6.0 (config version 4, no keychain, session keys); the Versions
+Describes version 0.7.0 (config version 4, no keychain, session keys); the Versions
 table says how to recognise the older ones.
 
 ## Versions
@@ -10,7 +10,7 @@ table says how to recognise the older ones.
 | 0.3.x (PyPI 0.3.3) | `schema_version` 2, `spatial_coverage`, `workflow.read_only_mode`, `output.output_directory`, `annotations:` list in the YAML | `seg_00000.tif` in `<output>/annotations/`, `input/`/`output/` folders, table deleted and re-created each batch | `create_pipeline(...).run_full_micro_sam_workflow()`, `run_cp_workflow()` |
 | 0.4.0 | as 0.3 | `annotation_input/`, `annotation_output/`, `model_input/`; typed `Image`/`Roi` table columns | as 0.3; `config.save_bia_package` |
 | 0.5.0 - 0.5.2 (PyPI) | `schema_version: 3`; `spatial_coverage` (`channels`, `label_channel`, `training_channels`, `context_channels`, `use_patches`, `patch_size`, `patches_per_image`, `timepoint_mode`, `three_d`), `training.seed` / `split_unit` / `stratify_by`, `dataset`, `study`, `annotation_methodology`, `storage`, `identity`, `sessions` | `TrainingSet`; no `CONFIG_VERSION` in `core.annotation_config`; `save_password` and `keyring` still there | as `main`, except `describe`, `omero_server`, split report; BIA: `omero_annotate_ai.core.mifa_export.save_bia_package(..., funding_statement=)` |
-| 0.6.0 (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
+| 0.6, 0.7 (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
 
 Tables written before 0.5.0 (no marker `omero-annotate-ai table v3` in the table's
 description) are refused (`UnsupportedTableError`); there is no migration. A 0.5.0-0.5.2

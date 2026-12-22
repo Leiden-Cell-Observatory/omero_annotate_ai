@@ -86,6 +86,8 @@ jobs:
         sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0 \
           libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
         pixi run -e dev test-canvas
+        # And what the mouse points at on a sharp (HiDPI) display.
+        QT_SCALE_FACTOR=2 pixi run -e dev test-canvas tests/test_app_canvas.py
 
     - name: Start test OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'

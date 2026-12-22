@@ -22,10 +22,22 @@ Pick images from an OMERO project, dataset, plate or screen. Annotate them in na
 Every run is described by one YAML file, so you can resume it, repeat it or share it.
 <br clear="right">
 
-![micro-SAM segmentation of a Cell Painting field in napari](docs/images/napari_microsam.jpg)
-<sub>micro-SAM (`vit_b_lm`) instance segmentation of nuclei in a Cell Painting field from the BioImage Archive (S-BIAD855), shown in napari.</sub>
+![Five nuclei outlined with a click each in the desktop app, and twelve more suggested](docs/images/app_outline.webp)
+<sub>The desktop app: five nuclei clicked, twelve others suggested (dashed). Image: `cells3d` from scikit-image, Allen Institute for Cell Science.</sub>
 
-## Installation
+## Desktop app
+
+*OMERO Annotate* needs no Python and works with or without a graphics card. Outline objects
+together with colleagues, train Cellpose on your outlines, see on test images how good the model
+is, run it on the whole plate, check the doubtful images, and measure in CellProfiler.
+
+- **Windows:** `OMERO-Annotate-Setup.exe` from the [releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
+- **macOS (Apple processor) and Linux:** `install.sh` from the same page, then `sh install.sh`.
+
+[What it does, with pictures](https://leiden-cell-observatory.github.io/omero_annotate_ai/app/) ·
+[Which computers and graphics cards](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/#install-the-desktop-app)
+
+## Installation of the Python package
 
 Python 3.11 or newer, on Linux, macOS or Windows. What you install depends on where you
 want to annotate; both can live in one environment.
@@ -97,7 +109,7 @@ flowchart LR
 ## napari plugin (experimental)
 
 Annotate in your own napari window: **Plugins → OMERO Annotate AI → Annotate training
-set** (needs the `napari` extra, see [Installation](#installation)). A three-step wizard:
+set** (needs the `napari` extra, see [Installation](#installation-of-the-python-package)). A three-step wizard:
 log in (or use a saved login), find your data by group, owner, name or ID, then open a
 training set or make a new one (channels to train on and to show, planes, counts, well
 filters on MIHCSME metadata) and annotate it. Each accepted image is saved straight

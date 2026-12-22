@@ -5,111 +5,77 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
-- **Breaking: exports for others go to a folder of their own.** `ts.write_ro_crate()`,
-  `write_croissant()` and `write_bioimageio_dataset()` write a copy into `ts.shared_dir()`
-  instead of describing the set's own folder, which holds login names and paths.
-  Annotators are numbered unless they chose to be named (`ts.name_me()`), notes stay out
-  unless `ts.share_notes(True)`, and exports, training folders and model records carry no
-  login names or local paths.
-- **Breaking: no licence unless somebody chose one.** `license` has no default any more and
-  exports for others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from
-  0.6 it counts as not chosen: set it again with `ts.describe(license=...)`.
-- **For publication** in the desktop app: title, description, authors with ORCID, licence,
-  the rule for what counts as an object, and whether you are named. *Save and make the
-  copy* there makes the copy for others while you work on.
-- **The images a set was chosen from are kept** (`candidates.csv`, also on OMERO), and
-  `ts.check_choice()` makes the choice again and compares. The config says which version,
-  commit and way of choosing made the set (`created_with`).
-- **Pixel size and channel names** are kept with the set, and exported TIFFs carry their
-  pixel size as resolution.
-- **The RO-Crate lists the trained models** kept with the set, with their scores.
-- **Breaking: `setup_training` and `run_training` are removed.** Use
-  `train(folder, "microsam", output_dir, ...)` instead.
-- **One `train()` call and `omero-annotate-ai train` command** train micro-SAM, Cellpose
-  and BiaPy on an exported folder; each returns a `TrainingResult` with the model path.
-  `training_result.json` holds what is needed to repeat the training: settings, seed,
-  digest of the starting weights, images left out, and all package versions.
-- **The exported training-data folder is a documented format**
-  ([training data format](training-data-format.md)). `load_training_data` validates it
-  and returns a `TrainingData`, so folders written by other tools work too.
-- **Train from the Jupyter training-data widget**: a **Train** box (trainer, epochs,
-  model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
-  micro-SAM, Cellpose or BiaPy on the export.
-- **Outline images in the desktop app.** Micro-SAM outlines what you point at, one click
-  keeps it; after three objects the others like them are suggested, and *F* keeps them all.
-  Large images are read part by part, what you see first. On request the app shows places
-  where the outlines contradict each other. The menu next to *Skip* shows who drew an image
-  and brings earlier outlines back. `?` shows all keys.
-- **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
-  computer. It is tested against the same model before training, with the same settings. The
-  page says when the model does worse under one condition, which can look like an effect of a
-  treatment; *Save for CellProfiler*, its `methods.txt` and the copy for others repeat it.
-- **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
-- **Trained models stay with their training set.** `model_files.attach` puts a model on
-  OMERO next to the set's table, with a record of the images it learned from (and their
-  digests), settings, seed, package versions and scores; `list_models` and `fetch` get
-  it on another computer, and `delete_training_set` deletes it with the set.
-- **A set opened on the wrong OMERO server is refused** (`WrongServer`, which names the
-  right one). A set kept in a folder used to read whatever images had its IDs on the
-  server logged in to. The same server under two names is recognised by its database.
-- **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
-  claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
-- **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
-  the list of known servers; they overwrote each other.
-- **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
-- **Safer with shared sets and computers.** A set is refused when its OMERO table names
-  files outside its folder; a config with YAML aliases (`*name`) is refused; a mask on
-  OMERO with more pixels than its image is not read. The desktop app checks the server's
-  certificate before it sends a password ([how](troubleshooting.md)), *Stay logged in* is
-  no longer ticked there, and *Log out* also ends the saved login. On Linux and
-  macOS only you can open the folder with saved logins.
-- **Run a trained model on all images in the desktop app**
-  ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
-  it was, and the page says what to look at first. Images marked at a glance stay marked, and
-  count as not checked, until they are corrected.
-- **A set keeps the history of every outline** ([how](concepts.md#who-drew-what-and-earlier-outlines)):
-  who drew, corrected, checked or left it out, when, and with which model. Correcting an
-  outline no longer deletes the earlier one: `ts.history` finds it and `ts.restore()` brings
-  it back. On OMERO the earlier label files move from the image to the set's table.
-- **Outlines say exactly which model took part**: `segmented_with` also has the package
-  version, the weights file's checksum, the device and the number type. A session names a
-  model only when one was used.
-- **Times are saved with their time zone.** Times without one, from older versions, are
-  still read.
-- **A model's score can be counted again**: its record says how objects were compared, and
-  the outlines it found on the test images are kept with it.
-- **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
-  shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
-  outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.
-- **The desktop app is clearer and fits small screens.** The filled button of a set's
-  overview is the next step, also when every image is outlined: *Train a model*, or *Run on
-  all images* once there is a good model. A finished set opens on its overview, and the list
-  says which sets a model outlined. *Explore* starts with whole objects, without those the
-  edge of the image cuts off, and shows images without outlines as hollow bars. Its pages
-  and *New set* work at 1024 × 700 and with letters at 150%.
-- The package root, and so the `omero-annotate-ai train` command, imports without
-  omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
-  first use.
+**New: the desktop app *OMERO Annotate*** ([what it does](app.md),
+[installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It needs no
+Python, and picks the build that fits the graphics card, or none.
 
-- **Images of one well are no longer both trained on and tested on when that can be
-  avoided.** Images of one well look alike, so such a test makes a model look better than
-  it is. With `split.unit: image` (the default) each well of a plate now goes either to
-  training or to validation and test, as far as there are enough wells; the numbers per
-  split and per condition stay as asked. `TrainingSet.extend` does the same and looks at
-  the wells the set already holds.
-  **What this changes for a seed:** a seed gives another selection than in 0.6.1 only
-  where the old one had a well on both sides. Sets of datasets, projects or whole wells
-  (`split.unit: well`), and draws that already kept the wells apart, are the same. Sets
-  that exist keep their images: they are read from their table and never planned again.
-- **Images without the timepoints or z-slices asked for are left out and replaced**, as
-  images lacking a channel already were, with a warning that names them. Before, such an
-  image was chosen and gave nothing to annotate, down to a set without a single unit; now
-  a set of nothing is refused (`SelectionError`). In such a container a seed can give
-  another selection than in 0.6.1.
-- **Context channels with the same name are all shown.** Of two channels called `Fluo`
-  only one was; the second is now `Fluo (2)`, also in sets that exist.
-- **Container pickers** drop a late answer for a type or group that is no longer chosen,
-  and the seed field names what is wrong with it instead of raising.
+- Outline with micro-SAM, one click per object; similar objects are suggested. Cellpose and
+  StarDist can propose, a brush corrects, and earlier outlines can be brought back.
+- [Train Cellpose](training-in-the-app.md) on the outlines, here or on another computer. The
+  model is tested against the one before training. The page says when it does worse under one
+  condition, which can look like an effect of a treatment.
+- [Run the model on all images](run-on-all-images.md), into a second set, and see what to check
+  first. *Save for CellProfiler* and *For publication* take the result further.
+- See who did what, switch accounts and groups, and *Explore* all images and objects of a set.
+
+**Breaking**
+
+- **Exports for others go to a folder of their own.** `ts.write_ro_crate()`, `write_croissant()`
+  and `write_bioimageio_dataset()` write a copy into `ts.shared_dir()` instead of describing the
+  set's own folder, which holds login names and paths. Annotators are numbered unless they chose
+  to be named (`ts.name_me()`), and notes stay out unless `ts.share_notes(True)`.
+- **No licence unless somebody chose one.** `license` has no default any more and exports for
+  others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from 0.6 it counts as
+  not chosen: set it again with `ts.describe(license=...)`.
+- **`setup_training` and `run_training` are removed.** Use
+  `train(folder, "microsam", output_dir, ...)`.
+- **A seed can give another selection than in 0.6.1**, for new sets only, in two cases: where
+  images of one well were both trained on and tested on, and where images without the timepoints
+  or z-slices asked for were chosen. Wells are now kept apart as far as there are enough of them,
+  and such images are replaced, with a warning that names them.
+
+**Training**
+
+- One `train()` call and the `omero-annotate-ai train` command train micro-SAM, Cellpose and BiaPy
+  on an exported folder; the Jupyter training-data widget has a **Train** box. The result file
+  holds what is needed to repeat the training. New extras: `cellpose` and `biapy`.
+- The exported folder is a [documented format](training-data-format.md), checked by
+  `load_training_data`, so folders written by other tools work too.
+- Cellpose training starts from `cpsam_v2`, the default of Cellpose 4.2; it was `cpsam`.
+- Trained models stay with their set, also on OMERO (`model_files.attach`, `list_models`,
+  `fetch`), with the images they learned from, settings, versions and scores. The outlines found
+  on the test images are kept as well, so a score can be counted again.
+
+**A record that can be checked**
+
+- A set keeps the [history of every outline](concepts.md#who-drew-what-and-earlier-outlines): who
+  drew, corrected, checked or left it out, when, and with exactly which model. Correcting an
+  outline no longer deletes the earlier one; `ts.restore()` brings it back.
+- The images a set was chosen from are kept (`candidates.csv`), and `ts.check_choice()` makes the
+  choice again and compares. The config says which version made the set (`created_with`).
+- Pixel size and channel names are kept with the set; exported TIFFs carry their pixel size. The
+  RO-Crate lists the trained models with their scores.
+- Times are saved with their time zone. Times without one are still read.
+
+**Safer**
+
+- A set opened on the wrong OMERO server is refused (`WrongServer`); it used to read whatever
+  images had its IDs there.
+- `TrainingSet.open(..., read_only=True)` changes nothing, and `ts.may_write` tells whether OMERO
+  lets you change the set.
+- Refused: a set whose OMERO table names files outside its folder, a config with YAML aliases
+  (`*name`), and a mask on OMERO with more pixels than its image. On Linux and macOS only you can
+  open the folder with saved logins.
+
+**Fixed**
+
+- Of two context channels with the same name only one was shown; the second is now `Fluo (2)`.
+- `localhost` and `localhost:6064` overwrote each other in the list of known servers.
+- Container pickers drop a late answer for a type or group that is no longer chosen, and the seed
+  field names what is wrong with it.
+- The `omero-annotate-ai train` command works without omero-py; the OMERO-backed names load on
+  first use.
+- `pip install` brings SciPy and Pillow, which the package uses.
 
 ## 0.6.1
 

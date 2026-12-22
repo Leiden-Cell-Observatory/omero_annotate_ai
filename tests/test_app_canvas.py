@@ -41,13 +41,15 @@ def image(shape=(200, 300)) -> np.ndarray:
 
 
 def pixels(canvas: Canvas) -> np.ndarray:
-    """What is on screen, as (y, x, rgb)."""
+    """What is on screen, as (y, x, rgb), in the points the mouse counts in: a sharp
+    display (``QT_SCALE_FACTOR=2``) has several dots for each."""
     picture = canvas.grab().toImage()
     picture = picture.convertToFormat(picture.Format.Format_RGB888)
     data = picture.constBits().asarray(picture.sizeInBytes())
     rows = np.frombuffer(data, np.uint8).reshape(picture.height(), -1)
     shape = (picture.height(), picture.width(), 3)
-    return rows[:, : 3 * picture.width()].reshape(shape).astype(int)
+    dots = round(canvas.devicePixelRatioF())
+    return rows[:, : 3 * picture.width()].reshape(shape)[::dots, ::dots].astype(int)
 
 
 def is_pink(shot: np.ndarray) -> np.ndarray:
