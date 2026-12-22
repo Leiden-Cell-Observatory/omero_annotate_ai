@@ -309,6 +309,7 @@ class Canvas(QWidget):
 
         self._tool: Tool = "click"
         self._object_id = 0
+        self._new_id = 1
         self._brush_size = 20
         self._pixels: Any = None
         self._labels = np.zeros((1, 1), np.uint32)
@@ -364,9 +365,12 @@ class Canvas(QWidget):
         self.show_outline(None)
         self.fit()
 
-    def show_labels(self, labels: np.ndarray, selected: int = 0) -> None:
-        """Show the objects, ``selected`` in white. Only changed pixels are uploaded,
-        so call it after every change."""
+    def show_labels(
+        self, labels: np.ndarray, selected: int = 0, new_id: int = 1
+    ) -> None:
+        """Show the objects, ``selected`` in white; what the brush paints next to them
+        becomes object ``new_id``. Only changed pixels are uploaded, so call it after
+        every change."""
         if self._closed:
             return
         self._check_shape(labels)
@@ -375,7 +379,10 @@ class Canvas(QWidget):
         if changed is not None:
             self._upload(changed)
         if self._stroke is not None:  # a change that arrived while drawing
+            if self._stroke.value == self._new_id:  # which may have taken that ID
+                self._stroke.value = new_id
             self._draw_stroke(self._stroke.box)
+        self._new_id = new_id
         self._objects.set(selected=float(_compact_id(selected)))
         self._update_under()
 
@@ -701,7 +708,7 @@ class Canvas(QWidget):
     def _start_stroke(self, at: tuple[float, float]) -> None:
         value = only = 0
         if self._tool == "brush":
-            value = self._object_id or int(self._labels.max()) + 1
+            value = self._object_id or self._new_id
         else:
             only = self._object_id
         shape = self._labels.shape

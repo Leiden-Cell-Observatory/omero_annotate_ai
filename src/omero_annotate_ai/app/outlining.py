@@ -10,7 +10,7 @@ image that is, and what becomes of the outlines, is up to
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -22,6 +22,7 @@ from qtpy.QtWidgets import QMenu
 from .annotate_view import KEYS, AnnotateView
 from .asking import Asking
 from .canvas import Tool
+from .labels import on_button
 from .loop import Shown
 from .model_choice import ModelChoice, ModelPanel, keep, recall, remember, remembered
 from .models import DEFAULT_SAM, PARAMS, Prompt
@@ -54,8 +55,9 @@ class Outlining(AnnotateView):
         self.selected = 0
         self.tool: Tool = "click"
         self._box: tuple[int, int, int, int] | None = None  # of the selected object
-        self._proposed: dict[str, dict[int, str]] = {}
-        """Per image the objects a model proposed, as ``segmented_with`` names it."""
+        self._made: dict[str, dict[int, tuple[str, ...]]] = {}
+        """Per image and object the models that took part, as ``segmented_with`` names
+        them. An object keeps them when it is changed by hand."""
         self._outline: np.ndarray | None = None  # what a click would keep
         self._waiting: list[Suggestion] = []  # suggested, and shown now
         self._proposing = self._accept_waits = False
@@ -104,7 +106,7 @@ class Outlining(AnnotateView):
         if self._colormaps:
             menu = QMenu(self)
             for name in self._colormaps:
-                action = menu.addAction(name)
+                action = menu.addAction(on_button(name))
                 action.setCheckable(True)
                 action.setChecked(name not in self._hidden)
                 action.toggled.connect(lambda on, n=name: self._show_channel(n, on))
@@ -233,7 +235,8 @@ class Outlining(AnnotateView):
             one = (self.objects.labels == self.selected).view(np.uint8)
             self._box = tuple(cv2.boundingRect(one))  # type: ignore[assignment]
         self.canvas.set_tool(self.tool, self.selected)
-        self.canvas.show_labels(self.objects.labels, self.selected)
+        objects = self.objects
+        self.canvas.show_labels(objects.labels, self.selected, objects.new_id())
         self.undo_button.setEnabled(self.objects.can_undo)
         self._refresh()
 
@@ -438,6 +441,7 @@ class Outlining(AnnotateView):
                 self._say("This looks like one object. The eraser takes a part off")
             else:
                 self.objects.cut(object_id, mask)
+                self._made_by(self.asking.made_with, [object_id])
                 self._changed()
 
         self._promise(_point(at), cut)
@@ -451,11 +455,19 @@ class Outlining(AnnotateView):
 
         self.asking.promise(prompt, answered)
 
+    def _made_by(self, words: str, ids: Iterable[int]) -> None:
+        """A model took part in these objects of the image shown."""
+        assert self.image is not None
+        made = self._made.setdefault(self.image.annotation_id, {})
+        for i in ids:
+            made[i] = (*made.get(i, ()), words)
+
     def _keep(self, mask: np.ndarray | None) -> None:
+        """Keep an outline of micro-SAM."""
         if mask is None:
             self._say_nothing_there()
         else:
-            self.objects.add(mask)
+            self._made_by(self.asking.made_with, [self.objects.add(mask)])
             self.selected = 0
             self._changed()
 
@@ -480,16 +492,13 @@ class Outlining(AnnotateView):
     def keep_suggested(self) -> None:
         """Keep every object that is suggested; one undo takes them back."""
         if self.image is not None and self._waiting:
-            words = f"microsam:{self.asking.model} points=similar"
-            self._add_proposal(self._waiting_labels(), words)
+            self._add_proposal(self._waiting_labels(), self.asking.made_with)
 
     def _add_proposal(self, labels: np.ndarray, words: str) -> int:
-        """Add objects of a model, and remember which; how many there were."""
-        assert self.image is not None
+        """Add objects of a model; how many there were."""
         before = set(self.objects.sizes)
         n = self.objects.add_proposal(labels)
-        proposed = self._proposed.setdefault(self.image.annotation_id, {})
-        proposed.update(dict.fromkeys(set(self.objects.sizes) - before, words))
+        self._made_by(words, set(self.objects.sizes) - before)
         self._drop_outline()
         self._changed()
         return n
@@ -576,20 +585,19 @@ class Outlining(AnnotateView):
         self._proposing = True
         self._say("")
 
-        def done(labels: np.ndarray) -> None:
+        def find() -> tuple[np.ndarray, str]:
+            labels = models.propose(choice.model, image.pixels, choice.params)
+            return labels, models.made_with(choice.model, choice.all_params)
+
+        def done(found: tuple[np.ndarray, str]) -> None:
             self._proposing = False
-            if not self._add_proposal(labels, choice.describe()):
+            if not self._add_proposal(*found):
                 self._say(f"{choice.name} found nothing that is not outlined already")
 
         def failed() -> None:
             self._proposing = False
 
-        self.asking.run(
-            lambda: models.propose(choice.model, image.pixels, choice.params),
-            done,
-            failed,
-            "find objects",
-        )
+        self.asking.run(find, done, failed, "find objects")
 
     # --- channels -------------------------------------------------------------------
 

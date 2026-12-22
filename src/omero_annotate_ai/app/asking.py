@@ -90,6 +90,8 @@ class Asking(QObject):
         self._compute, self._models = window.compute, window.models
         self.model, self._view = model, view
         self._suggest, self._objects = suggest, objects
+        self.made_with = ""
+        """The micro-SAM that drew the last outline, as ``Row.segmented_with`` has it."""
         self.can_click = self._models.available("microsam")
         self.on_click = False
         """Outlines come on a click, not under the mouse."""
@@ -164,6 +166,7 @@ class Asking(QObject):
         started = time.monotonic()
         mask = self._models.outline(image.annotation_id, prompt)
         self._times.append(time.monotonic() - started)
+        self.made_with = self._models.made_with("microsam", {"variant": self.model})
         return mask
 
     def promise(self, prompt: Prompt, use: Done) -> None:

@@ -51,6 +51,7 @@ from .bundle import (
     input_path,
     mask_path,
     pixel_digest,
+    read_made_with,
 )
 from .claims import is_live
 from .events import Progress, ReconcileAction, RepairKind
@@ -360,6 +361,7 @@ class _Reconciler:
         if unit.annotation_type == EXCLUDED:  # annotated after it was excluded
             unit.annotation_type = self.training_set.annotation_type
         unit.mask_digest = file_digest(mask)
+        unit.segmented_with = unit.segmented_with or read_made_with(mask)
         unit.mask_iscc = file_code(mask, mask=True)
         unit.n_objects = count_objects(mask)
         self.training_set.choose_slice(unit)

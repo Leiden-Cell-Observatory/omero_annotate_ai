@@ -37,7 +37,8 @@ Newest first. The full list of pull requests per version is on
 - **Outline images in the desktop app.** Micro-SAM outlines what you point at, one click
   keeps it; after three objects the others like them are suggested, and *F* keeps them all.
   Large images are read part by part, what you see first. On request the app shows places
-  where the outlines contradict each other. `?` shows all keys.
+  where the outlines contradict each other. The menu next to *Skip* shows who drew an image
+  and brings earlier outlines back. `?` shows all keys.
 - **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
   computer. It is tested against the same model before training, with the same settings.
 - **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.

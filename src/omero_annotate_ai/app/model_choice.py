@@ -27,7 +27,7 @@ from qtpy.QtWidgets import (
 )
 
 from . import envs, theme
-from .models import PARAMS, defaults, describe
+from .models import PARAMS, defaults
 
 if TYPE_CHECKING:
     from ..trainingset import TrainingSet
@@ -59,9 +59,10 @@ class ModelChoice:
         """'Cellpose' for all its versions: the button names the method."""
         return envs.NAMES[self.model].split()[0]
 
-    def describe(self) -> str:
-        """As a row's ``segmented_with`` stores it."""
-        return describe(self.model, {**defaults(self.model), **self.params})
+    @property
+    def all_params(self) -> dict[str, Any]:
+        """The settings, also those left as they are."""
+        return {**defaults(self.model), **self.params}
 
 
 def _key(ts: TrainingSet, name: str) -> str:

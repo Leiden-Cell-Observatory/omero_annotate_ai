@@ -17,7 +17,7 @@ pytest.importorskip("qtpy")
 from omero_annotate_ai import trainingset  # noqa: E402
 from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app.loop import AnnotateLoop  # noqa: E402
-from omero_annotate_ai.bundle import mask_path, pixel_digest  # noqa: E402
+from omero_annotate_ai.bundle import mask_path, pixel_digest, write_mask  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.napari_plugin._workers import Worker  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -594,11 +594,11 @@ class TestOrderOfKeys:
     def test_a_full_disk_keeps_the_image_on_screen(self, user, net, monkeypatch):
         shown = user.now
 
-        def full(path, write):
+        def full(*_):
             raise OSError("No space left on device")
 
         with monkeypatch.context() as m:
-            m.setattr(loop_module, "atomic_write", full)
+            m.setattr(loop_module, "write_mask", full)
             user.loop.accept(user.draw())
         assert user.now is shown and "disk" in user.problems[-1]
         unit, labels = user.accept()
@@ -858,10 +858,21 @@ class TestFailures:
         left = np.full((16, 16), 9, np.uint32)
         path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
         path.parent.mkdir(parents=True, exist_ok=True)
-        tifffile.imwrite(path, left)
+        write_mask(path, left, "microsam:x")
         user = User(qtbot, ts, io).start()
         assert np.array_equal(user.now.labels, left)
+        assert user.now.made_with == "microsam:x"
         user.loop.close()
+
+    def test_a_crash_before_the_upload_keeps_which_models_took_part(
+        self, qtbot, tmp_path, net, io
+    ):
+        ts, source = make_set(tmp_path, net)
+        path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_mask(path, np.full((16, 16), 9, np.uint32), "microsam:x")
+        row = reopen(ts, source, net).rows[0]
+        assert row.processed and row.segmented_with == "microsam:x"
 
 
 class TestColleagues:

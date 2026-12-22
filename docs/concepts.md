@@ -135,6 +135,9 @@ ts.history.mask("4ba674d4_0_0", first.mask)  # the outlines as they were then
 ts.restore("4ba674d4_0_0", first.mask)  # make them the current ones again
 ```
 
+In the desktop app the same is in the menu next to *Skip*: *Who drew this, and earlier
+outlines*.
+
 Work done with version 0.6 is added to the history when the set is opened, as far as the
 set still tells: who and when, but not the outlines version 0.6 replaced, and with nothing
 in `made_with` when no model was recorded.

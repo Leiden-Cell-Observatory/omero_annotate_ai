@@ -1,5 +1,6 @@
 """The annotate screen on the fakes: its keys and the mouse, with made-up models."""
 
+import os
 import threading
 import time
 
@@ -13,6 +14,7 @@ from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QMessageBox  # noqa: E402
 
+from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.app import annotate_page as module  # noqa: E402
 from omero_annotate_ai.app import asking, outlining, places  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
@@ -20,9 +22,12 @@ from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
 from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
+from omero_annotate_ai.bundle import mask_path, write_mask  # noqa: E402
+from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import annotate as annotate_all  # noqa: E402
 from tests.fakes import create_set, omero_set, reopen  # noqa: E402
 from tests.test_app_canvas import ALT, Mouse  # noqa: E402
+from tests.test_functional_workflow import make_config  # noqa: E402
 
 pytestmark = pytest.mark.napari
 on_canvas = pytest.mark.canvas
@@ -30,6 +35,8 @@ on_canvas = pytest.mark.canvas
 SHAPE = (160, 240)
 CENTRES = [(y, x) for y in (30, 80, 130) for x in (30, 90, 150, 210)]
 KEY = Qt.Key
+CELLPOSE = describe("cellpose4", defaults("cellpose4")) + " version=1"
+SAM = "microsam:hvit_t_cells version=1"
 
 
 def truth(image: int) -> np.ndarray:
@@ -104,6 +111,10 @@ class FakeModels:
         self._call("propose")
         self.proposals.append((model, dict(params)))
         return truth(int(pixels[0, 0]))
+
+    def made_with(self, model, params) -> str:
+        assert self.running, "It did nothing yet"
+        return f"{describe(model, params)} version=1"
 
     def close(self) -> None:
         for gate in self.gates.values():
@@ -478,7 +489,7 @@ class TestProposals:
         me.undo()
         assert me.count == 1
 
-    def test_segmented_with_only_for_images_that_used_a_proposal(self, start, tmp_path):
+    def test_segmented_with_only_names_what_was_used(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path)
         me = start(FakeModels("microsam", "cellpose4"), ts)
         me.wait_ready()
@@ -497,8 +508,8 @@ class TestProposals:
         me.wait_image(3)
         me.until(lambda: sum(r.processed for r in ts.rows) == 2)
         first, second = ts.rows[0], ts.rows[1]
-        assert first.segmented_with == describe("cellpose4", defaults("cellpose4"))
-        assert not second.segmented_with
+        assert first.segmented_with == CELLPOSE
+        assert second.segmented_with == SAM
 
     def test_runs_on_every_new_image_and_is_remembered(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path)
@@ -550,6 +561,164 @@ class TestProposals:
 
 
 @on_canvas
+class TestWhatWasUsed:
+    """What the set's history says about each image."""
+
+    def accept(self, me) -> None:
+        me.key(KEY.Key_Escape)  # no suggestions
+        me.page._save()
+
+    def made_with(self, me, number=1) -> list[str]:
+        ts, unit = me.page.ts, me.page.ts.rows[number - 1].annotation_id
+        me.until(lambda: not me.page.loop.n_unsaved)
+        return [e.made_with for e in ts.history.of(unit) if e.action != "checked"]
+
+    def paint(self, me, y, x) -> None:
+        me.key(KEY.Key_Escape)
+        me.key(KEY.Key_B)
+        me.click(y, x)
+        me.key(KEY.Key_S)
+
+    def test_an_outline_changed_by_hand_is_still_the_models(self, start):
+        me = start()
+        me.wait_ready()
+        me.click(31, 31)
+        me.until(lambda: me.count == 1)
+        me.click(31, 31)  # select it
+        me.key(KEY.Key_B)
+        me.click(31, 46)  # and extend it
+        assert me.count == 1
+        self.accept(me)
+        assert self.made_with(me) == [SAM]
+
+    def test_by_hand_when_nothing_of_a_model_is_left(self, start):
+        me = start(FakeModels("microsam", "cellpose4"))
+        me.wait_ready()
+        me.key(KEY.Key_C)
+        me.until(lambda: me.count == len(CENTRES))
+        me.undo()
+        me.click(31, 31)
+        me.until(lambda: me.count == 1)
+        me.right_click(31, 31)
+        self.paint(me, 55, 60)
+        assert me.count == 1
+        self.accept(me)
+        assert self.made_with(me) == ["by hand"]
+
+    def test_every_model_once(self, start):
+        me = start(FakeModels("microsam", "cellpose4"))
+        me.wait_ready()
+        for y, x in CENTRES[:2]:
+            me.click(y, x)
+        me.until(lambda: me.count == 2)
+        me.key(KEY.Key_C)
+        me.until(lambda: me.count == len(CENTRES))
+        self.accept(me)
+        assert self.made_with(me) == [f"{SAM}; {CELLPOSE}"]
+
+    def test_going_back_does_not_forget_it(self, start):
+        me = start()
+        me.wait_ready()
+        me.click(31, 31)
+        me.until(lambda: me.count == 1)
+        self.accept(me)
+        me.wait_image(2)
+        me.key(KEY.Key_P)
+        me.wait_image(1)
+        self.paint(me, 55, 60)
+        self.accept(me)
+        assert self.made_with(me)[-1] == SAM
+
+    def test_a_number_used_again_is_not_the_models(self, start):
+        me = start()
+        me.wait_ready()
+        self.paint(me, 55, 60)
+        me.click(31, 31)
+        me.until(lambda: me.count == 2)
+        me.right_click(31, 31)
+        self.accept(me)
+        me.wait_image(2)
+        me.key(KEY.Key_P)
+        me.wait_image(1)
+        self.paint(me, 105, 60)  # gets the number of the one that was removed
+        assert me.count == 2
+        self.accept(me)
+        assert self.made_with(me)[-1] == "by hand"
+
+    def test_outlines_from_before_a_crash(self, start, tmp_path):
+        ts, _, _ = make_set(tmp_path, local=True)
+        path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_mask(path, truth(1), CELLPOSE)
+        me = start(ts=ts)
+        me.wait_ready()
+        me.right_click(31, 31)
+        self.accept(me)
+        assert self.made_with(me) == [CELLPOSE]
+
+
+@on_canvas
+class TestHistory:
+    def open(self, me):
+        me.page.panel = None
+        me.page.open_history()
+        me.until(lambda: me.page.panel is not None)
+        return me.page.panel
+
+    def test_a_check_is_recorded_and_adds_no_model(self, start, tmp_path):
+        ts, _, omero = make_set(tmp_path, n_images=1)
+        annotate_all(ts)
+        me = start(ts=ts, review=True)
+        me.page.accept()
+        me.until(lambda: not me.page.loop.n_unsaved)
+        *_, last = ts.history.of(ts.rows[0].annotation_id)
+        assert last.action == "checked" and not last.made_with
+        assert omero.calls["label"] == 1
+
+    def test_back_to_earlier_outlines(self, start, tmp_path):
+        ts, _, _ = make_set(tmp_path, n_images=1)
+        annotate_all(ts)
+        unit = ts.rows[0].annotation_id
+        me = start(ts=ts, review=True)
+        assert not self.open(me).buttons  # nothing to go back to
+        before = me.labels.copy()
+        me.page.panel.close()
+        me.page._remove(int(before.max()))
+        me.page._save()
+        me.until(lambda: len(ts.history.of(unit)) == 2)
+
+        me.window.annotate(ts, review=True)
+        me.go_to(me.window.page)
+        me.wait_image(1)
+        changed = me.labels.copy()
+        panel = self.open(me)
+        assert "first drawn by tester" in panel.text.text()
+        assert len(panel.buttons) == 1
+        panel.buttons[0].click()
+        me.until(lambda: "earlier outlines" in me.says)
+        assert np.array_equal(me.labels, before)
+        me.page.undo()
+        assert np.array_equal(me.labels, changed)
+        me.page.redo()
+        me.page._save()
+        me.until(lambda: len(ts.history.of(unit)) == 3)
+        assert np.array_equal(ts.saved_mask(ts.rows[0]), before)
+        assert [e.action for e in ts.history.of(unit)] == [
+            "drawn",
+            "changed",
+            "changed",
+        ]
+
+    def test_names_are_shown_as_typed(self, start, tmp_path):
+        ts, _, _ = make_set(tmp_path, n_images=1)
+        ts.rows[0].image_name = "<img src=x>"
+        me = start(ts=ts)
+        assert me.page.file.text() == "<img src=x>"
+        for label in (me.page.file, me.page.name, me.page.status, me.page.cover_text):
+            assert label.textFormat() == Qt.TextFormat.PlainText
+
+
+@on_canvas
 class TestSuggestions:
     def outline_three(self, me) -> None:
         me.wait_ready()
@@ -572,7 +741,7 @@ class TestSuggestions:
         me.key(KEY.Key_F)
         me.key(KEY.Key_N)
         me.until(lambda: ts.rows[0].processed)
-        assert ts.rows[0].segmented_with == "microsam:hvit_t_cells points=similar"
+        assert ts.rows[0].segmented_with == SAM
 
     def test_the_next_image_opens_with_suggestions(self, start):
         me = start()
@@ -1285,3 +1454,94 @@ class TestFromAnotherPage:
         assert me.page.selected and me.page.review
         me.key(KEY.Key_N)
         me.until(lambda: type(me.window.page).__name__ == back)
+
+
+class Discs(FakeModels):
+    """A disc wherever it is asked, on images of any size."""
+
+    def embed(self, key, pixels, path, model, tile) -> None:
+        self.embedded.append((key, pixels.shape))
+        self._call("embed")
+
+    def outline(self, key, prompt) -> np.ndarray:
+        self._call("outline")
+        ys, xs = np.indices(dict(self.embedded)[key])
+        y, x, _ = prompt.points[0]
+        return (ys - y) ** 2 + (xs - x) ** 2 <= 64
+
+
+@on_canvas
+@pytest.mark.docker
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.environ["QT_QPA_PLATFORM"] == "offscreen", reason="Needs OpenGL: use xvfb-run"
+)
+class TestOnOmero:
+    def test_outline_accept_correct_and_check(
+        self, start, omero_conn, omero_seed, tmp_path, monkeypatch
+    ):
+        """Two sessions on two computers, and what a third one reads afterwards."""
+        config = make_config(omero_seed, "app", train_n=2, validate_n=0, test_n=0)
+        first = TrainingSet.create(config, omero_conn, home=tmp_path / "a")
+        units = [r.annotation_id for r in first.rows]
+
+        def save(me) -> None:
+            me.page.escape()
+            me.page._save()
+
+        def paint(me, value: int) -> None:
+            after = me.labels.copy()
+            after[50:55, 60:70] = value
+            me.page._on_stroked(me.labels.copy(), after)
+
+        me = start(Discs("microsam"), first)
+        for number in (1, 2):
+            me.wait_image(number)
+            me.wait_ready()
+            me.page.canvas.clicked.emit(20.0, 20.0, False)
+            me.until(lambda: me.count == 1)
+            save(me)
+        me.qtbot.waitUntil(me.page.step_button.isVisible, timeout=60000)
+        me.page.previous()
+        me.wait_image(2)
+        paint(me, me.page.objects.new_id())  # a correction, in the same session
+        save(me)
+        me.qtbot.waitUntil(lambda: not me.page.loop.n_unsaved, timeout=60000)
+        before = me.page.ts.saved_mask(first.rows[1])
+        me.window.close()
+
+        def computer(name: str) -> TrainingSet:
+            monkeypatch.setattr(claims, "host_id", lambda: name)
+            return TrainingSet.open(first.table_id, omero_conn, home=tmp_path / name)
+
+        second = computer("b")
+        assert [r.segmented_with for r in second.rows] == [SAM, SAM]
+        me = start(Discs("microsam"), second, review=True)
+        me.wait_image(1)
+        assert me.count == 1
+        save(me)  # as it is
+        me.wait_image(2)
+        assert me.count == 2
+        paint(me, 0)  # erased again, by hand
+        save(me)
+        me.qtbot.waitUntil(me.page.step_button.isVisible, timeout=60000)
+        me.window.close()
+
+        third = computer("c")
+        history = [
+            [(e.action, e.session, e.made_with) for e in third.history.of(unit)]
+            for unit in units
+        ]
+        assert history == [
+            [("drawn", 1, SAM), ("checked", 2, "")],
+            [("drawn", 1, SAM), ("changed", 1, SAM), ("changed", 2, "by hand")],
+        ]
+        assert [s.model for s in third.config.sessions] == [SAM.split()[0], None]
+        me = start(Discs("microsam"), third, review=True, ids=units[1:])
+        me.wait_image(2)
+        me.page.open_history()
+        me.qtbot.waitUntil(lambda: hasattr(me.page, "panel"), timeout=60000)
+        me.page.panel.buttons[0].click()
+        me.qtbot.waitUntil(lambda: me.count == 2, timeout=60000)
+        assert np.array_equal(me.labels, before)
+        assert not me.window.message.text.text()

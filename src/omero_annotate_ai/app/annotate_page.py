@@ -14,6 +14,7 @@ was asked for.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
@@ -21,7 +22,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 from qtpy.QtWidgets import QMessageBox
 
+from ..history import BY_HAND, Event
+from ..omero.omero_utils import full_names
 from . import theme
+from .history_panel import HistoryPanel
 from .loop import AnnotateLoop, Shown
 from .objects import Objects
 from .outlining import NO_SAM, Outlining
@@ -92,6 +96,8 @@ class AnnotatePage(Outlining):
         self.name.setVisible(bool(self.name.text()))  # no plate, no gap
         self.file.setText(image.name)
         self.asking.next_up = self.loop.next_up()
+        if key not in self._made and image.made_with:
+            self._made[key] = dict.fromkeys(objects.sizes, (image.made_with,))
         self._show_image(image, objects, self._at.get(key))
         if not self._worked and not self.asking.can_click:
             self._say(NO_SAM)
@@ -111,6 +117,8 @@ class AnnotatePage(Outlining):
             key = image.annotation_id
             if key in self._accepted:
                 self._work.pop(key, None)
+                made, left = self._made.get(key, {}), self.objects.sizes
+                self._made[key] = {i: made[i] for i in made if i in left}
                 self.suggest.forget(key)
             elif self.objects.can_undo or self.objects.can_redo:
                 self._work[key] = self.objects
@@ -254,11 +262,12 @@ class AnnotatePage(Outlining):
         image, objects = self.image, self.objects
         assert image is not None
         key, labels = image.annotation_id, objects.labels.copy()
-        proposed = self._proposed.get(key, {})
-        used = {words for i, words in proposed.items() if i in objects.sizes}
+        made = self._made.get(key, {})
+        texts = [text for i in made if i in objects.sizes for text in made[i]]
+        models = dict.fromkeys(t for text in texts for t in text.split("; "))
         self._accepted.add(key)
         self._done.add(key)
-        self.loop.accept(labels, "; ".join(sorted(used)) or None)
+        self.loop.accept(labels, "; ".join(models) or None)
         if self.image is image:  # it could not be saved, which was said
             self._accepted.discard(key)
             self._done.discard(key)
@@ -294,6 +303,53 @@ class AnnotatePage(Outlining):
         """What was drawn and not accepted: with it the image stays reserved, also
         when it is skipped."""
         return self.objects.labels if self._unsaved_changes() else None
+
+    # --- what the image was before ----------------------------------------------------
+
+    def open_history(self) -> None:
+        image, ts = self.image, self.ts
+        if image is None:
+            return
+
+        def read() -> tuple[Sequence[Event], dict[str, str]]:
+            events, names = ts.history.of(image.annotation_id), dict[str, str]()
+            if not ts.is_local:
+                with contextlib.suppress(Exception):  # else as they log in
+                    names = full_names(ts.conn, {e.who for e in events})
+            return events, names
+
+        def show(found: tuple[Sequence[Event], dict[str, str]]) -> None:
+            if self.image is image:
+                panel = HistoryPanel(*found, self)
+                panel.chosen.connect(self._go_back_to)
+                self.open_in_corner(panel)
+                self.panel = panel
+
+        self.window_.run_io(read, show, "read the history of this image")
+
+    def _go_back_to(self, event: Event) -> None:
+        """Put the outlines of ``event`` on screen, as a change like any other."""
+        image, history = self.image, self.ts.history
+        if image is None:
+            return
+
+        def show(labels: np.ndarray | None) -> None:
+            if self.image is not image:
+                return
+            if labels is None or labels.shape != self.objects.shape:
+                self._say("Those outlines were not kept")
+                return
+            self.objects.record_stroke(self.objects.labels, labels)
+            if event.made_with not in ("", BY_HAND):
+                self._made_by(event.made_with, self.objects.sizes)
+            self._changed()
+            self._say("Accept saves these earlier outlines, Undo takes them away")
+
+        self.window_.run_io(
+            lambda: history.mask(image.annotation_id, event.mask),
+            show,
+            "read the earlier outlines",
+        )
 
     # --- leaving --------------------------------------------------------------------
 

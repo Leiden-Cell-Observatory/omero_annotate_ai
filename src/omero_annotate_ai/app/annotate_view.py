@@ -31,6 +31,7 @@ from qtpy.QtWidgets import (
 
 from . import theme
 from .canvas import Canvas, Tool
+from .labels import NameLabel, plain, wrapped
 
 Action = Callable[[], Any]
 
@@ -161,12 +162,12 @@ class AnnotateView(QWidget):
     leave_out: Action
     accept: Action
     open_rule: Action
+    open_history: Action
     take_step: Action
 
     def _build(self, name: str, back: str, toggle_theme: Action) -> None:
         self.back = KeyButton(back, "", self.leave)
-        title = QLabel(name)
-        title.setProperty("role", "strong")
+        title = NameLabel(name)
         self.progress = _muted()
         self.channels = _menu_button("Channels")
         self.channels.hide()
@@ -182,7 +183,7 @@ class AnnotateView(QWidget):
         self.canvas = Canvas(self.stage)
 
         self.told = _float(self.stage)
-        self.count, self.status = _muted(), QLabel()
+        self.count, self.status = _muted(), plain()
         self.keep_button = KeyButton("", "F", self.keep_suggested)
         self.keep_button.setToolTip(
             "Dashed outlines are objects like the ones you kept. Click one to keep it,\n"
@@ -254,9 +255,8 @@ class AnnotateView(QWidget):
             _add(self.tools, widget)
 
         self.cover = QFrame(self.stage)  # over the stage while there is no image
-        self.cover_text = QLabel()
+        self.cover_text = wrapped()
         self.cover_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_text.setWordWrap(True)
         self.step_button = KeyButton("", "", self.take_step)
         self.step_button.setProperty("primary", "true")
         cover = QVBoxLayout(self.cover)
@@ -266,7 +266,7 @@ class AnnotateView(QWidget):
         cover.addWidget(self.step_button, 0, Qt.AlignmentFlag.AlignHCenter)
         cover.addStretch(1)
 
-        self.name, self.file = QLabel(), _muted()
+        self.name, self.file = NameLabel("", ""), NameLabel("", "muted")
         self.previous_button = KeyButton("Previous", "P", self.previous)
         self.skip_button = KeyButton("Skip", "Shift N", self.skip)
         self.more = _arrow_button("More for this image")
@@ -275,6 +275,9 @@ class AnnotateView(QWidget):
             "Leave out, never show it again", lambda: self.leave_out()
         )
         menu.addSeparator()
+        menu.addAction(
+            "Who drew this, and earlier outlines", lambda: self.open_history()
+        )
         menu.addAction("What counts as an object\tW", lambda: self.open_rule())
         menu.addAction("Keys\t?", lambda: self.show_keys())
         self.more.setMenu(menu)
@@ -382,9 +385,7 @@ class _Stage(QWidget):
 
 
 def _muted() -> QLabel:
-    label = QLabel()
-    label.setProperty("role", "muted")
-    return label
+    return plain(role="muted")
 
 
 def _bar(role: str, height: int) -> QFrame:

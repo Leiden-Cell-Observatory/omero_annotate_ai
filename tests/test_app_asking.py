@@ -48,6 +48,9 @@ class FakeModels:
         self._do((key, prompt.points[0][:2]))
         return prompt.points[0][0]
 
+    def made_with(self, model, params):
+        return f"{model}:{params['variant']}"
+
 
 def shown(name, shape=SHAPE):
     pixels = np.zeros(shape, np.uint16)

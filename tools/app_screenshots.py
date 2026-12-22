@@ -446,6 +446,9 @@ class _MadeUpModels:
         y, x, _ = prompt.points[0]
         return self.truth == self.truth[int(y), int(x)]
 
+    def made_with(self, model: str, params: Any) -> str:
+        return f"{model}:made-up"
+
     def close(self) -> None: ...
 
 
@@ -528,6 +531,23 @@ def _panel(window: MainWindow, opened: str) -> QWidget:
     return next(
         w for w in QApplication.topLevelWidgets() if w.isVisible() and w is not window
     )
+
+
+def annotate_history(window: MainWindow) -> QWidget:
+    """Who drew this image, and two earlier outlines to go back to."""
+    from omero_annotate_ai.app.history_panel import HistoryPanel
+    from omero_annotate_ai.history import Event
+
+    page = _annotating(window, (1, 6))
+    events = [
+        Event("u", "2027-02-12T10:00:00+01:00", "anna", 1, "drawn", "a"),
+        Event("u", "2027-02-20T10:00:00+01:00", "ben", 2, "changed", "b"),
+        Event("u", "2027-03-02T10:00:00+01:00", "ben", 3, "changed", "c"),
+        Event("u", "2027-03-03T10:00:00+01:00", "cleo", 4, "checked", "c"),
+    ]
+    panel = HistoryPanel(events, {"cleo": "Cleo de Vries"}, page)
+    page.open_in_corner(panel)
+    return panel
 
 
 def models(window: MainWindow) -> QWidget:
@@ -987,6 +1007,7 @@ SHOTS: dict[str, Shot] = {
     "annotate-empty": annotate_empty,
     "annotate-done": annotate_done,
     "annotate-models": lambda window: _panel(window, "choose_model"),
+    "annotate-history": annotate_history,
     "annotate-rule": lambda window: _panel(window, "open_rule"),
     "annotate-keys": lambda window: _panel(window, "show_keys"),
     "overview": overview,

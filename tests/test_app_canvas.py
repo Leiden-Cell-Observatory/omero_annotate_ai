@@ -368,7 +368,7 @@ class TestBrush:
         canvas.show_image(image(), {}, {})
         labels = np.zeros((200, 300), np.uint32)
         labels[80:120, 60:100], labels[80:120, 140:180] = 1, 2
-        canvas.show_labels(labels, selected=1)
+        canvas.show_labels(labels, selected=1, new_id=3)
         return labels
 
     def test_stroke_extends_its_object_and_leaves_others_alone(self, canvas, mouse):
@@ -394,7 +394,7 @@ class TestBrush:
         mouse.click(widget_position(canvas, 30, 30))
         after = strokes[0][1]
         assert after[30, 30] == 3
-        canvas.show_labels(after)
+        canvas.show_labels(after, new_id=4)
         mouse.click(widget_position(canvas, 30, 90))
         assert strokes[1][1][30, 90] == 4
 
@@ -453,6 +453,18 @@ class TestBrush:
         assert (after[90:110, 105:115] == 7).all()
         assert (after[100, 120:130] == 1).all()
 
+    def test_a_new_object_stays_one_of_its_own(self, canvas, mouse):
+        """An object that arrives while it is painted took the ID it was to get."""
+        labels = self.setup_canvas(canvas)
+        strokes = record(canvas.stroked)
+        canvas.set_tool("brush")
+        mouse.press(widget_position(canvas, 30, 30))
+        labels[180:190, 280:290] = 3
+        canvas.show_labels(labels, new_id=4)
+        mouse.release(widget_position(canvas, 30, 30))
+        after = strokes[0][1]
+        assert after[30, 30] == 4 and after[185, 285] == 3
+
     def test_another_tool_ends_the_stroke(self, canvas, mouse):
         self.setup_canvas(canvas)
         strokes = record(canvas.stroked)
@@ -510,7 +522,7 @@ class TestLoop:
 
     def draw(self, canvas, mouse, labels, *path, object_id=0, size=6):
         canvas.show_image(image(), {}, {})
-        canvas.show_labels(labels)
+        canvas.show_labels(labels, new_id=int(labels.max()) + 1)
         canvas.set_tool("brush", object_id)
         canvas.set_brush_size(size)
         strokes = record(canvas.stroked)

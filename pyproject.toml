@@ -280,7 +280,7 @@ test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or
 # Qt/napari dock tests (headless); CI runs them on Linux only. Run them locally too.
 test-gui = {cmd = "pytest tests/ -v -m \"napari and not canvas\""}
 # The app's canvas (napari's vispy canvas) needs OpenGL: a virtual X display on Linux.
-test-canvas = {cmd = "xvfb-run -a pytest tests/ -v -m canvas", env = { QT_QPA_PLATFORM = "xcb" }}
+test-canvas = {cmd = "xvfb-run -a pytest tests/ -v -m \"canvas and not docker\"", env = { QT_QPA_PLATFORM = "xcb" }}
 test-cov = { cmd = "pytest tests/ --cov=omero_annotate_ai --cov-report=xml" }
 
 # Git hooks (run once per clone): ruff + nbstripout on commit, and the nbstripout git
