@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -135,6 +136,16 @@ torch.load(own_model, map_location="cpu", mmap=True)  # as Cellpose 4.2.1.1 does
         mask = workers.outline("a", Prompt(points=((25, 40, True),)))
         assert mask.dtype == bool
         assert np.array_equal(mask, image == 7)
+
+    def test_an_image_of_an_ended_session_is_not_kept_in_its_folder(
+        self, workers, tmp_path
+    ):
+        """An image skipped in one session comes back in the next one."""
+        ended, now = tmp_path / "s1-revise", tmp_path / "s2-revise"
+        workers.embed("a", discs(), ended / "a.zarr")
+        shutil.rmtree(ended)
+        workers.embed("a", discs(), now / "a.zarr")
+        assert now.exists() and not ended.exists()
 
     def test_an_error_in_the_worker_is_a_readable_model_error(self, workers):
         with pytest.raises(ModelError, match="negative pixels are not allowed") as info:
