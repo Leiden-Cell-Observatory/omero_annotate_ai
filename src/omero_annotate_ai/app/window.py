@@ -33,6 +33,7 @@ from ..bundle import home_dir
 from ..errors import ConnectionFailed, OmeroAnnotateAIError
 from ..napari_plugin._workers import Worker
 from . import theme
+from .explore_data import View
 from .models import ModelError, ModelWorkers
 
 logger = logging.getLogger(__name__)
@@ -119,6 +120,8 @@ class MainWindow(QMainWindow):
         self.models = models if models is not None else ModelWorkers()
         self.conn: Any = None
         self.server = ""  # "user @ host" of the connection
+        self.explored: dict[Path, View] = {}
+        """What was chosen on the explore page, per set folder."""
         self._closing = False
         self._closed = False
 
@@ -160,35 +163,79 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
-    def open_set(self, ref: Ref, *, review: bool = False, ids: Any = None) -> None:
+    def open_set(
+        self,
+        ref: Ref,
+        *,
+        review: bool = False,
+        ids: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
+        back: Callable[[], None] | None = None,
+    ) -> None:
         """Open a set (repairing what an interrupted run left), then annotate it."""
+
+        def opened(ts: Any) -> None:
+            if ts.read_only:  # the overview says what is possible, before any work
+                self.overview(ts)
+            else:
+                self.annotate(ts, review=review, ids=ids, at=at, back=back)
+
+        self._open(
+            ref, opened, "Opening the set, and repairing it if a run was interrupted"
+        )
+
+    def explore_set(self, ref: Ref) -> None:
+        """Look through a set without repairing it or writing anything to it."""
+        self._open(ref, self.explore, "Opening the set", read_only=True)
+
+    def _open(
+        self,
+        ref: Ref,
+        then: Callable[[Any], None],
+        words: str,
+        read_only: bool = False,
+    ) -> None:
         if isinstance(ref, int) and self.conn is None:
-            self.log_in(lambda: self.open_set(ref, review=review, ids=ids))
+            self.log_in(lambda: self._open(ref, then, words, read_only))
             return
         from ..trainingset import TrainingSet
         from .account import enter_group_of
 
         conn, home = self.conn, self.home
-        self.say("Opening the set, and repairing it if a run was interrupted")
+        self.say(words)
 
         def open_it() -> TrainingSet:
             if isinstance(ref, int):
                 enter_group_of(conn, ref)
-            return TrainingSet.open(ref, conn, home=home)
+            return TrainingSet.open(ref, conn, home=home, read_only=read_only)
 
         def opened(ts: TrainingSet) -> None:
             self.message.clear()
-            if ts.read_only:  # the overview says what is possible, before any work
-                self.overview(ts)
-            else:
-                self.annotate(ts, review=review, ids=ids)
+            then(ts)
 
         self.run_io(open_it, opened, "open the set")
 
-    def annotate(self, ts: Any, *, review: bool = False, ids: Any = None) -> None:
+    def annotate(
+        self,
+        ts: Any,
+        *,
+        review: bool = False,
+        ids: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
+        back: Callable[[], None] | None = None,
+    ) -> None:
+        """Outline images, or check outlined ones (``review``).
+
+        ``at`` maps an annotation ID to the pixel (y, x) to show in the middle; ``back``
+        is called instead of :meth:`go_home` when the user leaves.
+        """
+        if ts.read_only:  # opened only to look at: open it again, for work
+            ref = ts.bundle_dir if ts.is_local else ts.table_id
+            self.open_set(ref, review=review, ids=ids, at=at, back=back)
+            return
         from .annotate_page import AnnotatePage
 
-        self.show_page(AnnotatePage(self, ts, review=review, ids=ids))
+        self.show_page(AnnotatePage(self, ts, review=review, ids=ids, at=at, back=back))
 
     def new_set(self) -> None:
         if self.conn is None:
@@ -204,6 +251,14 @@ class MainWindow(QMainWindow):
         from .overview import OverviewPage
 
         page = OverviewPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
+    def explore(self, ts: Any) -> None:
+        """Look through the images and objects of a set (changes nothing)."""
+        from .explore_page import ExplorePage
+
+        page = ExplorePage(self, ts)
         self.show_page(page)
         page.refresh()
 

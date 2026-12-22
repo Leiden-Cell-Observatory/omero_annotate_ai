@@ -220,8 +220,15 @@ QHeaderView::section {{
     border-bottom: 1px solid {p.line}; padding: 6px 8px;
 }}
 QMenu {{ background: {p.panel}; border: 1px solid {p.line}; padding: 4px; }}
-QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
+QMenu::item {{ padding: 6px 18px 6px 24px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {p.hover}; }}
+QMenu::item:disabled {{ color: {p.muted}; }}
+QMenu::item:checked {{ font-weight: 600; }}
+QMenu::indicator {{
+    width: 10px; height: 10px; left: 6px; border: 1px solid {p.muted}; border-radius: 3px;
+}}
+QMenu::indicator:exclusive {{ border-radius: 6px; }}
+QMenu::indicator:checked {{ background: {p.ink}; border: 1px solid {p.ink}; }}
 QMenu::separator {{ height: 1px; background: {p.line}; margin: 4px 8px; }}
 QProgressBar {{
     background: {p.line}; border: 0; border-radius: 3px; height: 6px;
