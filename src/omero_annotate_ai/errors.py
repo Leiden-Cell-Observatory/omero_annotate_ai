@@ -68,3 +68,19 @@ class NoWriteAccess(OmeroAnnotateAIError):
 
 class InvalidTrainingData(OmeroAnnotateAIError, ValueError):
     """A training-data folder is missing a split, has unpaired files, or mismatched shapes."""
+
+
+class WrongServer(ConfigError):
+    """The training set is on another OMERO server than the one logged in to.
+
+    ``host`` is the address it was made at (None: not recorded).
+    """
+
+    def __init__(self, name: str, host: str | None) -> None:
+        self.host = host
+        super().__init__(
+            f"{name} belongs to the OMERO server {host}. Log in there to open it."
+            if host
+            else f"The images of {name} are not on this OMERO server, or in a group "
+            "you cannot see. Log in to the server it was made on to open it."
+        )

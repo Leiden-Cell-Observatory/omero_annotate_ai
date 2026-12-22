@@ -475,7 +475,9 @@ annotated.
 uses and the server's `database_uuid`, which stays the same if the server moves. The
 exported set needs it, because its records name images only as `omero:image:<id>`.
 It is taken from the connection when a set is created, and filled in when an older set,
-made before it was recorded, is opened with a connection. You can add `web_url`, the address of the
+made before it was recorded, is opened with a connection. Opening a set from its folder
+while logged in to another server raises `WrongServer`, which names the right one: image
+and table IDs mean something else there. You can add `web_url`, the address of the
 server's OMERO.web, for readers of the exported set. The
 rows (one per annotation unit, with its split and state) live in `tracking_table.csv`
 and the OMERO table, not in the config. To start a new set from a saved config, remove
