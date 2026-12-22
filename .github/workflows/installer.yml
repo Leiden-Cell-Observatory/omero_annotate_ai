@@ -127,12 +127,16 @@ jobs:
       - name: Uninstall
         run: |
           Start-Process "$env:TARGET\unins000.exe" -Wait -ArgumentList `
-            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=uninstall.log"
           # The uninstaller removes itself and the folder last
           foreach ($i in 1..12) { if (Test-Path $env:TARGET) { Start-Sleep 5 } }
           if (Test-Path $env:TARGET) {
-            $left = Get-ChildItem $env:TARGET -Recurse -Depth 2 | Select-Object FullName
-            if ($left) { $left; throw "Files are left behind" }
+            $left = cmd /c dir /s /b "\\?\$env:TARGET"
+            if ($left) {
+              $left | Select-Object -First 40 | Out-Host
+              Get-Content uninstall.log -Tail 60 | Out-Host
+              throw "$(@($left).Count) files and folders are left behind"
+            }
             Write-Output "::warning::An empty folder is left behind"
           }
 
