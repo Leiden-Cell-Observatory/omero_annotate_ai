@@ -12,6 +12,7 @@ import pytest
 
 pytest.importorskip("qtpy")
 
+import Ice  # noqa: E402
 from qtpy.compat import isalive  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
@@ -24,8 +25,10 @@ from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow, sentence  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
+    KnownServer,
     SimpleOMEROConnection,
 )
+from omero_annotate_ai.omero.tokens import SavedLogin  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import annotate, create_set, omero_set  # noqa: E402
 
@@ -429,7 +432,103 @@ class TestLogin:
         dialog.button.click()
         assert "user name" in dialog.error.text()
 
+    @pytest.fixture
+    def alice(self, monkeypatch):
+        """Alice logged in to two servers on one machine and saved both logins."""
+
+        def known(port):
+            login = SavedLogin("localhost", port, "alice", f"key-{port}")
+            return KnownServer("localhost", port, "alice", None, login)
+
+        monkeypatch.setattr(
+            SimpleOMEROConnection, "known_servers", lambda _: [known(None), known(6064)]
+        )
+        answer, made = threading.Event(), []
+
+        def connect_saved(self, login=None, host=None):
+            answer.wait(5)
+            made.append(Mock(host=login.host, port=login.port))
+            return made[-1]
+
+        monkeypatch.setattr(SimpleOMEROConnection, "connect_saved", connect_saved)
+        return SimpleNamespace(answer=answer, made=made)
+
+    def test_the_port_belongs_to_the_server_asked_for(self, qtbot, window, alice):
+        for asked in ("localhost:6064", "localhost:4064", "localhost"):
+            dialog = LoginDialog(window, asked)
+            qtbot.addWidget(dialog)
+            assert dialog.host.text() == asked.removesuffix(":4064")
+            assert dialog.user.text() == "alice"
+        dialog = LoginDialog(window, "localhost:7064")
+        qtbot.addWidget(dialog)
+        assert dialog.server.currentIndex() == 0  # a new one
+        assert dialog.host.text() == "localhost:7064"
+
+    @pytest.mark.parametrize(
+        ("field", "text"), [("user", "bob"), ("host", "localhost:7064")]
+    )
+    def test_a_saved_login_is_only_for_its_user_and_server(
+        self, qtbot, window, alice, field, text
+    ):
+        dialog = LoginDialog(window)
+        qtbot.addWidget(dialog)
+        getattr(dialog, field).setText(text)
+        dialog.button.click()
+        assert "password" in dialog.error.text()
+        assert alice.made == [] and window.conn is None
+
+    def test_cancel_while_connecting_logs_nobody_in(self, qtbot, window, alice):
+        dialog = LoginDialog(window)
+        qtbot.addWidget(dialog)
+        went_on = []
+        dialog.connected.connect(lambda: went_on.append(True))
+        dialog.open()
+        dialog.button.click()
+        dialog.cancel.click()
+        alice.answer.set()
+        qtbot.waitUntil(lambda: len(alice.made) == 1, timeout=5000)
+        qtbot.waitUntil(lambda: alice.made[0].close.called, timeout=5000)
+        assert went_on == [] and window.conn is None
+
+    def test_enter_twice_logs_in_once(self, qtbot, window, alice):
+        dialog = LoginDialog(window)
+        qtbot.addWidget(dialog)
+        went_on = []
+        dialog.connected.connect(lambda: went_on.append(True))
+        dialog.open()
+        for _ in range(2):
+            QTest.keyClick(dialog.password, Qt.Key.Key_Return)
+        alice.answer.set()
+        qtbot.waitUntil(lambda: bool(went_on), timeout=5000)
+        window.io.run(lambda: None, lambda _: None, print).result(5)
+        qtbot.wait(20)
+        assert len(alice.made) == 1 and went_on == [True]
+
+    def test_a_server_that_does_not_answer_is_said_in_words(self):
+        for saved in (False, True):
+            try:
+                try:
+                    raise Ice.ConnectionRefusedException()
+                except Ice.Exception as error:
+                    raise ConnectionFailed(f"Could not connect: {error}") from error
+            except ConnectionFailed as error:
+                shown = error
+            if saved:  # connect_saved adds that the login must have ended
+                try:
+                    raise ConnectionFailed("The saved login has ended") from shown
+                except ConnectionFailed as error:
+                    shown = error
+            text, details = sentence(shown, "log in")
+            assert text.startswith("The OMERO server does not answer.")
+            assert "ConnectionRefused" in details
+
     def test_split_host(self):
+        web = "https://omero.example.org/webclient/"
+        assert split_host(web) == ("omero.example.org", None)
+        assert split_host("http://omero.example.org:8080") == (
+            "omero.example.org",
+            None,
+        )
         assert split_host("omero.example.org:6064") == ("omero.example.org", 6064)
         assert split_host(" omero.example.org ") == ("omero.example.org", None)
         url = "wss://idr.openmicroscopy.org/omero-ws"

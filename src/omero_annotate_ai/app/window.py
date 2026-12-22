@@ -16,6 +16,7 @@ from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
+import Ice
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
@@ -54,6 +55,11 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     if isinstance(exc, ModelError):
         return str(exc), exc.details or details
     if isinstance(exc, ConnectionFailed):
+        if _no_answer(exc):
+            return (
+                "The OMERO server does not answer. Check its address and the network.",
+                details,
+            )
         return (
             str(exc).splitlines()[0]
             or "The connection to OMERO failed. Check the network and log in again.",
@@ -67,6 +73,15 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
         "the app.",
         details,
     )
+
+
+def _no_answer(exc: BaseException | None) -> bool:
+    """Whether the network is behind ``exc``: OMERO's own library names only that."""
+    while exc is not None:
+        if isinstance(exc, Ice.LocalException):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 class MessageLine(QFrame):
@@ -250,7 +265,7 @@ class MainWindow(QMainWindow):
     def set_connection(self, conn: Any, server: str) -> None:
         old, self.conn, self.server = self.conn, conn, server
         if old is not None and old is not conn:
-            self.io.run(lambda: _close_quietly(old), lambda _: None, lambda _: None)
+            self.io.run(lambda: close_quietly(old), lambda _: None, lambda _: None)
         self.account_changed()
 
     def account_changed(self) -> None:
@@ -337,7 +352,7 @@ class MainWindow(QMainWindow):
         # The IO worker runs jobs in order: once the connection is closed, whatever
         # the page queued (ending its session, releasing claims) has run too.
         last = self.io.run(
-            lambda: _close_quietly(self.conn), lambda _: None, lambda _: None
+            lambda: close_quietly(self.conn), lambda _: None, lambda _: None
         )
         wait([last], CLOSE_SECONDS)
         done = self.io.shutdown(timeout=0)
@@ -358,7 +373,7 @@ class MainWindow(QMainWindow):
                 logger.exception("Closing %s", type(page).__name__)
 
 
-def _close_quietly(conn: Any) -> None:
+def close_quietly(conn: Any) -> None:
     if conn is None:
         return
     try:
