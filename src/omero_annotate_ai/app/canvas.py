@@ -35,6 +35,7 @@ from vispy.scene.visuals import create_visual_node
 from vispy.visuals import Visual
 
 from . import theme
+from .contrast import contrast_limits
 from .objects import holes_in
 
 Tool = Literal["click", "brush", "erase"]
@@ -805,14 +806,6 @@ class Canvas(QWidget):
                 blending=blending,
                 contrast_limits=limits,
             )
-
-
-def contrast_limits(pixels: np.ndarray) -> tuple[float, float]:
-    """1st and 99.8th percentile, from about a million pixels of a large image."""
-    step = max(1, round(math.sqrt(pixels.size / 1e6)))
-    sample = pixels[::step, ::step].astype(float)  # 1-bit images have no percentiles
-    low, high = np.nanpercentile(sample, (1, 99.8))
-    return float(low), float(max(high, low + 1e-6 + abs(low) * 1e-6))
 
 
 def _compact_id(object_id: int) -> int:

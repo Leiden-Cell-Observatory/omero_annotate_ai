@@ -29,6 +29,7 @@ from ..bundle import count_labels, input_path, mask_path, pixel_digest, read_tif
 from ..errors import ConnectionFailed
 from ..rows import Row
 from ..sources.base import read_unit
+from .contrast import contrast_limits
 from .population import Cut, NotMeasurable, UnitObjects, measure_objects
 
 logger = logging.getLogger(__name__)
@@ -139,9 +140,8 @@ def picture(pixels: np.ndarray, size: int) -> np.ndarray:
             (max(1, round(width * scale)), max(1, round(height * scale))),
             interpolation=cv2.INTER_AREA,
         )
-    step = max(1, max(plane.shape) // 512)
-    low, high = np.percentile(plane[::step, ::step], (0.5, 99.8))
-    gray = (plane.astype(np.float32) - low) * (255 / max(float(high - low), 1e-9))
+    low, high = contrast_limits(plane)
+    gray = (plane.astype(np.float32) - low) * (255 / (high - low))
     return np.ascontiguousarray(np.clip(gray, 0, 255).astype(np.uint8))
 
 
