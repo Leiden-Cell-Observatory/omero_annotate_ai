@@ -10,7 +10,7 @@ progress in words.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,10 +30,11 @@ from qtpy.QtWidgets import (
 from ..core.annotation_config import AnnotationConfig
 from ..omero.omero_utils import set_access
 from ..omero.tracking_table import find_tables
-from ..trainingset import TrainingSetSummary, needs_omero, on_server, summarize
+from ..trainingset import TrainingSetSummary, on_server, summarize
 from . import theme
 from .account import AccountButton
 from .labels import NameLabel
+from .models_dialog import show_models
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -121,11 +122,17 @@ class SetRow(QWidget):
         self.place = QLabel(entry.place)
         self.place.setProperty("role", "muted")
         self.progress = QLabel(entry.progress)
-        self.progress.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.progress.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         layout.addWidget(self.name)
         layout.addWidget(self.place)
         layout.addStretch(1)
         layout.addWidget(self.progress)
+        self.explore = QPushButton("Explore")
+        self.explore.setProperty("role", "link")
+        self.explore.setAccessibleName(f"Explore {entry.name}")
+        layout.addWidget(self.explore)
 
 
 class SetsPage(QWidget):
@@ -151,6 +158,10 @@ class SetsPage(QWidget):
         self.theme.clicked.connect(window.toggle_theme)
         bar.addWidget(title)
         bar.addStretch(1)
+        self.models = QPushButton("Models")
+        self.models.setProperty("role", "link")
+        self.models.clicked.connect(lambda: show_models(window))
+        bar.addWidget(self.models)
         bar.addWidget(self.theme)
         bar.addWidget(self.account)
 
@@ -221,7 +232,8 @@ class SetsPage(QWidget):
             self._fill_progress(conn, iter(self.entries), generation)
 
         def failed(_: BaseException) -> None:
-            self.status.setText("The sets on OMERO could not be listed.")
+            if generation == self._generation:
+                self.status.setText("The sets on OMERO could not be listed.")
 
         self.window_.run_io(
             lambda: omero_sets(conn, known), listed, "list the sets on OMERO", failed
@@ -259,6 +271,7 @@ class SetsPage(QWidget):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, entry)
             row = SetRow(entry)
+            row.explore.clicked.connect(lambda _, e=entry: self._explore(e))
             # As wide as the list, whatever the name; 1 for the line below it.
             item.setSizeHint(QSize(0, row.sizeHint().height() + 1))
             self.list.addItem(item)
@@ -300,16 +313,21 @@ class SetsPage(QWidget):
 
     def _activated(self, item: QListWidgetItem) -> None:
         entry = item.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(entry, SetEntry):
-            return
-        config = entry.config
-        if self.window_.conn is None and config is not None and needs_omero(config):
-            server = config.omero_server
-            self.window_.log_in(
-                lambda: self.open_set.emit(entry.ref), server.host if server else None
-            )
-            return
-        self.open_set.emit(entry.ref)
+        if isinstance(entry, SetEntry):
+            self._open(entry, self.open_set.emit)
+
+    def _explore(self, entry: SetEntry) -> None:
+        window, config = self.window_, entry.config
+        if config is not None and config.storage == "local":
+            window.explore_set(entry.ref)  # its images are here as well, once read
+        else:
+            self._open(entry, window.explore_set)
+
+    def _open(self, entry: SetEntry, how: Callable[[Any], None]) -> None:
+        if entry.config is None:  # found on the server logged in to
+            how(entry.ref)
+        else:
+            self.window_.with_login(entry.config, lambda: how(entry.ref))
 
     # --- window hooks --------------------------------------------------------------
 
@@ -324,3 +342,4 @@ class SetsPage(QWidget):
 
     def close_page(self) -> None:
         self._closed = True
+        self._generation += 1  # answers still on their way are for no one

@@ -66,9 +66,9 @@ def wrapped(text: str = "", role: str = "") -> QLabel:
     return label
 
 
-def on_button(text: str) -> str:
-    """``text`` for a button or menu: not too long, and with "&" doubled, as a single
-    one would underline the next letter."""
-    if len(text) > 60:
-        text = text[:59] + "…"
+def on_button(text: str, most: int = 60) -> str:
+    """``text`` for a button or menu: at most ``most`` characters, and with "&"
+    doubled, as a single one would underline the next letter."""
+    if len(text) > most:
+        text = text[: most - 1] + "…"
     return text.replace("&", "&&")

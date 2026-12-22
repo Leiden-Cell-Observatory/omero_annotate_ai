@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("qtpy")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QProgressBar  # noqa: E402
+from qtpy.QtWidgets import QProgressBar, QWidget  # noqa: E402
 
 from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
@@ -130,13 +130,46 @@ class TestConditions:
             "Taxol | 0 of 3 images",
         ]
 
-    def test_a_table_without_object_counts_says_so(self, qtbot, window, tmp_path):
+    @pytest.fixture
+    def uncounted(self, tmp_path):
+        """Maria's outlines as Ben's computer sees them: an ordinary table does not
+        hold the number of objects."""
         config, source, omero = omero_set(tmp_path)
-        ts = create_set(config, source, omero, tmp_path / "a")
+        ts = create_set(config, source, omero, tmp_path / "maria")
         annotate(ts, limit=None)
-        again = reopen(ts, source, omero, home=tmp_path / "elsewhere")
-        page = shown(qtbot, window, again)
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "ben")
+        assert {r.n_objects for r in ben.rows} == {None}
+        return ben
+
+    def test_objects_a_table_does_not_tell_are_counted_meanwhile(
+        self, qtbot, window, uncounted
+    ):
+        assert [r.n_objects for r in overview.read(uncounted).rows] == [None] * 3
+        page = shown(qtbot, window, uncounted)
+        qtbot.waitUntil(lambda: "3 objects" in page.summary.text(), timeout=5000)
+        assert "3 objects" in lines(page.people)[0]
+        page = shown(qtbot, window, uncounted)  # known from now on
+        assert "3 objects" in page.summary.text()
+
+    def test_counting_stops_when_the_page_is_left(self, qtbot, window, uncounted):
+        shown(qtbot, window, uncounted)
+        with qtbot.capture_exceptions() as errors:
+            window.show_page(QWidget())
+            window.io.run(lambda: None, lambda _: None, print).result(5)
+            qtbot.wait(20)
+        assert errors == []
+
+    def test_outlines_that_are_gone_stay_uncounted(self, qtbot, window, uncounted):
+        uncounted.omero_writes.labels.clear()
+        page = shown(qtbot, window, uncounted)
+        qtbot.wait(100)
         assert "objects not counted" in page.summary.text()
+        # Read again: tried again, but nothing is drawn for it.
+        bars = page.conditions.findChildren(QProgressBar)
+        page.refresh()
+        qtbot.waitUntil(lambda: not page._reading, timeout=5000)
+        qtbot.wait(100)
+        assert page.conditions.findChildren(QProgressBar) == bars
 
     def test_a_set_without_wells_shows_one_line(self, qtbot, window, tmp_path):
         config, source, omero = omero_set(tmp_path)
@@ -372,13 +405,22 @@ class TestNextStep:
         page.check_all.click()
         assert window.asked == [{"review": True}]
 
-    def test_explore_shows_when_the_window_has_it(self, qtbot, window, shared):
-        assert "explore" not in shown(qtbot, window, shared.ben).elsewhere
+    def test_other_pages_show_when_the_window_has_them(self, qtbot, window, shared):
+        assert "train" not in shown(qtbot, window, shared.ben).elsewhere
         opened = []
-        window.explore = opened.append
+        window.train = opened.append
+        page = shown(qtbot, window, shared.anna)
+        page.elsewhere["train"].click()
+        assert opened == [shared.anna]
+
+    def test_explore_and_back(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.anna)
         page.elsewhere["explore"].click()
-        assert opened == [shared.anna]
+        page = window.page
+        qtbot.waitUntil(lambda: "6 done" in page.summary.text(), timeout=5000)
+        page.show_view(objects=True)
+        window.overview(page.ts)
+        assert isinstance(window.page, OverviewPage)
 
 
 class TestWhatOneMayDo:
@@ -397,6 +439,23 @@ class TestWhatOneMayDo:
             assert action.isHidden()
         assert not button(page.people, "Free this image")
 
+    def test_a_set_opened_only_to_look_at_can_still_be_worked_on(
+        self, qtbot, window, shared
+    ):
+        """Its buttons open it again for work (see ``MainWindow.annotate``)."""
+        looked = reopen(
+            shared.ben,
+            shared.source,
+            shared.omero,
+            user="ben",
+            home=shared.home / "b",
+            read_only=True,
+        )
+        page = shown(qtbot, window, looked)
+        assert page.may.text().startswith("Everybody in the OMERO group")
+        assert not page.outline.isHidden() and not page.check_all.isHidden()
+        assert page.note.isHidden()  # this one writes at once
+
     def test_opening_goes_to_the_overview_not_to_the_images(
         self, qtbot, window, shared, monkeypatch
     ):
@@ -404,11 +463,12 @@ class TestWhatOneMayDo:
         window.conn = shared.omero.conn("chris")
         real = type(shared.ben).open
 
-        def opened(ref, conn, *, home):
+        def opened(ref, conn, *, home, read_only):
             return real(
                 ref,
                 conn,
                 home=home,
+                read_only=read_only,
                 image_source=shared.source,
                 omero_writes=shared.omero,
             )

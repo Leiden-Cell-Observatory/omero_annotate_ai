@@ -164,6 +164,31 @@ class TestSetsPage:
         assert [r.name.text() for r in rows(page)] == ["organoids", "shared"]
         assert rows(page)[1].progress.text() == "14 of 60 images"
 
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_listing_that_ends_after_leaving_is_ignored(
+        self, qtbot, window, monkeypatch, fails
+    ):
+        asked, answer = threading.Event(), threading.Event()
+
+        def slow(conn, known):
+            asked.set()
+            answer.wait(5)
+            if fails:
+                raise ConnectionFailed("Connection lost")
+            return [SetEntry(42, "shared", "OMERO omero.example.org")]
+
+        monkeypatch.setattr(sets_page, "omero_sets", slow)
+        window.conn = Mock(host="omero.example.org")
+        window.go_home()
+        qtbot.waitUntil(asked.is_set, timeout=5000)
+        window.show_page(QWidget())
+        qtbot.wait(20)  # the page is deleted
+        with qtbot.capture_exceptions() as errors:
+            answer.set()
+            window.io.run(lambda: None, lambda _: None, print).result(5)
+            qtbot.wait(20)
+        assert errors == []
+
     def test_no_sets_says_what_to_do(self, qtbot, window):
         window.go_home()
         page = window.page
@@ -331,6 +356,77 @@ class TestSetsOnOtherServers:
         assert "3 newest are listed" in page.status.text()
         monkeypatch.setattr(sets_page, "LISTED", 4)
         assert listed(qtbot, window, 3).status.text() == ""
+
+
+class TestExploreFromTheList:
+    """The same guards as for opening a set to work on it."""
+
+    @pytest.fixture
+    def explored(self, window, monkeypatch):
+        explored = []
+        monkeypatch.setattr(window, "explore", explored.append)
+        return explored
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_a_set_of_another_server_offers_the_login_there(
+        self, qtbot, window, servers, explored, storage
+    ):
+        servers.make(storage)
+        window.conn = servers.conn("b.org")
+        rows(listed(qtbot, window))[0].explore.click()
+        qtbot.waitUntil(lambda: len(explored) == 1, timeout=5000)
+        assert servers.asked == ["a.org:4064"] and servers.opened == []
+        assert explored[0].read_only and explored[0].conn.host == "a.org"
+
+    def test_logged_out_only_a_set_on_omero_needs_a_login(
+        self, qtbot, window, servers, explored
+    ):
+        """What a set on this computer was made of is also kept there."""
+        servers.make("local")
+        rows(listed(qtbot, window))[0].explore.click()
+        qtbot.waitUntil(lambda: len(explored) == 1, timeout=5000)
+        assert servers.asked == []
+        window.annotate = type(window).annotate.__get__(window)
+        done = []
+        window.show_page = done.append
+        with pytest.MonkeyPatch.context() as patch:
+            made = Mock(side_effect=lambda window, ts, **k: ts)
+            name = "omero_annotate_ai.app.annotate_page"
+            patch.setitem(sys.modules, name, Mock(AnnotatePage=made))
+            window.annotate(explored[0], review=True)  # Check: now it does
+            qtbot.waitUntil(lambda: bool(done), timeout=5000)
+        assert servers.asked == ["a.org:4064"] and not done[0].read_only
+
+    def test_logged_out_a_set_on_omero_asks_for_the_login(
+        self, qtbot, window, servers, explored
+    ):
+        servers.make()
+        rows(listed(qtbot, window))[0].explore.click()
+        qtbot.waitUntil(lambda: len(explored) == 1, timeout=5000)
+        assert servers.asked == ["a.org:4064"]
+
+    def test_twice_or_with_opening_the_set_happens_once(
+        self, qtbot, window, servers, explored
+    ):
+        servers.make()
+        window.conn = servers.conn("a.org")
+        page = listed(qtbot, window)
+        rows(page)[0].explore.click()
+        rows(page)[0].explore.click()
+        page._activated(page.list.item(0))
+        qtbot.waitUntil(lambda: bool(explored), timeout=5000)
+        window.io.run(lambda: None, lambda _: None, print).result(5)
+        qtbot.wait(50)
+        assert len(explored) == 1 and servers.opened == []
+
+    def test_logging_out_meanwhile_stops_it(self, qtbot, window, servers, explored):
+        ts = servers.make()
+        window.conn = servers.conn("a.org")
+        window.explore_set(ts.table_id)
+        window.set_connection(None, "")
+        window.io.run(lambda: None, lambda _: None, print).result(5)
+        qtbot.wait(50)
+        assert explored == [] and not window.message.isVisibleTo(window)
 
 
 class TestOpenSet:

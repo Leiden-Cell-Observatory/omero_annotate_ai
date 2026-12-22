@@ -32,9 +32,11 @@ from qtpy.QtWidgets import (
 )
 
 from ..bundle import home_dir
+from ..core.annotation_config import AnnotationConfig
 from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
 from ..napari_plugin._workers import Worker, is_gone
 from . import theme
+from .explore_data import View
 from .labels import wrapped
 from .models import ModelError, ModelWorkers
 
@@ -142,6 +144,8 @@ class MainWindow(QMainWindow):
         self.conn: Any = None
         self.server = ""  # "user @ host" of the connection
         self._opening = False
+        self.explored: dict[Path, View] = {}
+        """What was chosen on the explore page, per set folder."""
         self._closing = False
         self._closed = False
         self.unfinished = False
@@ -185,10 +189,40 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
-    def open_set(self, ref: Ref, *, review: bool = False, ids: Any = None) -> None:
+    def open_set(
+        self,
+        ref: Ref,
+        *,
+        review: bool = False,
+        ids: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
+        back: Callable[[], None] | None = None,
+    ) -> None:
         """Open a set (repairing what an interrupted run left), then annotate it."""
+
+        def opened(ts: Any) -> None:
+            if ts.read_only:  # the overview says what is possible, before any work
+                self.overview(ts)
+            else:
+                self.annotate(ts, review=review, ids=ids, at=at, back=back)
+
+        self._open(
+            ref, opened, "Opening the set, and repairing it if a run was interrupted"
+        )
+
+    def explore_set(self, ref: Ref) -> None:
+        """Look through a set without repairing it or writing anything to it."""
+        self._open(ref, self.explore, "Opening the set", read_only=True)
+
+    def _open(
+        self,
+        ref: Ref,
+        then: Callable[[Any], None],
+        words: str,
+        read_only: bool = False,
+    ) -> None:
         if isinstance(ref, int) and self.conn is None:
-            self.log_in(lambda: self.open_set(ref, review=review, ids=ids))
+            self.log_in(lambda: self._open(ref, then, words, read_only))
             return
         if self._opening:  # a double-click asks twice
             return
@@ -197,35 +231,50 @@ class MainWindow(QMainWindow):
 
         conn, home = self.conn, self.home
         self._opening = True
-        self.say("Opening the set, and repairing it if a run was interrupted")
+        self.say(words)
 
         def open_it() -> TrainingSet:
             enter_group_of(conn, ref)
-            return TrainingSet.open(ref, conn, home=home)
+            return TrainingSet.open(ref, conn, home=home, read_only=read_only)
 
         def opened(ts: TrainingSet) -> None:
             self._opening = False
             self.message.clear()
             if self.conn is not conn and needs_omero(ts.config):
                 return  # logged out meanwhile: it could not read an image
-            if ts.read_only:  # the overview says what is possible, before any work
-                self.overview(ts)
-            else:
-                self.annotate(ts, review=review, ids=ids)
+            then(ts)
 
         def failed(exc: BaseException) -> None:
             self._opening = False
             if isinstance(exc, WrongServer):
-                self.log_in(
-                    lambda: self.open_set(ref, review=review, ids=ids), exc.host
-                )
+                self.log_in(lambda: self._open(ref, then, words, read_only), exc.host)
 
         self.run_io(open_it, opened, "open the set", failed)
 
-    def annotate(self, ts: Any, *, review: bool = False, ids: Any = None) -> None:
+    def annotate(
+        self,
+        ts: Any,
+        *,
+        review: bool = False,
+        ids: Any = None,
+        at: dict[str, tuple[float, float]] | None = None,
+        back: Callable[[], None] | None = None,
+    ) -> None:
+        """Outline images, or check outlined ones (``review``).
+
+        ``at`` maps an annotation ID to the pixel (y, x) to show in the middle; ``back``
+        is called instead of :meth:`go_home` when the user leaves.
+        """
+        if ts.read_only:  # opened only to look at: open it again, for work
+            ref = ts.bundle_dir if ts.is_local else ts.table_id
+            self.with_login(
+                ts.config,
+                lambda: self.open_set(ref, review=review, ids=ids, at=at, back=back),
+            )
+            return
         from .annotate_page import AnnotatePage
 
-        self.show_page(AnnotatePage(self, ts, review=review, ids=ids))
+        self.show_page(AnnotatePage(self, ts, review=review, ids=ids, at=at, back=back))
 
     def new_set(self) -> None:
         if self.conn is None:
@@ -241,6 +290,14 @@ class MainWindow(QMainWindow):
         from .overview import OverviewPage
 
         page = OverviewPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
+    def explore(self, ts: Any) -> None:
+        """Look through the images and objects of a set (changes nothing)."""
+        from .explore_page import ExplorePage
+
+        page = ExplorePage(self, ts)
         self.show_page(page)
         page.refresh()
 
@@ -260,6 +317,17 @@ class MainWindow(QMainWindow):
         if then is not None:
             dialog.connected.connect(lambda: then())
         dialog.open()
+
+    def with_login(self, config: AnnotationConfig, then: Callable[[], None]) -> None:
+        """Run ``then``, after a login if the set needs OMERO and there is none. (A
+        login to the wrong server is found, and told, when the set is opened.)"""
+        from ..trainingset import needs_omero
+
+        if self.conn is None and needs_omero(config):
+            server = config.omero_server
+            self.log_in(then, server.host if server else None)
+        else:
+            then()
 
     def set_connection(self, conn: Any, server: str) -> None:
         old, self.conn, self.server = self.conn, conn, server

@@ -29,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
 
+    from qtpy.QtGui import QIcon
     from qtpy.QtWidgets import QApplication
 
     from . import theme
@@ -36,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(QIcon(str(theme.ASSETS / "icon.png")))
+    app.setDesktopFileName("omero-annotate")  # Wayland takes the icon from there
     theme.apply(app, args.theme)
     window = MainWindow()
     sys.excepthook = window.unexpected

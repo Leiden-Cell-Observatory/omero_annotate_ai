@@ -78,13 +78,23 @@ class DisplayConfig(_Section):
         return self
 
     def specs(self) -> list[tuple[int, str, str]]:
-        """``[(channel_index, display_name, colormap), ...]`` per context channel."""
+        """``[(channel_index, display_name, colormap), ...]`` per context channel.
+
+        Every front-end keeps pixels and colours by the display name, so a name that
+        was given before gets a number: ``Fluo``, ``Fluo (2)``.
+        """
+        given = self.context_channel_names or [f"ch{c}" for c in self.context_channels]
+        names: list[str] = []
+        for name in given:
+            unique, number = name, 1
+            while unique in names or (number > 1 and unique in given):
+                number += 1
+                unique = f"{name} ({number})"
+            names.append(unique)
         return [
             (
                 ch,
-                self.context_channel_names[i]
-                if self.context_channel_names
-                else f"ch{ch}",
+                names[i],
                 self.context_channel_colormaps[i]
                 if self.context_channel_colormaps
                 else _CONTEXT_COLORMAP_CYCLE[i % len(_CONTEXT_COLORMAP_CYCLE)],

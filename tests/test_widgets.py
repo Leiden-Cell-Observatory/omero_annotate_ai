@@ -855,6 +855,9 @@ class TestContainerPicker:
         assert picker.find.disabled
         picker.search.value = "42"
         assert not picker.find.disabled
+        picker.search.value = "\N{SUPERSCRIPT TWO}"  # a digit to Python, not an ID
+        assert picker.find.disabled
+        picker.search.value = "42"
         with patch(
             "omero_annotate_ai.widgets.container_picker.find_container",
             return_value=5,

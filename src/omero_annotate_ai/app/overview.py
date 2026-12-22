@@ -37,6 +37,7 @@ from ..omero.omero_utils import SetAccess, full_names
 from ..rows import Person, Row, Tally
 from ..trainingset import needs_omero
 from .account import AccountButton
+from .explore_cache import count_objects
 from .labels import NameLabel, on_button, wrapped
 
 if TYPE_CHECKING:
@@ -64,21 +65,27 @@ class Facts:
     names: dict[str, str] = field(default_factory=dict[str, str])
 
 
+def known(ts: Any) -> Facts:
+    """The set as this computer knows it, without asking OMERO."""
+    config = ts.config
+    # Copies: a claim changes a row in place, and the page compares with what it shows.
+    units = [r.model_copy() for r in ts.units()]
+    sessions = [s.model_copy() for s in config.sessions]
+    return Facts(ts.user, units, sessions, float(config.workflow.claim_hours))
+
+
 def read(ts: Any) -> Facts:
     """Read the set as it is now, with what colleagues saved meanwhile."""
     if not ts.is_local:
         ts.refresh(sessions=True)
         if ts.access is None:  # a set made in this run
             ts.access = ts.omero_writes.access(ts.conn, ts.table_id, None)
-    config = ts.config
-    # Copies: a claim changes a row in place, and the page compares with what it shows.
-    units = [r.model_copy() for r in ts.units()]
-    sessions = [s.model_copy() for s in config.sessions]
-    facts = Facts(ts.user, units, sessions, float(config.workflow.claim_hours))
+    facts = known(ts)
     if not ts.is_local:
         users = {s.user for s in facts.sessions if s.user}
         users |= {claims.user_of(r.claimed_by) for r in facts.rows if r.claimed_by}
         facts.names = full_names(ts.conn, sorted(users))
+    count_objects(ts, facts.rows, 0)  # as far as they were counted before
     return facts
 
 
@@ -91,6 +98,23 @@ def count(number: int, noun: str) -> str:
 
 def objects_words(number: int | None) -> str:
     return "objects not counted" if number is None else count(number, "object")
+
+
+def apart_words(pairs: Sequence[tuple[str, str]], *, people: bool = False) -> str:
+    """What :func:`omero_annotate_ai.rows.apart` found, as a warning."""
+    if not pairs:
+        return ""
+    a, b = pairs[0]
+    more = f" (and {count(len(pairs) - 1, 'other pair')})" if len(pairs) > 1 else ""
+    if people:
+        return (
+            f"{a} and {b}{more} outlined no condition in common. A difference between "
+            "them can then also be a difference between the conditions."
+        )
+    return (
+        f"Nobody outlined images in both {a} and {b}{more}. A difference between them "
+        "can then also be a difference between how two people outline."
+    )
 
 
 def when(moment: datetime | None, now: datetime | None = None) -> str:
@@ -293,6 +317,7 @@ class OverviewPage(QWidget):
             first = self.facts is None
             self.facts = facts
             self._show(conditions=new)
+            self._count_objects(facts)
             if first and self.back.hasFocus() and self.outline.isVisible():
                 self.outline.setFocus()
 
@@ -314,6 +339,32 @@ class OverviewPage(QWidget):
 
         self.window_.io.run(lambda: read(self.ts), done, failed)
 
+    def _count_objects(self, facts: Facts) -> None:
+        """Count what the table does not say in short jobs, then show it."""
+
+        def uncounted() -> int:
+            return sum(r.processed and r.n_objects is None for r in facts.rows)
+
+        missing = uncounted()
+        if not missing:
+            return
+
+        def count_some(left: Sequence[Row]) -> None:
+            # Without a connection it stays uncounted; the next reading says why.
+            self.window_.io.run(
+                lambda: count_objects(self.ts, left), counted, lambda _: None
+            )
+
+        def counted(left: list[Row]) -> None:
+            if self._closed or self.facts is not facts:
+                return
+            if left:
+                count_some(left)
+            elif uncounted() < missing:  # some outlines are in no place to count
+                self._show()
+
+        count_some(facts.rows)
+
     def _count(self, number: int) -> str:
         """'3 images', or parts of images."""
         return count(number, self._noun)
@@ -334,7 +385,7 @@ class OverviewPage(QWidget):
         )
         self.progress.setMaximum(max(total.images, 1))
         self.progress.setValue(total.done)
-        self.may.say(access_words(self.ts.access), muted=not self.ts.read_only)
+        self.may.say(access_words(self.ts.access), muted=self.ts.may_write)
         self.news.say(self._news(facts))
         self._show_actions(facts)
         if conditions:
@@ -347,14 +398,16 @@ class OverviewPage(QWidget):
         return self.facts.names.get(user, user) if self.facts else user
 
     def _show_actions(self, facts: Facts) -> None:
-        may_write = not self.ts.read_only
+        may_write = self.ts.may_write
         self.outline.setVisible(may_write and bool(self._open_images(facts)))
         others = self.others_images()
         self.check_others.setText(f"Check outlines of others ({len(others)})")
         self.check_others.setVisible(may_write and bool(others))
         drawn = any(r.processed and not r.excluded for r in facts.rows)
         self.check_all.setVisible(may_write and drawn)
-        self.note.setVisible(may_write and self._my_session(facts) is not None)
+        self.note.setVisible(
+            not self.ts.read_only and self._my_session(facts) is not None
+        )
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -438,17 +491,10 @@ class OverviewPage(QWidget):
         pairs = rows.apart(facts.rows, facts.sessions, key) if key else []
         self._balance_ids: list[str] = []
         self.balance.hide()
-        if not pairs:
-            self.warning.say("")
+        self.warning.say(apart_words(pairs))
+        if not pairs or not self.ts.may_write:
             return
         a, b = pairs[0]
-        more = f" (and {count(len(pairs) - 1, 'other pair')})" if len(pairs) > 1 else ""
-        self.warning.say(
-            f"Nobody outlined images in both {a} and {b}{more}. A difference between "
-            "them can then also be a difference between how two people outline."
-        )
-        if self.ts.read_only:
-            return
         mine = {
             rows.condition(r, key)
             for r in facts.rows

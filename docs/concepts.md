@@ -115,7 +115,8 @@ computers' claims expire after `workflow.claim_hours` (default 6).
 
 Working on one set together needs an OMERO group that is **read-write**. In a read-only or
 read-annotate group only the owner of a set can change its table: others open the set to
-look at it (`ts.read_only` is `True`), and `start_session()` raises `NoWriteAccess`.
+look at it (`ts.read_only` is `True`, `ts.may_write` is `False`), and `start_session()`
+raises `NoWriteAccess`. `TrainingSet.open(..., read_only=True)` does the same on purpose.
 
 ## Local folders
 
