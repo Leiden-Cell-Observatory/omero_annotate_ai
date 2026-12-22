@@ -390,12 +390,15 @@ fi
 echo "Finished. Take the model back in OMERO Annotate, on the page Train a model."
 """
 
+# The versions of installer/uv.lock; its tifffile needs Python 3.12, the script 3.11.
 _PACKAGES = (
     "cellpose==4.2.1.1",
-    "bioimage-annotation-schema>=0.1,<0.2",
-    "pandas",
-    "pydantic>=2",
-    "pyyaml",
+    "torch==2.14.1",
+    "torchvision==0.29.1",
+    "bioimage-annotation-schema==0.1.0",
+    "pandas==3.1.2",
+    "pydantic==2.13.5",
+    "pyyaml==6.0.5",
     "tifffile",
 )
 
