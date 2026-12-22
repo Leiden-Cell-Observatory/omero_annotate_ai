@@ -78,7 +78,14 @@ from .planning import (
 from .processing.image_functions import generate_patch_coordinates
 from .provenance import image_code
 from .reconcile import reconcile
-from .rows import Category, Row, keep_local_values, rows_from_frame, rows_to_frame
+from .rows import (
+    Category,
+    Row,
+    keep_local_values,
+    rows_from_frame,
+    rows_to_frame,
+    unit_noun,
+)
 from .session import AnnotationSession, commit_unit
 from .sources import (
     ImageMeta,
@@ -2247,6 +2254,8 @@ class TrainingSetSummary:
     progress: dict[str, tuple[int, int]]
     sessions: tuple[SessionRecord, ...]
     excluded: dict[str, int] = dataclass_field(default_factory=dict[str, int])
+    noun: str = "image"
+    """What a unit is: an image, or a part of one (:func:`..rows.unit_noun`)."""
 
 
 def list_training_sets(
@@ -2352,4 +2361,5 @@ def summarize(
         progress=progress,
         sessions=tuple(config.sessions),
         excluded=excluded,
+        noun=unit_noun(rows),
     )
