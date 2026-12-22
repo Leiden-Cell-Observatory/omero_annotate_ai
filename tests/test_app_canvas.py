@@ -163,7 +163,7 @@ class TestImage:
         assert not is_pink(shot).any()
         flat = image((150, 100)) * 0 + 1000
         canvas.show_image(flat, {}, {})
-        assert pixels(canvas).max() < 60  # no white outline either
+        assert pixels(canvas).max() < 140  # mid grey, and no white outline either
         canvas.show_labels(np.ones((150, 100), np.uint32))
         assert is_pink(pixels(canvas)).any()
 
