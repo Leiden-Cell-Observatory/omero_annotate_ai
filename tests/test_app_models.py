@@ -1,6 +1,7 @@
 """Model processes through Appose: stand-in workers (numpy only), real micro-SAM opt-in."""
 
 import importlib.util
+import json
 import os
 import sys
 import threading
@@ -15,6 +16,7 @@ pytest.importorskip("appose")
 from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
     MICROSAM_LOAD,
+    SCRIPTS,
     ModelError,
     ModelWorkers,
     Prompt,
@@ -270,6 +272,40 @@ time.sleep(60)
         with pytest.raises(ModelError, match="not prepared"):
             workers.outline("never", Prompt(points=((1, 1, True),)))
 
+    def test_where_a_model_runs(self, tmp_path):
+        load = 'task.outputs["device"] = "mps"\n' + STANDIN["echo"].load
+        scripts = {"echo": Scripts(load, STANDIN["echo"].calls)}
+        w = ModelWorkers(lambda model: Path(sys.prefix), scripts)
+        try:
+            assert w.device("echo") == ""  # not started yet
+            w.propose("echo", discs(), {})
+            assert w.device("echo") == "mps"
+        finally:
+            w.close()
+
+    @pytest.mark.parametrize("wrong_on_gpu", [False, True])
+    def test_a_gpu_that_gave_wrong_results_is_not_used(
+        self, tmp_path, monkeypatch, wrong_on_gpu
+    ):
+        monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path))
+        (tmp_path / "echo").mkdir()
+        record = {"processor_only": True} if wrong_on_gpu else {}
+        (tmp_path / "echo" / "installed.json").write_text(json.dumps(record))
+        load = 'task.outputs["device"] = "cuda" if gpu else "cpu"\n'
+        scripts = {"echo": Scripts(load + STANDIN["echo"].load, STANDIN["echo"].calls)}
+        w = ModelWorkers(lambda model: Path(sys.prefix), scripts)
+        try:
+            w.propose("echo", discs(), {})
+            assert w.device("echo") == ("cpu" if wrong_on_gpu else "cuda")
+        finally:
+            w.close()
+
+    @pytest.mark.parametrize("model", ["cellpose4", "cellpose3"])
+    def test_cellpose_takes_any_gpu(self, model):
+        # Asking CUDA first would leave out Apple's GPU (MPS).
+        load = SCRIPTS[model].load
+        assert "assign_device(gpu=gpu)" in load and "cuda" not in load
+
     def test_a_model_that_is_not_installed(self):
         workers = ModelWorkers(lambda model: None, STANDIN)
         assert not workers.available("echo")
@@ -290,7 +326,13 @@ class TestMicroSamScript:
             return SimpleNamespace(close=lambda: closed.append(save_path))
 
         util = ModuleType("micro_sam.v2.util")
-        util.get_sam2_model = lambda model_type: built.append(model_type) or model_type
+
+        def build(model_type, device):
+            built.append(model_type)
+            assert device == "cuda"
+            return model_type
+
+        util.get_sam2_model = build
         util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
         util.precompute_image_embeddings = precompute
         util.resolve_default_tiling = lambda *_: (None, None)
@@ -300,18 +342,27 @@ class TestMicroSamScript:
         prompts.tiled_promptable_segmentation_2d = None
         for name in ("micro_sam", "micro_sam.v2"):
             monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        devices = ModuleType("micro_sam.util")
+        devices.get_device = lambda: "cuda"
+        monkeypatch.setitem(sys.modules, "micro_sam.util", devices)
         monkeypatch.setitem(sys.modules, "micro_sam.v2.util", util)
         monkeypatch.setitem(
             sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
         )
-        scope = {"task": SimpleNamespace(export=lambda **_: None, outputs={})}
+        task = SimpleNamespace(export=lambda **_: None, outputs={})
+        scope = {"task": task, "gpu": True}
         exec(MICROSAM_LOAD, scope)
         return SimpleNamespace(
-            embed=scope["embed"], built=built, computed=computed, closed=closed
+            embed=scope["embed"],
+            built=built,
+            computed=computed,
+            closed=closed,
+            device=scope["task"].outputs["device"],
         )
 
     def test_starting_loads_no_model(self, script):
         assert script.built == []
+        assert script.device == "cuda"  # known before the first image
         script.embed("a", np.zeros((4, 4)), "p", "vit_b_own", 4)
         assert script.built == ["vit_b_own"]
 

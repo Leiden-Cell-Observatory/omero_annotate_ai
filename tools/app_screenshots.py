@@ -355,10 +355,40 @@ def train_result(window: MainWindow, **changes: Any) -> QWidget:
     )
 
 
+def models(window: MainWindow) -> QWidget:
+    from omero_annotate_ai.app.models_dialog import ModelsDialog
+
+    def entry(model: str, test: dict | None, gb: float) -> dict:
+        packages = {"micro-sam": "2.0.2", "cellpose": "4.2.1.1", "torch": "2.14.1"}
+        record = {"test": test, "build_name": "NVIDIA", "packages": packages}
+        record = record if test else None
+        return {"model": model, "installed": record, "refusal": "", "gb": gb}
+
+    fast = {"ok": True, "device": "cuda:0", "seconds": 0.3}
+    dialog = ModelsDialog(window)
+    dialog.show_status(
+        {
+            "why": "The models use the NVIDIA RTX A4000.",
+            "writable": True,
+            "app": {"python": "3.12", "packages": {"omero-annotate-ai": "0.6.1"}},
+            "models": [
+                entry("microsam", fast, 7.5),
+                entry("cellpose4", {**fast, "seconds": 0.6}, 7.5),
+                entry("cellpose3", None, 0.8),
+                entry("stardist", None, 6.5),
+            ],
+        }
+    )
+    dialog._busy("Adding StarDist")  # noqa: SLF001 - how adding looks
+    dialog.show_line("Installing StarDist: 2.3 of about 6.5 GB")
+    return dialog
+
+
 SHOTS: dict[str, Shot] = {
     "sets": sets,
     "login": login,
     "account": account,
+    "models": models,
     "overview": overview,
     "overview-look-only": lambda window: overview(window, look_only=True),
     "train-refused": train_refused,

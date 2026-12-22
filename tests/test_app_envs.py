@@ -51,6 +51,16 @@ class TestEnvs:
         with pytest.raises(ValueError, match="Unknown model"):
             envs.prefix("yolo")
 
+    def test_weights_are_in_the_install_folder(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path / "envs"))
+        monkeypatch.delenv("MICROSAM_CACHEDIR", raising=False)
+        assert envs.weights("microsam") == {}  # not made by the installer
+        (tmp_path / "weights").mkdir()
+        folder = str(tmp_path / "weights" / "microsam")
+        assert envs.weights("microsam") == {"MICROSAM_CACHEDIR": folder}
+        monkeypatch.setenv("MICROSAM_CACHEDIR", "/mine")
+        assert envs.weights("microsam") == {}  # the user's own choice
+
     def test_no_nvidia_smi_means_no_gpu(self, monkeypatch):
         monkeypatch.setattr("shutil.which", lambda name: None)
         assert envs.has_nvidia() is False

@@ -100,7 +100,7 @@ class Job(QObject):
         if python is None:
             self.failed.emit(
                 f"{envs.NAMES[self._model]} is not installed on this computer. Add it "
-                "under Models in the menu.",
+                "under Models on the start page.",
                 "",
             )
             return
@@ -190,7 +190,7 @@ class Job(QObject):
             self._tail.append(self._process.errorString())
             self._fail(
                 f"{envs.NAMES[self._model]} could not be started. Add it again under "
-                "Models in the menu."
+                "Models on the start page."
             )
 
     def _reason(self) -> str:

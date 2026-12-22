@@ -128,8 +128,8 @@ class TestFailure:
         r = run("print(1)", prefix=lambda _: None)
         message, _ = failure(qtbot, r)
         assert message == (
-            "Cellpose 4 is not installed on this computer. Add it under Models in "
-            "the menu."
+            "Cellpose 4 is not installed on this computer. Add it under Models on "
+            "the start page."
         )
         assert not r.log.exists()
 

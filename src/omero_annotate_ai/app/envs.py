@@ -3,12 +3,17 @@
 The installer puts them in ``<install folder>/envs/<model>`` next to the app's own
 environment; ``$OMERO_ANNOTATE_ENVS`` points elsewhere. A model whose package is
 importable in the app's own environment (a developer setup) runs on this Python.
+
+The models' weights are in ``<install folder>/weights/<model>`` when the installer made
+that folder: removed with the app, and there for everybody in a shared install.
+Otherwise each library keeps them where it always does, under the user's home.
 """
 
 from __future__ import annotations
 
 import importlib.metadata
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -72,6 +77,33 @@ def prefix(model: str) -> Path | None:
     if python_in(own) is not None:
         return own
     return Path(sys.prefix) if _here(model) else None
+
+
+def processor_only(model: str) -> bool:
+    """Whether ``model`` gave wrong results on this computer's GPU when the installer
+    tried it, and good ones on the processor."""
+    try:
+        record = json.loads((root() / model / "installed.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return bool(record.get("processor_only"))
+
+
+_WEIGHTS_VARIABLE = {
+    "microsam": "MICROSAM_CACHEDIR",
+    "cellpose4": "CELLPOSE_LOCAL_MODELS_PATH",
+    "cellpose3": "CELLPOSE_LOCAL_MODELS_PATH",
+    "stardist": "KERAS_HOME",
+}
+
+
+def weights(model: str) -> dict[str, str]:
+    """The environment variable that tells ``model``'s library where its weights are;
+    empty when the installer did not make a folder for them, or the user set one."""
+    folder, variable = root().parent / "weights", _WEIGHTS_VARIABLE.get(model)
+    if variable is None or variable in os.environ or not folder.is_dir():
+        return {}
+    return {variable: str(folder / model)}
 
 
 def installed() -> tuple[str, ...]:
