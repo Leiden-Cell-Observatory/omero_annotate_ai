@@ -33,6 +33,7 @@ from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, needs_omero, on_server, summarize
 from . import theme
 from .account import AccountButton
+from .labels import NameLabel
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -66,11 +67,10 @@ def table_on(entry: SetEntry, conn: Any) -> int | None:
 
 
 def progress_words(summary: TrainingSetSummary) -> str:
-    """'14 of 60 images', over all splits."""
+    """'14 of 60 images', over all splits; parts for timepoints or patches."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
-    noun = "image" if total == 1 else "images"
-    return f"{done} of {total} {noun}"
+    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
@@ -117,8 +117,7 @@ class SetRow(QWidget):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 10, 16, 10)
-        self.name = QLabel(entry.name)
-        self.name.setProperty("role", "strong")
+        self.name = NameLabel(entry.name)
         self.place = QLabel(entry.place)
         self.place.setProperty("role", "muted")
         self.progress = QLabel(entry.progress)
@@ -260,7 +259,8 @@ class SetsPage(QWidget):
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, entry)
             row = SetRow(entry)
-            item.setSizeHint(row.sizeHint() + QSize(0, 1))  # the line below it
+            # As wide as the list, whatever the name; 1 for the line below it.
+            item.setSizeHint(QSize(0, row.sizeHint().height() + 1))
             self.list.addItem(item)
             self.list.setItemWidget(item, row)
 

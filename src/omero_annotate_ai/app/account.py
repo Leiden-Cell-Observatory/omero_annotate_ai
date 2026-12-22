@@ -23,6 +23,7 @@ from ..omero.omero_utils import (
 )
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
 from ..trainingset import on_server, read_set_config
+from .labels import on_button
 from .login import server_label
 
 if TYPE_CHECKING:
@@ -131,7 +132,7 @@ class AccountButton(QPushButton):
         text = self.window_.server if self.window_.conn is not None else "Log in"
         if self.account is not None:
             text += f", {self.account.group.name}"
-        self.setText(text)
+        self.setText(on_button(text))
 
     # --- the menu -------------------------------------------------------------------
 
@@ -152,7 +153,7 @@ class AccountButton(QPushButton):
         current = next((k for k in known if connected and self._is_current(k)), None)
         if connected:
             name = account.full_name if account is not None else ""
-            menu.addAction(name or window.server).setEnabled(False)
+            menu.addAction(on_button(name or window.server)).setEnabled(False)
             self._add_groups(menu)
             menu.addSeparator()
         others = [k for k in known if k is not current]
@@ -191,9 +192,11 @@ class AccountButton(QPushButton):
         if account is None:
             menu.addAction("Asking OMERO for your groups").setEnabled(False)
             return
-        groups = menu.addMenu(f"Group: {account.group.name}")
+        groups = menu.addMenu(on_button(f"Group: {account.group.name}"))
         for group in account.groups or (account.group,):
-            action = groups.addAction(f"{group.name}: {GROUP_WORDS[group.sharing]}")
+            action = groups.addAction(
+                on_button(f"{group.name}: {GROUP_WORDS[group.sharing]}")
+            )
             action.setCheckable(True)
             action.setChecked(group.id == account.group.id)
             action.triggered.connect(lambda _=False, g=group: self.choose_group(g))

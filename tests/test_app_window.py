@@ -90,6 +90,24 @@ class TestSetsPage:
             assert label.height() >= label.fontMetrics().height()
             assert row.rect().contains(label.geometry())
 
+    def test_a_long_name_leaves_room_for_the_progress(self, qtbot, window, tmp_path):
+        local_set(tmp_path, done=2, name="<b>" + "organoids " * 20)
+        window.go_home()
+        window.show()
+        page = window.page
+        qtbot.waitUntil(lambda: page.list.count() == 1, timeout=5000)
+        (row,) = rows(page)
+        qtbot.waitUntil(lambda: row.progress.width() > 0, timeout=5000)
+        assert row.width() <= page.list.viewport().width()
+        assert row.progress.width() >= row.progress.sizeHint().width()
+        assert row.rect().contains(row.progress.geometry())
+        assert row.name.text().startswith("<b>organoids")
+        assert row.name.textFormat() == Qt.TextFormat.PlainText
+
+    def test_timepoints_are_not_called_images(self):
+        parts = Mock(progress={"training": (1, 12)}, noun="part")
+        assert sets_page.progress_words(parts) == "1 of 12 parts"
+
     def test_last_used_set_comes_first(self, qtbot, window, tmp_path):
         import os
 
@@ -129,7 +147,9 @@ class TestSetsPage:
             "omero_sets",
             lambda conn, known: [SetEntry(42, "shared", "OMERO omero.example.org")],
         )
-        summary = Mock(progress={"training": (14, 50), "validation": (0, 10)})
+        summary = Mock(
+            progress={"training": (14, 50), "validation": (0, 10)}, noun="image"
+        )
         real = sets_page.summarize
         monkeypatch.setattr(
             sets_page,
@@ -282,7 +302,7 @@ class TestSetsOnOtherServers:
 
         def summary(ref, conn=None):
             if isinstance(ref, int):
-                return Mock(progress={"training": (3, 3)})
+                return Mock(progress={"training": (3, 3)}, noun="image")
             return real(ref, conn)
 
         monkeypatch.setattr(sets_page, "summarize", summary)
@@ -357,7 +377,7 @@ class TestOpenSet:
         def slow(ref, conn=None):
             reading.append(ref)
             go_on.wait(5)
-            return Mock(progress={"training": (1, 2)})
+            return Mock(progress={"training": (1, 2)}, noun="image")
 
         monkeypatch.setattr(sets_page, "summarize", slow)
         monkeypatch.setattr(sets_page, "set_access", lambda *a: Mock(write=True))

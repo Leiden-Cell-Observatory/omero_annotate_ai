@@ -18,13 +18,13 @@ from qtpy.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QVBoxLayout,
 )
 
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection, is_url_host
+from .labels import wrapped
 from .window import close_quietly, sentence
 
 if TYPE_CHECKING:
@@ -83,9 +83,7 @@ class LoginDialog(QDialog):
             "Saves an OMERO session token, never the password. It ends after a week "
             "without use."
         )
-        self.error = QLabel()
-        self.error.setProperty("role", "error")
-        self.error.setWordWrap(True)
+        self.error = wrapped(role="error")
         self.error.hide()
 
         form = QFormLayout()

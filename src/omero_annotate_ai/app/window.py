@@ -23,7 +23,6 @@ from qtpy.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -36,6 +35,7 @@ from ..bundle import home_dir
 from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
 from ..napari_plugin._workers import Worker, is_gone
 from . import theme
+from .labels import wrapped
 from .models import ModelError, ModelWorkers
 
 logger = logging.getLogger(__name__)
@@ -92,8 +92,7 @@ class MessageLine(QFrame):
         self.setProperty("role", "bar-bottom")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 4, 8, 4)
-        self.text = QLabel()
-        self.text.setWordWrap(True)
+        self.text = wrapped()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.copy = QPushButton("Copy details")
         self.copy.setProperty("role", "link")
