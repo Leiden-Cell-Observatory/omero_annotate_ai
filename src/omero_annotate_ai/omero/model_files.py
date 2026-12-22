@@ -3,22 +3,31 @@
 On OMERO a model is a file attached where the set's table is attached, followed by
 its record (:class:`~omero_annotate_ai.processing.model_record.ModelInfo` as JSON).
 The record is written last: a model without one was not attached completely and is not
-listed. Both carry the set's tag, so ``delete_training_set`` removes them.
+listed. All carry the set's tag, so ``delete_training_set`` removes them.
 
-On disk both are in one folder, the ``models`` folder of a set: where a local set
+The outlines the model found on the test images go along as ``<file_name>.found.zip``
+(``{annotation_id}.tif`` label images). With the record, which names the masks they were
+compared with, the score can be counted again after somebody corrected those masks.
+
+On disk they are in one folder, the ``models`` folder of a set: where a local set
 keeps its models, and where a model from OMERO is downloaded to.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import shutil
-from collections.abc import Callable, Iterable, Iterator
+import zipfile
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+import tifffile
 
 from ..bundle import atomic_write
 from ..errors import IntegrityError, RemoteError
@@ -49,6 +58,8 @@ BLOCK = 4 * 1024 * 1024
 """Bytes per call. A Cellpose model is 1.2 GB; the gateway's own upload reads it into
 memory and sends it in blocks of 10 kB, which takes hours on a slow connection."""
 
+FOUND = ".found.zip"
+
 Progress = Callable[[int, int], None]
 """Told how many bytes of how many are done; an exception it raises stops the transfer."""
 
@@ -64,8 +75,9 @@ def attach(
     *,
     progress: Progress | None = None,
 ) -> int:
-    """Attach a trained model and its record to the set on OMERO; returns the ID of the
-    model's file, which is what ``list_models`` gives as ``file_id``.
+    """Attach a trained model, its record and the outlines next to it to the set on
+    OMERO; returns the ID of the model's file, which is what ``list_models`` gives as
+    ``file_id``.
 
     When it fails or is stopped, nothing stays behind.
     """
@@ -85,6 +97,18 @@ def attach(
                 blocks = _told(iter(lambda: handle.read(BLOCK), b""), size, progress)
                 file_id = _upload(conn, info.file_name, blocks, size, about)
             made.append(file_id)
+            found = path.with_name(f"{info.file_name}{FOUND}")
+            if found.is_file():
+                data = found.read_bytes()
+                made.append(
+                    _upload(
+                        conn,
+                        found.name,
+                        [data],
+                        len(data),
+                        f"{about}: what it found on the test images",
+                    )
+                )
             text = replace(info, file_id=file_id).to_json().encode()
             made.append(
                 _upload(
@@ -173,7 +197,7 @@ def fetch(
 
 def delete(conn: Any, table_id: int, info: ModelInfo) -> None:
     """Delete a model and its record from OMERO."""
-    names = (info.file_name, f"{info.file_name}.json")
+    names = _files_of(info)
     with _group_of(conn, table_id):
         files = find_model_files(conn, table_id)
         ids = [i for i, name in files.items() if name in names]
@@ -184,10 +208,20 @@ def delete(conn: Any, table_id: int, info: ModelInfo) -> None:
 # --- on disk --------------------------------------------------------------------
 
 
-def save_model(folder: Path, path: Path, info: ModelInfo) -> Path:
+def save_model(
+    folder: Path,
+    path: Path,
+    info: ModelInfo,
+    found: Mapping[str, np.ndarray] | None = None,
+) -> Path:
     """Copy a trained model and its record into ``folder``: how a local set keeps its
-    models, and what saves the computer that trained one the download."""
+    models, and what saves the computer that trained one the download. ``found`` are
+    the outlines it found on each test image, by annotation ID."""
     target = folder / info.file_name
+    if found is not None:
+        atomic_write(
+            folder / f"{info.file_name}{FOUND}", lambda temp: _write_found(temp, found)
+        )
     atomic_write(target, lambda temp: shutil.copyfile(path, temp))
     _write_record(target, info)
     return target
@@ -208,9 +242,22 @@ def local_models(folder: Path) -> list[ModelInfo]:
     return sorted(models, key=lambda m: m.created, reverse=True)
 
 
+def _files_of(info: ModelInfo) -> tuple[str, ...]:
+    name = info.file_name
+    return name, f"{name}.json", f"{name}{FOUND}"
+
+
+def _write_found(path: Path, found: Mapping[str, np.ndarray]) -> None:
+    with zipfile.ZipFile(path, "w") as archive:
+        for annotation_id, labels in found.items():
+            image = io.BytesIO()
+            tifffile.imwrite(image, labels, compression="zlib")
+            archive.writestr(f"{annotation_id}.tif", image.getvalue())
+
+
 def delete_local(folder: Path, info: ModelInfo) -> None:
     """Delete a model and its record from ``folder``, if they are there."""
-    for name in (info.file_name, f"{info.file_name}.json"):
+    for name in _files_of(info):
         (folder / name).unlink(missing_ok=True)
 
 

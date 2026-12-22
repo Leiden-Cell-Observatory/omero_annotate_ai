@@ -35,8 +35,9 @@ from qtpy.QtWidgets import (
 
 from ..trainingset import needs_omero
 from . import envs, theme, training
+from .background import Awake
 from .jobs import Job
-from .labels import NameLabel
+from .labels import NameLabel, plain, tip, wrapped
 from .mistakes import Gallery
 from .overview import _bar, _button, count, when
 from .training import Facts, Model
@@ -65,6 +66,7 @@ class TrainPage(QWidget):
         self._stop = threading.Event()
         self._closed = False
         self._since = 0.0
+        self.awake, self._awake_works = Awake(), False
         self._message, self._details = "", ""  # why the last training failed
         self._away_open = False
         self._again = False  # the form was asked for although there is a model
@@ -348,6 +350,8 @@ class TrainPage(QWidget):
 
     def train(self) -> None:
         """Train on this computer: export, train, test, keep."""
+        if self.window_.busy_with_job():  # it needs the models a training puts away
+            return
         name, halve = self._name(), self.halve.isChecked() and not self.halve.isHidden()
         folder = training.folder_here(self.ts)
         self._begin(f"Training {name}", folder, ours=True)
@@ -407,17 +411,15 @@ class TrainPage(QWidget):
     def _test(self) -> None:
         self._step(
             "Testing",
-            lambda: training.score(
-                self._folder, self.window_.models.propose, self._tell
-            ),
+            lambda: training.score(self._folder, self.window_.models, self._tell),
             self._keep,
             "test the model",
             compute=True,
         )
 
-    def _keep(self, tested: tuple[training.Scores, training.Wrong]) -> None:
+    def _keep(self, tested: training.Tested) -> None:
         def keep() -> ModelInfo:
-            info = training.keep(self.ts, self._folder, *tested)
+            info = training.keep(self.ts, self._folder, tested)
             if self._ours:
                 training.remove(self._folder)
             return info
@@ -459,6 +461,7 @@ class TrainPage(QWidget):
         self.stop.setText("Stop")
         self.stop.setEnabled(True)
         self._since = time.monotonic()
+        self._awake_works = self.awake.start()
         self.clock.start()
         self._tick()
         self._show()
@@ -518,9 +521,10 @@ class TrainPage(QWidget):
         )
 
     def _tick(self) -> None:
+        open_ = "open" if self._awake_works else "open and the computer awake"
         self.clock_words.setText(
             f"{training.lasting(time.monotonic() - self._since)} so far. Keep the app "
-            "open and the computer awake."
+            f"{open_}."
         )
 
     def cancel(self) -> None:
@@ -549,6 +553,7 @@ class TrainPage(QWidget):
         self.busy = ""
         self.job = None
         self.clock.stop()
+        self.awake.stop()
         if clean and self._ours:
             self._clean_up()
         QApplication.alert(self.window_)  # people do something else meanwhile
@@ -611,6 +616,8 @@ class TrainPage(QWidget):
 
     def take_back(self) -> None:
         """Test and keep the model another computer trained."""
+        if self.window_.busy_with_job():
+            return
         folder = self._waiting()
         if folder is None or not training.finished(folder):
             chosen = QFileDialog.getExistingDirectory(
@@ -669,8 +676,10 @@ class TrainPage(QWidget):
         answer = QMessageBox.question(
             self,
             "Delete a model",
-            f"Delete {model.info.name}{where} and from this computer? Outlines it made "
-            "stay.",
+            tip(
+                f"Delete {model.info.name}{where} and from this computer? Outlines it "
+                "made stay."
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
         )
         if answer == QMessageBox.StandardButton.Yes:
@@ -752,6 +761,7 @@ class TrainPage(QWidget):
     def close_page(self) -> None:
         self._closed = True
         self.clock.stop()
+        self.awake.stop()
         self._stop.set()
         if self.job is not None:
             self.job.cancel()
@@ -769,12 +779,7 @@ def _ignore(_: Any) -> None:
 def _text(text: str = "", role: str = "", *, wrap: bool = True) -> QLabel:
     """Plain text, always: names and conditions can come from other people, and Qt
     would follow the links and images of a name written as HTML."""
-    label = QLabel()
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setText(text)
-    label.setWordWrap(wrap)
-    label.setProperty("role", role)
-    return label
+    return wrapped(text, role) if wrap else plain(text, role)
 
 
 def _row(*widgets: QWidget) -> QHBoxLayout:

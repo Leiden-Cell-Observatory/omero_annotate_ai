@@ -44,14 +44,26 @@ sh /shared/omero-annotate/setup/install.sh --target /shared/omero-annotate --sho
 ```
 
 ```bat
-OMERO-Annotate-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\OMERO Annotate" /COMPONENTS="microsam,cellpose4"
+OMERO-Annotate-Setup.exe /ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES /COMPONENTS="microsam,cellpose4"
 ```
+
+Run the Windows line as administrator: `/ALLUSERS` installs in *Program Files*. Whoever can
+write in the folder of the app can change what the others start. So only an administrator or one
+person should be able to write in it, unlike in a new folder such as `D:\OMERO Annotate`, where
+usually every user of a Windows computer can.
 
 The exit code is 0 only when every model passed its test. All computers get the same locked
 versions; `installed.json` in each environment lists them. `--torch cu126`, `cu130`, `rocm` or
 `cpu` (`/TORCH=` on Windows) replaces the automatic choice, for example to install on a computer
 without a card for computers that have one. Colleagues who cannot write in the folder use the
 models as they are; only whoever installed them can add others.
+
+**For the administrator of OMERO.** omero-py encrypts the connection but does not check whose
+server it is. The app does: a certificate signed for the server's name is accepted, any other is
+remembered at the first login, and a change is refused until the user accepts it. So use a signed
+certificate, or tell your users the SHA-256 of yours when you replace it. The notebooks and the
+napari plugin do not check. *Stay logged in* keeps an OMERO session on the computer for a week
+without use; *Log out* ends it.
 
 **Uninstall** in the Windows settings, or with `uninstall` in the app's folder
 (`uninstall.command` on a Mac). This removes everything except your training sets, which stay in

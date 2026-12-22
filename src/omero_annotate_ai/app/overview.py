@@ -33,12 +33,15 @@ from qtpy.QtWidgets import (
 )
 
 from .. import claims, rows
+from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
-from ..rows import Person, Row, Tally
+from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from ..trainingset import needs_omero
 from .account import AccountButton
 from .explore_cache import count_objects
 from .labels import NameLabel, on_button, wrapped
+from .publish import PublishDialog
+from .run_model import outlined_in
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -63,6 +66,13 @@ class Facts:
     sessions: Sequence[Any]
     claim_hours: float
     names: dict[str, str] = field(default_factory=dict[str, str])
+    checked: frozenset[str] = frozenset()
+    """Images whose outlines somebody looked at and left as they were."""
+    unchecked: int = 0
+    """Images outlined by a model that nobody has looked at."""
+    history: dict[str, Sequence[Event]] = field(
+        default_factory=dict[str, Sequence[Event]]
+    )
 
 
 def known(ts: Any) -> Facts:
@@ -71,7 +81,16 @@ def known(ts: Any) -> Facts:
     # Copies: a claim changes a row in place, and the page compares with what it shows.
     units = [r.model_copy() for r in ts.units()]
     sessions = [s.model_copy() for s in config.sessions]
-    return Facts(ts.user, units, sessions, float(config.workflow.claim_hours))
+    checked = ts.history.checked()
+    return Facts(
+        ts.user,
+        units,
+        sessions,
+        float(config.workflow.claim_hours),
+        checked=frozenset(checked),
+        unchecked=len(rows.unchecked(units, config, checked)),
+        history={r.annotation_id: ts.history.of(r.annotation_id) for r in units},
+    )
 
 
 def read(ts: Any) -> Facts:
@@ -81,10 +100,12 @@ def read(ts: Any) -> Facts:
         if ts.access is None:  # a set made in this run
             ts.access = ts.omero_writes.access(ts.conn, ts.table_id, None)
     facts = known(ts)
+    if outlined_in(ts.config) is not None:
+        facts.names[EXTERNAL_TOOL] = "Copied from the first set"
     if not ts.is_local:
         users = {s.user for s in facts.sessions if s.user}
         users |= {claims.user_of(r.claimed_by) for r in facts.rows if r.claimed_by}
-        facts.names = full_names(ts.conn, sorted(users))
+        facts.names |= full_names(ts.conn, sorted(users))
     count_objects(ts, facts.rows, 0)  # as far as they were counted before
     return facts
 
@@ -171,6 +192,20 @@ def access_words(access: SetAccess | None) -> str:
     )
 
 
+def condition_keys(units: Sequence[Row], config: Any) -> list[str]:
+    """What the conditions can be split by: what the set was spread over first, then
+    every key whose value differs between images, then the wells."""
+    values: dict[str, set[str]] = {}
+    for row in units:
+        for key, value in row.well_metadata.items():
+            values.setdefault(key, set()).add(value)
+    split = config.split
+    spread = [k for k in (split.stratify_by if split else None) or [] if k in values]
+    differ = [k for k, v in values.items() if len(v) > 1]
+    wells = ["well"] if len({r.well for r in units if r.well}) > 1 else []
+    return list(dict.fromkeys([*spread, *differ, *wells]))
+
+
 class OverviewPage(QWidget):
     def __init__(self, window: MainWindow, ts: Any) -> None:
         super().__init__()
@@ -191,6 +226,9 @@ class OverviewPage(QWidget):
         self.account = AccountButton(window)
         bar.addWidget(self.back)
         bar.addWidget(NameLabel(ts.name), 1)
+        self.publish = _button("For publication", self.for_publication, link=True)
+        self.publish.hide()
+        bar.addWidget(self.publish)
         bar.addWidget(self.account)
 
         self.summary = QLabel()
@@ -207,8 +245,11 @@ class OverviewPage(QWidget):
             button.hide()
             actions.addWidget(button)
         self.elsewhere: dict[str, QPushButton] = {}
+        over_all = outlined_in(ts.config) is not None
         for method, text in ELSEWHERE:
             go = getattr(window, method, None)
+            if method == "train" and over_all:
+                continue  # its outlines are a model's own
             if go is not None:
                 button = _button(text, lambda go=go: go(ts))
                 self.elsewhere[method] = button
@@ -226,7 +267,7 @@ class OverviewPage(QWidget):
 
         self.key = QComboBox()
         self.key.setAccessibleName("Condition")
-        self.key.addItems(self._keys())
+        self.key.addItems(condition_keys(ts.units(), ts.config))
         self.key.currentIndexChanged.connect(lambda _: self._show())
         conditions_head = _heading("Conditions" if self.key.count() else "Images")
         conditions_head.addWidget(self.key)
@@ -279,22 +320,6 @@ class OverviewPage(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
         self.timer.timeout.connect(self.refresh)
-
-    def _keys(self) -> list[str]:
-        """What the conditions can be split by: what the set was spread over first,
-        then every key whose value differs between images, then the wells."""
-        units = self.ts.units()
-        values: dict[str, set[str]] = {}
-        for row in units:
-            for key, value in row.well_metadata.items():
-                values.setdefault(key, set()).add(value)
-        split = self.ts.config.split
-        spread = [
-            k for k in (split.stratify_by if split else None) or [] if k in values
-        ]
-        differ = [k for k, v in values.items() if len(v) > 1]
-        wells = ["well"] if len({r.well for r in units if r.well}) > 1 else []
-        return list(dict.fromkeys([*spread, *differ, *wells]))
 
     # --- reading and showing ------------------------------------------------------------
 
@@ -382,6 +407,7 @@ class OverviewPage(QWidget):
         self.summary.setText(
             f"{total.done} of {self._count(total.images)}{of_images} done, "
             f"{objects_words(total.objects)}"
+            + (f", {facts.unchecked} not checked" if facts.unchecked else "")
         )
         self.progress.setMaximum(max(total.images, 1))
         self.progress.setValue(total.done)
@@ -408,6 +434,7 @@ class OverviewPage(QWidget):
         self.note.setVisible(
             not self.ts.read_only and self._my_session(facts) is not None
         )
+        self.publish.setVisible(may_write)
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -422,16 +449,20 @@ class OverviewPage(QWidget):
         ]
 
     def others_images(self) -> list[str]:
-        """Images outlined by somebody else (or by a model), without excluded ones."""
+        """Images outlined by somebody else (or by a model), without excluded ones and
+        those somebody has checked already."""
         facts = self.facts
         if facts is None:
             return []
+        over_all = outlined_in(self.ts.config) is not None
+        copied = EXTERNAL_TOOL if over_all else None  # drawn or checked by a person
         return [
             r.annotation_id
             for r in facts.rows
             if r.processed
             and not r.excluded
-            and rows.drawn_by(r, facts.sessions) != facts.user
+            and r.annotation_id not in facts.checked
+            and rows.drawn_by(r, facts.sessions) not in (facts.user, copied)
         ]
 
     def _news(self, facts: Facts) -> str:
@@ -622,6 +653,9 @@ class OverviewPage(QWidget):
                 lambda _: None if self._closed else self.refresh(),
                 "save the note",
             )
+
+    def for_publication(self) -> None:
+        PublishDialog(self.window_, self.ts).open()
 
     # --- window hooks -------------------------------------------------------------------
 

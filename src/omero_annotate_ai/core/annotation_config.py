@@ -39,6 +39,29 @@ class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+MAX_YAML = 2**20
+"""Characters of a config; one of a set with hundreds of sessions has a tenth."""
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses aliases (``*name``): a few lines of them unfold to gigabytes, and the
+    configs of a whole OMERO group are read when its sets are listed."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            raise ConfigError(
+                "This config uses YAML aliases (*name), which are not read. Write the "
+                "values out where they are used"
+            )
+        return super().compose_node(parent, index)
+
+
+def _load_yaml(text: str) -> Any:
+    if len(text) > MAX_YAML:
+        raise ConfigError(f"This config is longer than {MAX_YAML} characters")
+    return yaml.load(text, Loader=_Loader)
+
+
 _CONTEXT_COLORMAP_CYCLE = ["blue", "magenta", "green", "yellow", "cyan"]
 
 
@@ -351,7 +374,11 @@ class Identity(_Section):
 
     server: str | None = Field(default=None, description="OMERO server slug")
     table_id: int | None = Field(default=None, description="OMERO tracking table ID")
-    local_uuid: str | None = Field(default=None, description="ID of a local-only set")
+    local_uuid: str | None = Field(
+        default=None,
+        pattern="^[A-Za-z0-9_-]+$",  # part of a folder name
+        description="ID of a local-only set",
+    )
 
 
 class SessionRecord(_Section):
@@ -379,6 +406,16 @@ class SessionRecord(_Section):
 
 
 CONFIG_VERSION = 4
+
+OWN_EXTENSION = "omero_annotate_ai"
+"""Key in ``extensions`` of what this package keeps there. ``outlined_in``: the set the
+outlines drawn by hand of an all-images set come from, and ``run`` the model that
+outlined the rest; ``added_units``: see :meth:`TrainingSet.add_units`;
+``created_with``: the version, commit and planner that made the set, and ``choices``
+every choice of images (see :mod:`omero_annotate_ai.candidates`); ``publish``: who is
+named in the exports, see :mod:`omero_annotate_ai.sharing`; ``license_chosen``: that a
+person chose the licence (0.6 wrote CC-BY-4.0 into every set). They are here because 0.6
+refuses keys it does not know anywhere else."""
 
 # Keys earlier versions had, and where their meaning went. Loading a config that
 # still has one raises RemovedConfigKey naming the replacement (no silent migration).
@@ -454,11 +491,13 @@ class AnnotationConfig(BaseModel):
     name: str = Field(description="Short name of the training set")
     description: str | None = None
     created: datetime = Field(
-        default_factory=datetime.now, description="Creation timestamp"
+        default_factory=lambda: datetime.now().astimezone(),
+        description="Creation timestamp",
     )
-    license: Literal["CC-BY-4.0", "CC0-1.0"] = Field(
-        default="CC-BY-4.0",
-        description="Licence of the annotations: CC-BY-4.0 or CC0-1.0",
+    license: Literal["CC-BY-4.0", "CC0-1.0"] | None = Field(
+        default=None,
+        description="Licence of the annotations: CC-BY-4.0 or CC0-1.0. Nothing is "
+        "filled in: the exports for others ask for a choice",
     )
     version: str | None = Field(
         default=None, description="Version of the set, e.g. '1' (needed for MIFA)"
@@ -621,9 +660,18 @@ class AnnotationConfig(BaseModel):
             else [0]
         )
 
+    def own_extension(self) -> dict[str, Any]:
+        """What omero-annotate-ai keeps in ``extensions`` (empty when nothing is)."""
+        return dict(self.extensions.get(OWN_EXTENSION) or {})
+
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary."""
-        return self.model_dump(exclude_none=True)
+        data = self.model_dump(exclude_none=True)
+        if self.license is not None:
+            data["extensions"].setdefault(OWN_EXTENSION, {})["license_chosen"] = True
+        else:
+            data["extensions"].get(OWN_EXTENSION, {}).pop("license_chosen", None)
+        return data
 
     def to_yaml(self, sort_keys: bool = False) -> str:
         """Convert configuration to a YAML string.
@@ -635,7 +683,7 @@ class AnnotationConfig(BaseModel):
         Returns:
             YAML string representation of the configuration.
         """
-        config_dict = self.model_dump(exclude_none=True)
+        config_dict = self.to_dict()
 
         # Custom YAML representer for Path objects (fallback)
         def path_representer(dumper, data):
@@ -643,7 +691,8 @@ class AnnotationConfig(BaseModel):
 
         # Use SafeDumper and ensure our Path is handled
         class _Dumper(yaml.SafeDumper):
-            pass
+            def ignore_aliases(self, data: Any) -> bool:
+                return True  # from_yaml refuses them
 
         _Dumper.add_representer(Path, path_representer)
 
@@ -669,7 +718,19 @@ class AnnotationConfig(BaseModel):
 
     @classmethod
     def from_dict(cls, config_dict: dict[str, Any]) -> "AnnotationConfig":
-        """Create configuration from dictionary."""
+        """Create configuration from dictionary.
+
+        The CC-BY-4.0 of a set that does not say it was chosen is left out: 0.6 wrote
+        it into every set, so it says nothing.
+        """
+        identity = config_dict.get("identity") or {}
+        own = (config_dict.get("extensions") or {}).get(OWN_EXTENSION) or {}
+        if (
+            config_dict.get("license") == "CC-BY-4.0"
+            and (identity.get("table_id") or identity.get("local_uuid"))
+            and not own.get("license_chosen")
+        ):
+            config_dict = {k: v for k, v in config_dict.items() if k != "license"}
         return cls(**config_dict)
 
     @classmethod
@@ -679,11 +740,11 @@ class AnnotationConfig(BaseModel):
 
         # A multi-line string is YAML text; Path.exists() raises on long ones.
         if "\n" not in str(yaml_source) and yaml_path.exists():
-            config_dict = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+            config_dict = _load_yaml(yaml_path.read_text(encoding="utf-8"))
             return cls.from_dict(config_dict)
 
         # Not a file path - treat as YAML string
-        config_dict = yaml.safe_load(str(yaml_source))
+        config_dict = _load_yaml(str(yaml_source))
         return cls.from_dict(config_dict)
 
     def to_json(self, **kwargs) -> str:
@@ -755,7 +816,7 @@ config_version: 4
 # --- Description (Bioimage Annotation Schema sections) ---
 name: "micro_sam_nuclei_segmentation"
 created: "2025-01-14T10:30:00Z"
-license: "CC-BY-4.0"           # CC-BY-4.0 or CC0-1.0 (what the BioImage Archive accepts)
+# license: "CC-BY-4.0"         # yours to choose, for sharing: CC-BY-4.0 or CC0-1.0
 version: "1"
 authors:
   - first_name: "Jane"

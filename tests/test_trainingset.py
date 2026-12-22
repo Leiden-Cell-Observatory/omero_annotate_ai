@@ -9,11 +9,13 @@ import pytest
 import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
+from omero_annotate_ai.bundle import input_path, mask_path
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
 from omero_annotate_ai.errors import (
     ConfigError,
     NoWriteAccess,
     SelectionError,
+    UnsupportedTableError,
     WrongServer,
 )
 from omero_annotate_ai.trainingset import TrainingSet, summarize
@@ -28,6 +30,22 @@ def new(tmp_path, n_images=3, **kwargs):
 
 
 class TestCreate:
+    def test_a_planned_set_is_nowhere_until_it_is_tracked(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        ts = TrainingSet.plan(
+            config,
+            omero.conn(),
+            home=tmp_path / "home",
+            image_source=source,
+            omero_writes=omero,
+            images=[source.get_image(i) for i in source.arrays],
+        )
+        assert len(ts.rows) == 3 and ts.table_id is None
+        assert omero.tables == {} and not (tmp_path / "home").exists()
+        ts.start_tracking()
+        assert len(omero.tables[ts.table_id]) == 3
+        assert (ts.bundle_dir / "tracking_table.csv").exists()
+
     def test_records_the_omero_server(self, tmp_path):
         ts, _, _ = new(tmp_path)
         saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")
@@ -359,13 +377,14 @@ class TestAddUnits:
             [ts.rows[0].image_id], timepoints=[2], whole_plane=True, reason="more"
         )
         annotate(ts)
+        ts.describe(license="CC0-1.0")
         ts.write_ro_crate()
 
-        described = read_set(ts.bundle_dir)
+        described = read_set(ts.shared_dir())
         assert described.extensions["omero_annotate_ai"]["added_units"][0][
             "reason"
         ] == ("more")
-        records = read_records(ts.bundle_dir)
+        records = read_records(ts.shared_dir())
         added = [r for r in records if r.timepoint == 2]
         assert len(added) == 1 and added[0].patch_width is None
         assert all(r.patch_width == 8 for r in records if r.timepoint == 0)
@@ -821,8 +840,10 @@ class TestReadOnly:
 
     def test_an_export_that_was_asked_for_is_written(self, tmp_path):
         ts, ben, omero = self.opened_by_ben(tmp_path)
+        ts.describe(license="CC-BY-4.0")
         annotate(ts)
         ben.refresh(sessions=True)
+        ben._merge_remote_config()
         before = omero.tables[ts.table_id].to_csv()
         path = ben.write_ro_crate()
         assert path.is_relative_to(tmp_path / "b") and path.exists()
@@ -1001,3 +1022,43 @@ class TestOpenedToLook:
         assert [r.n_objects for r in saved] == [1] * len(saved)
         (failed,) = [r for r in seen.rows if not r.processed]
         assert "simulated label failure" in failed.error
+
+
+class TestSharedByAGroup:
+    """What a colleague can write to OMERO must not reach files on this computer."""
+
+    def test_an_id_that_is_a_path_writes_nothing(self, tmp_path):
+        ts, source, omero = new(tmp_path)
+        planted = tmp_path / "planted"
+        frame = omero.tables[ts.table_id]
+        frame.loc[0, "annotation_id"] = str(planted)
+        tag = f"omero-annotate-ai:{ts.table_id}:{planted}"
+        image = int(frame.loc[0, "image_id"])
+        omero.upload_label(None, image, np.ones((16, 16), np.uint16), tag=tag)
+
+        with pytest.raises(UnsupportedTableError, match="not opened"):
+            reopen(ts, source, omero, home=tmp_path / "other")
+
+        assert not list(tmp_path.glob("planted*"))
+
+    def test_a_config_that_names_a_folder_here_is_refused(self, tmp_path):
+        ts, source, omero = new(tmp_path)
+        config = ts.config.model_copy(deep=True)
+        config.storage, config.identity.local_uuid = "local", "mine"
+        omero.config_text[ts.table_id] = config.to_yaml()
+        with pytest.raises(ConfigError, match="belongs to another set"):
+            reopen(ts, source, omero, home=tmp_path / "other")
+
+    def test_a_mask_larger_than_its_image_is_not_read(self, tmp_path, monkeypatch):
+        ts, source, omero = new(tmp_path)
+        annotate(ts)
+        asked = []
+        monkeypatch.setattr(
+            omero, "download_label", lambda conn, label, most: asked.append(most())
+        )
+        row = ts.rows[0]
+        mask_path(ts.bundle_dir, row.annotation_id).unlink()
+        ts.saved_mask(row)
+        input_path(ts.bundle_dir, row.annotation_id).unlink()
+        ts.saved_mask(row)
+        assert asked == [16 * 16, 16 * 16]

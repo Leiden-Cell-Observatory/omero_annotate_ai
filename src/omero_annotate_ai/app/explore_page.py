@@ -69,7 +69,7 @@ from .explore_images import ImageWall, Preview, Skyline, second_line
 from .explore_objects import ObjectsPanel, ObjectWall
 from .explore_reader import Reader
 from .explore_wall import Wall
-from .labels import NameLabel, on_button
+from .labels import NameLabel, on_button, plain, tip
 from .overview import Facts, apart_words, known, read
 from .population import MEASURE, MEASURES, Population, UnitObjects
 
@@ -380,10 +380,8 @@ class ExplorePage(QWidget):
         frame, bar = _bar("bar-bottom", 16, 5, 16, 5)
         words = QVBoxLayout()
         words.setSpacing(0)
-        self.about, self.origin = QLabel(), QLabel()
-        self.origin.setProperty("role", "muted")
+        self.about, self.origin = plain(), plain(role="muted")
         for label in (self.about, self.origin):
-            label.setTextFormat(Qt.TextFormat.PlainText)
             # A long image name must not make the window wider.
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             words.addWidget(label)
@@ -662,7 +660,7 @@ class ExplorePage(QWidget):
             if len(values) > 1:
                 text = f"{name}: {len(values)}"
             button.setText(text + CARET)
-            button.setToolTip(f"{name}: {', '.join(values)}" if values else "")
+            button.setToolTip(tip(f"{name}: {', '.join(values)}") if values else "")
             button.setCheckable(bool(values))
             button.setChecked(bool(values))
         n = len(self.remarks)
@@ -1075,7 +1073,8 @@ class ExplorePage(QWidget):
             (STATE, entry.state),
             ("Objects", "" if count is None else f"{count:,}"),
             (PERSON, entry.person),
-            ("Date", entry.date),
+            ("Date", "" if entry.story else entry.date),
+            ("History", entry.story),
             (MADE, entry.made if entry.state == DONE else ""),
             ("Model", row.segmented_with or ""),
             (PART, entry.value(PART)),

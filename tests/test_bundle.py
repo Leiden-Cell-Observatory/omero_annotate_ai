@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
+import tifffile
 
 from omero_annotate_ai.bundle import (
     HOME_ENV,
@@ -14,8 +16,12 @@ from omero_annotate_ai.bundle import (
     mask_path,
     new_local_id,
     omero_bundle,
+    read_pixel_size,
+    read_tiff,
     server_slug,
+    write_tiff,
 )
+from omero_annotate_ai.errors import IntegrityError
 
 
 @pytest.mark.unit
@@ -102,3 +108,52 @@ class TestScratchAndMasks:
             "a": "seg_00000.tiff",
             "c": "seg_00002.tif",
         }
+
+
+class TestReadTiff:
+    """A mask on OMERO can be small as a file and larger than the memory."""
+
+    def test_the_announced_size_is_compared_with_the_image(self, tmp_path):
+        path = tmp_path / "mask.tif"
+        tifffile.imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
+        assert path.stat().st_size < 50_000
+        with pytest.raises(IntegrityError, match="mask.tif holds 16810000 pixels"):
+            read_tiff(path, lambda: 100)
+        assert read_tiff(path, lambda: 4100 * 4100).shape == (4100, 4100)
+
+    def test_a_small_one_asks_nothing(self, tmp_path):
+        path = tmp_path / "mask.tif"
+        tifffile.imwrite(path, np.zeros((64, 64), np.uint8))
+        assert read_tiff(path, lambda: pytest.fail("asked")).shape == (64, 64)
+
+    def test_a_tile_larger_than_the_image(self, tmp_path):
+        path = tmp_path / "mask.tif"
+        tile = {"tile": (4112, 4112), "compression": "zlib"}
+        tifffile.imwrite(path, np.zeros((10, 10), np.uint8), **tile)
+        with pytest.raises(IntegrityError):
+            read_tiff(path, lambda: 100)
+
+
+@pytest.mark.unit
+class TestTiff:
+    @pytest.mark.parametrize(
+        ("shape", "axes"),
+        [((8, 9), None), ((3, 8, 9), None), ((1, 8, 9), None), ((8, 9, 3), "YXC")],
+    )
+    def test_pixels_and_their_size_survive(self, tmp_path, shape, axes):
+        path = tmp_path / "a.tif"
+        pixels = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
+        write_tiff(path, pixels, (1.5, 0.325, 0.65), axes=axes)
+        np.testing.assert_array_equal(tifffile.imread(path), pixels)
+        assert read_pixel_size(path) == pytest.approx((1.5, 0.325, 0.65))
+
+    def test_resolution_is_what_other_programs_read(self, tmp_path):
+        write_tiff(tmp_path / "a.tif", np.zeros((4, 4), np.uint32), (None, 0.5, 0.5))
+        with tifffile.TiffFile(tmp_path / "a.tif") as tif:
+            page = tif.pages.first
+            assert page.resolutionunit == tifffile.RESUNIT.CENTIMETER
+            assert page.resolution == (20000, 20000)
+
+    def test_unknown_size_is_not_made_up(self, tmp_path):
+        write_tiff(tmp_path / "a.tif", np.zeros((4, 4), np.uint8))
+        assert read_pixel_size(tmp_path / "a.tif") == (None, None, None)

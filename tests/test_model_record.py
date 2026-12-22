@@ -1,24 +1,32 @@
 """The record that travels with a trained model."""
 
+import io
 import json
 import shlex
+import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import numpy as np
 import pytest
+import tifffile
 
+from omero_annotate_ai.annotators import ScriptedAnnotator
+from omero_annotate_ai.bundle import pixel_digest
 from omero_annotate_ai.cli import _build_parser, parse_set
+from omero_annotate_ai.omero import model_files
 from omero_annotate_ai.processing.model_record import (
     ModelInfo,
     Weakest,
     describe_model,
     file_sha256,
     outdated,
+    total,
     weakest_condition,
 )
-from omero_annotate_ai.processing.scoring import Score
+from omero_annotate_ai.processing.scoring import Score, match_objects
 from omero_annotate_ai.processing.training_functions import export_training_set
-from tests.fakes import annotate, create_set, omero_set
+from tests.fakes import annotate, create_set, image_mask, omero_set
 
 pytestmark = pytest.mark.unit
 
@@ -102,6 +110,46 @@ class TestDescribeModel:
         tested = [i["score"] for i in info.record["images"] if "score" in i]
         assert sorted(s["matched"] for s in tested) == [1, 2]
 
+    def test_a_score_can_be_counted_again_after_a_correction(self, tmp_path):
+        ts, export, result = trained_set(tmp_path)
+        found, scores = {}, {}
+        for number, key in enumerate(ids_to_test_on(ts)):
+            row = next(r for r in ts.rows if r.annotation_id == key)
+            found[key] = np.full((16, 16), 5 * number, np.uint32)  # nothing, then all
+            scores[key] = match_objects(ts.saved_mask(row), found[key])
+        info = describe_model(
+            "m",
+            ts.config,
+            export,
+            result,
+            scores,
+            scored_by="cellpose4:m version=4.2.1.1 device=cuda dtype=bfloat16",
+            found=found,
+        )
+        folder = ts.bundle_dir / "models"
+        model_files.save_model(folder, Path(result["model_path"]), info, found)
+        ts.review(
+            ScriptedAnnotator(image_mask, review_fn=lambda _, mask: mask * 0),
+            ids=ids_to_test_on(ts),
+        )
+
+        (kept,) = model_files.local_models(folder)
+        scoring = kept.record["scoring"]
+        assert scoring["rule"]["same_object_iou"] == 0.5
+        assert "dtype=bfloat16" in scoring["model"]
+        again = {}
+        with zipfile.ZipFile(folder / f"{kept.file_name}.found.zip") as archive:
+            for image in kept.record["images"]:
+                if "score" not in image:
+                    continue
+                key = image["annotation_id"]
+                labels = tifffile.imread(io.BytesIO(archive.read(f"{key}.tif")))
+                assert pixel_digest(labels) == image["found_digest"]
+                truth = ts.history.mask(key, image["mask_digest"])
+                again[key] = match_objects(truth, labels)
+        assert again == scores
+        assert total(again) == {"images": 2, "truth": 2, "matched": 1, "extra": 0}
+
     def test_images_the_trainer_left_out_do_not_count(self, tmp_path):
         ts, _, _ = trained_set(tmp_path / "a")
         left_out = next(r.annotation_id for r in ts.rows if r.category == "training")
@@ -143,6 +191,10 @@ class TestModelInfo:
     def test_anything_else_is_refused(self, text):
         with pytest.raises(ValueError):
             ModelInfo.from_json(text)
+
+    def test_a_very_deep_one_is_refused_too(self):
+        with pytest.raises(ValueError, match="Not a model record"):
+            ModelInfo.from_json("[" * 200_000)
 
     @pytest.mark.parametrize(
         "changes",

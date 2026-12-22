@@ -19,18 +19,20 @@ from __future__ import annotations
 
 import shutil
 import warnings
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tifffile import imread, imwrite
+from tifffile import imread
 
-from ..bundle import file_digest, pixel_digest
+from ..bundle import check_tiff, file_digest, pixel_digest, write_tiff
 from ..errors import IntegrityError
 from ..omero._untyped import ezomero
 from ..provenance import describe_change
 from ..rows import Row, rows_from_frame
-from ..sources import ImageSource, OmeroImageSource, read_unit
+from ..sources import ImageSource, OmeroImageSource, most_pixels, read_unit
 
 __all__ = ["prepare_bia_data_from_table"]
 
@@ -56,9 +58,8 @@ def _write_image(source: ImageSource, annotation: Row, dest: Path) -> np.ndarray
     Returns the pixels written (the channel that was annotated).
     """
     pixels = read_unit(source, annotation, max(annotation.channel, 0))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # photometric="minisblack": a (z, y, x) stack is grayscale pages, never RGB planes.
-    imwrite(str(dest), pixels, photometric="minisblack")
+    image = source.get_image(annotation.image_uri)
+    write_tiff(dest, pixels, source.metadata(image).pixel_size)
     return pixels
 
 
@@ -94,8 +95,14 @@ def integrity_message(changed_images: list[str], changed_masks: list[str]) -> st
     return ". ".join(parts)
 
 
-def _download_mask(conn: Any, label_id: int, dest: Path, tmp_dir: Path) -> bool:
-    """Download the mask FileAnnotation ``label_id`` to ``dest``. False if unavailable."""
+def _download_mask(
+    conn: Any, label_id: int, dest: Path, tmp_dir: Path, most: Callable[[], int]
+) -> bool:
+    """Download the mask FileAnnotation ``label_id`` to ``dest``. False if unavailable.
+
+    Raises:
+        IntegrityError: It holds more than ``most()`` pixels, those of its image.
+    """
     label_id = int(label_id)
     file_ann = conn.getObject("FileAnnotation", label_id)
     if file_ann is None:
@@ -115,6 +122,7 @@ def _download_mask(conn: Any, label_id: int, dest: Path, tmp_dir: Path) -> bool:
         )
         return False
 
+    check_tiff(Path(tmp_path), most)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         dest.unlink()
@@ -237,7 +245,13 @@ def prepare_bia_data_from_table(
 
             try:
                 mask_file = mask_dir / f"{annotation_id}_mask.tif"
-                if _download_mask(conn, annotation.label_id, mask_file, tmp_dir):
+                if _download_mask(
+                    conn,
+                    annotation.label_id,
+                    mask_file,
+                    tmp_dir,
+                    partial(most_pixels, source, annotation),
+                ):
                     recorded = annotation.mask_digest
                     if recorded and file_digest(mask_file) != recorded:
                         change = describe_change(

@@ -158,7 +158,8 @@ ts.review(ids=["4ba674d4_0_0"])  # or only some (annotation IDs)
 
 Each unit opens in napari with its saved mask (downloaded from OMERO if your folder lacks
 it); correct it with micro-SAM or napari's label tools and go to the next image as usual.
-A changed mask replaces the old label file and ROI on OMERO; an unchanged one is left
+A changed mask replaces the old label file and ROI on OMERO, and the old outlines are
+[kept](../concepts.md#who-drew-what-and-earlier-outlines); an unchanged one is left
 alone. The session is recorded as a review, with the number of masks it changed.
 
 ### Start from Cellpose or StarDist (Segment with model)

@@ -19,6 +19,7 @@ from omero_annotate_ai.events import (
     UnitExcluded,
     UploadFailed,
 )
+from omero_annotate_ai.rows import unchecked
 from tests.fakes import annotate, create_set, image_mask, omero_set, reopen
 
 
@@ -201,6 +202,38 @@ class TestAnnotationSession:
 
 
 @pytest.mark.unit
+class TestOtherTool:
+    def test_records_the_tool_and_hands_out_the_units_asked_for(self, tmp_path):
+        ts, omero = ready_pipeline(tmp_path)
+        session = ts.start_session(tool="Cellpose 4.2", model="m", batch_size=1)
+        wanted = ts.rows[2].annotation_id
+        batch = session.next_batch(only=[wanted])
+        assert [i.annotation_id for i in batch.items] == [wanted]
+        assert session.next_batch(only=[wanted]) is None
+        session.commit(batch, masks_for(batch))
+        session.finish()
+        record = omero.read_config(None, ts.table_id).sessions[-1]
+        assert (record.tool, record.model, record.n_annotated) == (
+            "Cellpose 4.2",
+            "m",
+            1,
+        )
+        assert [
+            r.annotation_id for r in unchecked(ts.rows, ts.config, ts.history.checked())
+        ] == [wanted]
+
+    def test_reads_no_channels_a_program_does_not_look_at(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        source.arrays = {i: np.repeat(a, 2, axis=1) for i, a in source.arrays.items()}
+        config.display.context_channels = [1]
+        ts = create_set(config, source, omero, tmp_path / "home")
+        (item,) = ts.start_session(batch_size=1).next_batch().items
+        assert list(item.context) == ["ch1"]
+        (item,) = ts.start_session(batch_size=1, tool="Cellpose").next_batch().items
+        assert item.context == {}
+
+
+@pytest.mark.unit
 class TestRevise:
     """Going back to a unit saved earlier in the same session."""
 
@@ -221,7 +254,7 @@ class TestRevise:
         assert session.revise(unit, changed) == "revised"
 
         row = next(r for r in pipeline.rows if r.annotation_id == unit)
-        assert row.label_id != old_label and old_label not in omero.labels
+        assert row.label_id != old_label and old_label not in omero.on_images
         assert session.saved_unit(unit)[1].max() == 2
         table = omero.tables[pipeline.table_id].set_index("annotation_id")
         assert table.loc[unit, "label_id"] == row.label_id
@@ -371,12 +404,12 @@ class TestSaveAgain:
             assert self.uploaded(omero, ts, unit) == value + 1
         assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
 
-    def test_a_copy_that_could_not_be_deleted_never_becomes_the_saved_one(
+    def test_a_copy_that_could_not_be_moved_away_never_becomes_the_saved_one(
         self, tmp_path
     ):
         ts, omero, session, batch, unit = self.start(tmp_path)
         session.save(batch, unit, self.mask(tmp_path, 1))
-        omero.fail = {"delete": omero.calls.get("delete", 0) + 1}
+        omero.fail = {"retire": omero.calls.get("retire", 0) + 1}
         session.save(batch, unit, self.mask(tmp_path, 2))
         omero.fail = {"roi_after": omero.calls["roi_after"] + 1}
         assert session.save(batch, unit, self.mask(tmp_path, 3)) == "failed"
@@ -736,6 +769,16 @@ def annotated_set(tmp_path, n_images=2, storage="omero"):
     return ts, source, omero
 
 
+def masks_of(batch):
+    """The saved masks of a review batch, as they are."""
+    result = {}
+    for item in batch.items:
+        path = batch.mask_dir / f"{item.annotation_id}.tif"
+        tifffile.imwrite(path, item.initial_mask)
+        result[item.annotation_id] = path
+    return result
+
+
 @pytest.mark.unit
 class TestReview:
     def test_annotated_units_come_with_their_saved_masks(self, tmp_path):
@@ -764,6 +807,34 @@ class TestReview:
         )
         assert (omero.tables[ts.table_id]["claimed_by"] == "").all()
 
+    def test_looking_at_outlines_is_recorded_for_everybody(self, tmp_path):
+        ts, _, omero = annotated_set(tmp_path)
+        first, second = ts.rows
+        ts.review(ScriptedAnnotator(image_mask), ids=[first.annotation_id])
+        ts.review(
+            ScriptedAnnotator(image_mask, review_fn=edited), ids=[second.annotation_id]
+        )
+        assert omero.checked(ts.table_id) == {first.annotation_id}
+
+    def test_what_was_checked_outlives_a_config_that_got_lost(self, tmp_path):
+        """Another computer read the config before this one and wrote after it."""
+        ts, _, omero = annotated_set(tmp_path)
+        without = omero.config_text[ts.table_id]
+        session = ts.start_session(review=True)
+        batch = session.next_batch()
+        session.commit(batch, masks_of(batch))
+
+        replace = omero.replace_config
+
+        def overwritten(conn, table_id, *args):
+            replace(conn, table_id, *args)
+            omero.config_text[table_id] = without
+            omero.replace_config = replace
+
+        omero.replace_config = overwritten
+        session.finish()
+        assert len(omero.checked(ts.table_id)) == 2
+
     def test_same_labels_in_a_wider_type_are_unchanged(self, tmp_path):
         # micro-SAM writes masks as uint32; the saved ones here are uint16.
         ts, _, omero = annotated_set(tmp_path)
@@ -788,7 +859,7 @@ class TestReview:
         table = omero.tables[ts.table_id].set_index("annotation_id")
         for row in ts.rows:
             assert (row.label_id, row.roi_id) != old[row.annotation_id]
-            assert old[row.annotation_id][0] not in omero.labels  # deleted
+            assert old[row.annotation_id][0] not in omero.on_images
             mask = mask_path(ts.bundle_dir, row.annotation_id)
             assert tifffile.imread(mask)[0, 0] == 0
             assert table.loc[row.annotation_id, "mask_digest"] == file_digest(mask)

@@ -2,11 +2,14 @@
 
 from .base import (
     PROJECTIONS,
+    UNKNOWN_SIZE,
     ImageMeta,
     ImageSource,
+    PixelSize,
     Region,
     clamp_region,
     focus_slice,
+    most_pixels,
     project,
     read_unit,
 )
@@ -23,15 +26,18 @@ def make_image_source(config, conn=None) -> ImageSource:
 
 __all__ = [
     "PROJECTIONS",
+    "UNKNOWN_SIZE",
     "ImageMeta",
     "ImageSource",
     "OmeroImageSource",
+    "PixelSize",
     "Region",
     "ZarrImage",
     "ZarrImageSource",
     "clamp_region",
     "focus_slice",
     "make_image_source",
+    "most_pixels",
     "project",
     "read_unit",
 ]

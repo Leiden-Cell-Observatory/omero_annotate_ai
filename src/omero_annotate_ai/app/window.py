@@ -36,9 +36,11 @@ from ..core.annotation_config import AnnotationConfig
 from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
 from ..napari_plugin._workers import Worker, is_gone
 from . import theme
+from .background import Background, JobLine
 from .explore_data import View
 from .labels import wrapped
 from .models import ModelError, ModelWorkers
+from .run_model import outlined_in
 
 logger = logging.getLogger(__name__)
 
@@ -106,19 +108,33 @@ class MessageLine(QFrame):
         self.copy = QPushButton("Copy details")
         self.copy.setProperty("role", "link")
         self.copy.clicked.connect(self._copy)
+        self.action = QPushButton()
+        self.action.setProperty("role", "link")
+        self.action.clicked.connect(lambda _=False: self._act())
+        self._act: Callable[[], Any] = self.clear
         hide = QPushButton("Close")
         hide.setProperty("role", "link")
         hide.clicked.connect(self.clear)
         layout.addWidget(self.text, 1)
+        layout.addWidget(self.action)
         layout.addWidget(self.copy)
         layout.addWidget(hide)
         self.details = ""
         self.clear()
 
-    def show_text(self, text: str, details: str = "") -> None:
+    def show_text(
+        self,
+        text: str,
+        details: str = "",
+        action: tuple[str, Callable[[], Any]] | None = None,
+    ) -> None:
         self.text.setText(text)
         self.details = details
         self.copy.setVisible(bool(details))
+        self.action.setVisible(action is not None)
+        if action is not None:
+            self.action.setText(action[0])
+            self._act = action[1]
         self.setVisible(bool(text))
 
     def clear(self) -> None:
@@ -155,6 +171,7 @@ class MainWindow(QMainWindow):
         """What was chosen on the explore page, per set folder."""
         self._closing = False
         self._closed = False
+        self.job: Background | None = None  # what goes on whatever page is shown
         self.unfinished = False
         """After closing: a call to OMERO or a model never ended (see ``__main__``)."""
 
@@ -164,7 +181,9 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         self.pages = QStackedWidget()
         self.message = MessageLine()
+        self.job_line = JobLine()
         layout.addWidget(self.pages, 1)
+        layout.addWidget(self.job_line)
         layout.addWidget(self.message)
         self.setCentralWidget(central)
         self.resize(1240, 800)
@@ -187,6 +206,7 @@ class MainWindow(QMainWindow):
             self._close_page(old)
             self.pages.removeWidget(old)
             old.deleteLater()
+        self._show_job()
         page.setFocus()
 
     @property
@@ -208,11 +228,18 @@ class MainWindow(QMainWindow):
         ids: Any = None,
         at: dict[str, tuple[float, float]] | None = None,
         back: Callable[[], None] | None = None,
+        go_on: bool = False,
     ) -> None:
-        """Open a set (repairing what an interrupted run left), then annotate it."""
+        """Open a set (repairing what an interrupted run left), then annotate it. A set
+        over all images opens on the page of its run; ``go_on`` continues that."""
+        if (running := self._running(ref)) is not None:
+            self.run_model(running)
+            return
 
         def opened(ts: Any) -> None:
-            if ts.read_only:  # the overview says what is possible, before any work
+            if outlined_in(ts.config) is not None and not (review or ids):
+                self.run_model(ts, go_on=go_on)
+            elif ts.read_only:  # the overview says what is possible, before any work
                 self.overview(ts)
             else:
                 self.annotate(ts, review=review, ids=ids, at=at, back=back)
@@ -220,6 +247,13 @@ class MainWindow(QMainWindow):
         self._open(
             ref, opened, "Opening the set, and repairing it if a run was interrupted"
         )
+
+    def _running(self, ref: Ref) -> Any:
+        """The set a run goes on in, if ``ref`` is that one: opening it again would end
+        the session of the run."""
+        target = getattr(self.job, "target", None)
+        mine = target is not None and ref == _ref(target)
+        return target if mine else None
 
     def explore_set(self, ref: Ref) -> None:
         """Look through a set without repairing it or writing anything to it."""
@@ -277,10 +311,11 @@ class MainWindow(QMainWindow):
         is called instead of :meth:`go_home` when the user leaves.
         """
         if ts.read_only:  # opened only to look at: open it again, for work
-            ref = ts.bundle_dir if ts.is_local else ts.table_id
             self.with_login(
                 ts.config,
-                lambda: self.open_set(ref, review=review, ids=ids, at=at, back=back),
+                lambda: self.open_set(
+                    _ref(ts), review=review, ids=ids, at=at, back=back
+                ),
             )
             return
         from .annotate_page import AnnotatePage
@@ -319,6 +354,86 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
+    def run_model(self, ts: Any, *, go_on: bool = False) -> None:
+        """The page that runs a trained model on all images; ``ts`` is the set it was
+        trained on or the one over all images. ``go_on`` continues without asking."""
+        from .run_page import RunPage
+
+        if (running := self._running(_ref(ts))) is not None:
+            ts = running
+        elif ts.read_only and ts.may_write:  # opened only to look at
+            self.with_login(
+                ts.config,
+                lambda: self._open(
+                    _ref(ts),
+                    lambda t: self.run_model(t, go_on=go_on),
+                    "Opening the set",
+                ),
+            )
+            return
+        page = RunPage(self, ts, go_on=go_on)
+        self.show_page(page)
+        page.refresh()
+
+    def save_for_cellprofiler(self, ts: Any) -> None:
+        from .save_cellprofiler import save_for_cellprofiler
+
+        save_for_cellprofiler(self, ts)
+
+    # --- work that goes on in the background --------------------------------------
+
+    def busy_with_job(self) -> bool:
+        """Whether something runs already; says so if it does."""
+        if self.job is not None:
+            self.say(f"{self.job.words()}. Wait until that is done, or stop it first.")
+        return self.job is not None
+
+    def start_job(self, job: Background) -> None:
+        self.job = job
+        job.changed.connect(self._show_job)
+        job.ended.connect(self._job_ended)
+        job.start()
+        self._show_job()
+
+    def _job_ended(self) -> None:
+        job, self.job = self.job, None
+        self._show_job()
+        if job is not None:
+            if job.conn is not self.conn:  # another login meanwhile
+                self.io.run(
+                    lambda: close_quietly(job.conn), lambda _: None, lambda _: None
+                )
+            job.deleteLater()
+
+    def _show_job(self) -> None:
+        """The line about the job, unless the page shown is about it."""
+        if self.job is None or getattr(self.page, "job", None) is self.job:
+            self.job_line.hide()
+        else:
+            self.job_line.show_job(self.job)
+
+    def offer_interrupted(self) -> None:
+        """After a start: offer to go on with a run on all images that was cut off."""
+        from .run_page import forget_interrupted, interrupted
+
+        found = interrupted()
+        if found is None:
+            return
+
+        def go() -> None:
+            page = self.page
+            if reason := getattr(page, "busy_reason", lambda: "")():
+                self.say(
+                    f"{reason} Go on with the run from the list of sets when it is done."
+                )
+            elif found.server and self.server != found.server:
+                user, _, host = found.server.partition(" @ ")
+                self.log_in(lambda: self.open_set(found.ref, go_on=True), host, user)
+            else:
+                self.open_set(found.ref, go_on=True)
+
+        self.job_line.offer(found.words, go, forget_interrupted)
+
     # --- OMERO ------------------------------------------------------------------
 
     def log_in(
@@ -348,8 +463,12 @@ class MainWindow(QMainWindow):
             then()
 
     def set_connection(self, conn: Any, server: str) -> None:
+        job = self.job
+        if job is not None and server == self.server:
+            job.use(conn)  # logged in again after the connection was lost
         old, self.conn, self.server = self.conn, conn, server
-        if old is not None and old is not conn:
+        kept = job is not None and job.conn is old
+        if old is not None and old is not conn and not kept:
             self.io.run(lambda: close_quietly(old), lambda _: None, lambda _: None)
         self.account_changed()
 
@@ -377,10 +496,16 @@ class MainWindow(QMainWindow):
 
         self.io.run(fn, done, on_error)
 
-    def say(self, text: str, details: str = "") -> None:
-        """Tell the user something in the message line (empty text hides it)."""
+    def say(
+        self,
+        text: str,
+        details: str = "",
+        action: tuple[str, Callable[[], Any]] | None = None,
+    ) -> None:
+        """Tell the user something in the message line (empty text hides it);
+        ``action`` is the text of a button and what it does."""
         if not self._closing:
-            self.message.show_text(text, details)
+            self.message.show_text(text, details, action)
 
     def _say_if_slow(self) -> None:
         since = self.io.busy_since
@@ -428,7 +553,10 @@ class MainWindow(QMainWindow):
             super().closeEvent(event)
             return
         page = self.page
-        busy = getattr(page, "busy_reason", lambda: "")()
+        reasons = [getattr(page, "busy_reason", lambda: "")()]
+        if self.job is not None:
+            reasons.append(self.job.closing_words())
+        busy = " ".join(r for r in reasons if r)
         if busy and not self._closing:
             answer = QMessageBox.question(
                 self,
@@ -444,10 +572,15 @@ class MainWindow(QMainWindow):
         until = time.monotonic() + CLOSE_SECONDS
         if page is not None:
             self._close_page(page)
+        job = self.job
+        if job is not None:
+            job.close()
         # The IO worker runs jobs in order: once the connection is closed, whatever
         # the page queued (ending its session, releasing claims) has run too.
         last = self.io.run(
-            lambda: close_quietly(self.conn), lambda _: None, lambda _: None
+            lambda: [close_quietly(c) for c in {self.conn, job.conn if job else None}],
+            lambda _: None,
+            lambda _: None,
         )
         wait([last], CLOSE_SECONDS)
         done = self.io.shutdown(timeout=0)
@@ -466,6 +599,10 @@ class MainWindow(QMainWindow):
                 close()
             except Exception:  # noqa: BLE001 - closing: logged, never blocks
                 logger.exception("Closing %s", type(page).__name__)
+
+
+def _ref(ts: Any) -> Ref:
+    return ts.bundle_dir if ts.is_local else ts.table_id
 
 
 def close_quietly(conn: Any) -> None:

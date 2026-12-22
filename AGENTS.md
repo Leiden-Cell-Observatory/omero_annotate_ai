@@ -52,19 +52,22 @@ a new file per feature.
 | `core/annotation_config.py` | `test_config.py`, `test_training_config_validation.py` |
 | `trainingset.py` | `test_trainingset.py`, `test_well_filtering.py` |
 | `planning.py` | `test_planning.py`, `test_split_unit.py` |
+| `candidates.py` / `sharing.py` | `test_candidates.py` / `test_sharing.py` |
 | `session.py` / `claims.py` | `test_session.py` / `test_claims.py` |
+| `history.py` / `omero/history_table.py` | `test_history.py` / `test_functional_workflow.py` |
 | `reconcile.py` | `test_reconcile.py` (uses `tests/fakes.py`) |
 | `rows.py` / `bundle.py` | `test_rows.py` / `test_bundle.py` |
 | `annotators.py` / `presegment.py` | `test_annotators.py` / `test_presegment*.py` |
 | `sources/` | `test_image_sources.py` |
 | `provenance.py` / `schema_export.py` | `test_provenance.py` / `test_schema_export.py` |
-| `omero/` | `test_omero_functions.py`, `test_simple_connection.py` |
+| `omero/` | `test_omero_functions.py`, `test_simple_connection.py`, `test_certificates.py` |
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
 | `omero/model_files.py` | `test_model_files.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
+| `app/run_model.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
 | `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
 | `app/explore_*.py` | `test_app_explore.py` |

@@ -22,8 +22,10 @@ Move-Item (Join-Path $stage "uv\uv.exe") $stage
 Remove-Item (Join-Path $stage "uv") -Recurse
 
 $root = Split-Path $PSScriptRoot
+git -C $root rev-parse HEAD | Set-Content -Encoding ascii "$root\src\omero_annotate_ai\COMMIT"  # sets say what made them
 & "$stage\uv.exe" build --quiet --wheel --out-dir $stage $root
 if ($LASTEXITCODE) { throw "The wheel was not built." }
+Remove-Item "$root\src\omero_annotate_ai\COMMIT"
 Remove-Item "$stage\.gitignore" -ErrorAction SilentlyContinue  # uv adds one
 Copy-Item "$PSScriptRoot\install.py", "$PSScriptRoot\check.py", "$PSScriptRoot\pyproject.toml", `
     "$PSScriptRoot\uv.lock", "$root\src\omero_annotate_ai\app\assets\icon.ico" $stage

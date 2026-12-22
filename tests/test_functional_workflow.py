@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -1004,7 +1005,42 @@ class TestZarr:
 
 
 # ---------------------------------------------------------------------------
-# 9. Delete
+# 9. Share: a copy that says how the images were chosen, and nothing private
+# ---------------------------------------------------------------------------
+
+
+class TestShare:
+    def test_copy_made_on_another_computer(
+        self, omero_conn, omero_seed, annotator, tmp_path
+    ):
+        from omero_annotate_ai.candidates import check_folder
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        config = make_config(omero_seed, "share", train_n=2, validate_n=1, test_n=0)
+        config.license = "CC0-1.0"
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+        ts = TrainingSet.open(table_id, omero_conn, home=tmp_path / "elsewhere")
+        candidates = ts.candidates()
+        assert {c.image_uri for c in candidates} == {
+            f"omero:image:{i}" for i in omero_seed.image_ids
+        }
+        assert all(c.image_name for c in candidates)
+        assert ts.check_choice().same
+
+        folder = ts.write_ro_crate().parent
+        assert check_folder(folder).same
+        texts = [
+            p.read_text(encoding="utf-8")
+            for p in folder.rglob("*")
+            if p.suffix in (".csv", ".yaml", ".json")
+        ]
+        user = omero_conn.getUser().getName()
+        assert "annotator 1" in "".join(texts)
+        assert not any(f"user: {user}" in t or str(tmp_path) in t for t in texts)
+
+
+# ---------------------------------------------------------------------------
+# 10. Delete
 # ---------------------------------------------------------------------------
 
 
@@ -1026,7 +1062,8 @@ class TestDelete:
         assert report["deleted"] is False
         assert sorted(report["rois"]) == sorted(roi_ids)
         assert sorted(report["labels"]) == sorted(label_ids)
-        assert report["configs"] == config_ids
+        # with the list of images the set was chosen from
+        assert len(report["configs"]) == 2 and config_ids[0] in report["configs"]
         assert omero_conn.getObject("FileAnnotation", table_id) is not None
 
         report = delete_training_set(omero_conn, table_id, dry_run=False)
@@ -1035,7 +1072,7 @@ class TestDelete:
         assert all(omero_conn.getObject("Roi", i) is None for i in roi_ids)
         assert all(
             omero_conn.getObject("FileAnnotation", i) is None
-            for i in label_ids + config_ids
+            for i in label_ids + report["configs"]
         )
         assert tagged_rois(omero_conn, table_id, rows["image_id"]) == {}
 
@@ -1218,17 +1255,26 @@ def corrected(pixels: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return out
 
 
-class DyingDelete(OmeroWrites):
-    """The process dies when a review deletes an old upload (then works again)."""
+class DyingRetire(OmeroWrites):
+    """The process dies when a review takes an old upload away (then works again)."""
 
     def __init__(self) -> None:
         self.dead = False
 
-    def delete_objects(self, conn, kind, ids):
+    def retire_label(self, conn, table_id, label_id):
         if not self.dead:
             self.dead = True
-            raise KeyboardInterrupt("killed before the old upload was deleted")
-        super().delete_objects(conn, kind, ids)
+            raise KeyboardInterrupt("killed before the old upload was taken away")
+        super().retire_label(conn, table_id, label_id)
+
+
+def assert_kept_with_the_table(conn, ts, unit: str, old) -> None:
+    """The replaced label file hangs on the set's table, and its ROI is gone."""
+    tag = ts.upload_tag(unit)
+    label = int(old["label_id"])
+    assert ts.omero_writes.retired_labels(conn, ts.table_id, tag) == [label]
+    assert download_label(conn, label) is not None
+    assert conn.getObject("Roi", int(old["roi_id"])) is None
 
 
 def assert_one_upload_matching_the_local_mask(conn, ts, row) -> None:
@@ -1273,19 +1319,18 @@ class TestReview:
         for _, row in rows.iterrows():
             old = before.loc[row["annotation_id"]]
             assert row["label_id"] > old["label_id"] and row["roi_id"] != old["roi_id"]
-            assert omero_conn.getObject("FileAnnotation", int(old["label_id"])) is None
-            assert omero_conn.getObject("Roi", int(old["roi_id"])) is None
+            assert_kept_with_the_table(omero_conn, ts, row["annotation_id"], old)
             assert row["mask_digest"] != old["mask_digest"]
             assert_one_upload_matching_the_local_mask(omero_conn, ts, row)
         assert [s.kind for s in ts.config.sessions] == ["annotate", "review", "review"]
 
-    def test_crash_between_upload_and_delete_keeps_the_newer_upload(
+    def test_crash_before_the_old_upload_is_taken_away_keeps_the_newer(
         self, omero_conn, omero_seed, tmp_path
     ):
         from omero_annotate_ai.trainingset import TrainingSet
 
         ts = self._annotated(
-            omero_conn, omero_seed, tmp_path, "reviewcrash", DyingDelete()
+            omero_conn, omero_seed, tmp_path, "reviewcrash", DyingRetire()
         )
         old = table_rows(omero_conn, ts.table_id).set_index("annotation_id")
         with pytest.raises(KeyboardInterrupt):
@@ -1300,11 +1345,64 @@ class TestReview:
             if row["label_id"] != old.loc[row["annotation_id"], "label_id"]
         ]
         assert len(replaced) == 1  # the unit the crash interrupted, finished on open
-        gone = old.loc[replaced[0]["annotation_id"]]
-        assert omero_conn.getObject("FileAnnotation", int(gone["label_id"])) is None
-        assert omero_conn.getObject("Roi", int(gone["roi_id"])) is None
+        unit = replaced[0]["annotation_id"]
+        assert_kept_with_the_table(omero_conn, ts, unit, old.loc[unit])
         for _, row in rows.iterrows():
             assert_one_upload_matching_the_local_mask(omero_conn, ts, row)
+
+
+class TestHistory:
+    @pytest.fixture
+    def ben(self, docker_omero_server):
+        from tests.conftest import _connect
+
+        conn = _connect(docker_omero_server)
+        assert conn is not None
+        yield conn
+        conn.close()
+
+    def test_two_computers_write_one_history_at_once(
+        self, omero_conn, ben, omero_seed, on, tmp_path
+    ):
+        """Both correct and check at the same time; nothing is lost or doubled, a third
+        computer has every earlier outline, and deleting the set deletes it all."""
+        from omero_annotate_ai.omero import history_table
+        from omero_annotate_ai.omero.omero_functions import delete_training_set
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        config = make_config(omero_seed, "history", train_n=4, validate_n=0, test_n=0)
+        a = TrainingSet.create(config, omero_conn, home=tmp_path / "a")
+        a.annotate(ScriptedAnnotator(mask_for))
+        b = open_set(ben, a.table_id, tmp_path / "b")
+        units = [r.annotation_id for r in a.rows]
+
+        def work(ts, ids):
+            ts.review(ScriptedAnnotator(mask_for, review_fn=corrected), ids=ids[:1])
+            ts.review(ScriptedAnnotator(mask_for), ids=ids[1:])
+
+        with ThreadPoolExecutor() as pool:
+            for job in [
+                pool.submit(work, a, units[:2]),
+                pool.submit(work, b, units[2:]),
+            ]:
+                job.result()
+
+        on("c")
+        c = open_set(omero_conn, a.table_id, tmp_path / "c")
+        actions = [[e.action for e in c.history.of(unit)] for unit in units]
+        assert actions == [["drawn", "changed"], ["drawn", "checked"]] * 2
+        rows = history_table.read_events(omero_conn, a.table_id)
+        assert len(rows) == len(c.history.events) == 8
+        first = c.history.of(units[2])[0].mask
+        assert first != c.rows[2].mask_digest
+        c.restore(units[2], first)
+        assert c.rows[2].mask_digest == first
+
+        kept = [x.id.val for x in history_table.attached(omero_conn, a.table_id)]
+        assert len(kept) == 4  # the events, and three replaced label files
+        report = delete_training_set(omero_conn, a.table_id, dry_run=False)
+        assert sorted(report["history"]) == sorted(kept)
+        assert not any(omero_conn.getObject("FileAnnotation", i) for i in kept)
 
 
 # ---------------------------------------------------------------------------
@@ -1459,6 +1557,41 @@ def end_session(params, session_key: str) -> None:
     other = BlitzGateway(host=params["host"], port=params["port"], secure=True)
     assert other.connect(sUuid=session_key)
     other.close(hard=True)
+
+
+class TestCheckedServer:
+    """The app's check of the server, against OMERO's own self-signed certificate."""
+
+    def test_remembered_then_refused_when_it_changes(
+        self, docker_omero_server, monkeypatch
+    ):
+        from omero_annotate_ai.omero import certificates
+        from omero_annotate_ai.omero.simple_connection import (
+            SimpleOMEROConnection,
+            ensure_connected,
+        )
+
+        p = docker_omero_server
+        host, port = p["host"], p["port"]
+        monkeypatch.setattr(certificates, "_required", True)
+
+        def connect():
+            return SimpleOMEROConnection().connect(
+                host, p["user"], p["password"], port=port, verbose=False
+            )
+
+        conn = connect()
+        assert conn.getUser().getName() == p["user"]
+        assert "nobody can check" in certificates.note(host, port)
+        drop_network(conn)
+        ensure_connected(conn)
+        assert conn.getUser().getName() == p["user"]
+        conn.close()
+
+        address = certificates.address_of(host, port)
+        certificates.trust(certificates.CertificateChanged(address, "ab" * 32))
+        with pytest.raises(certificates.CertificateChanged):
+            connect()
 
 
 class TestReconnect:

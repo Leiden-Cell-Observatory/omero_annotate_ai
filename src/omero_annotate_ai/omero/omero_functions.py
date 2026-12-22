@@ -3,8 +3,9 @@
 import logging
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import ezomero
@@ -15,10 +16,11 @@ import pandas as pd
 import tifffile
 from omero.sys import ParametersI
 
+from ..bundle import read_tiff
 from ..core.annotation_config import AnnotationConfig
 from ..processing.image_functions import label_to_rois
 from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
-from . import tracking_table
+from . import history_table, tracking_table
 from .omero_utils import (
     list_annotations_by_namespace,
     list_user_tables,
@@ -26,6 +28,7 @@ from .omero_utils import (
 
 # Namespace for annotation config file annotations
 CONFIG_NS = "openmicroscopy.org/omero/annotate/config"
+CANDIDATES_NS = "openmicroscopy.org/omero/annotate/candidates"
 # Namespace for uploaded label images
 LABELS_NS = "openmicroscopy.org/omero/annotate/labels"
 # Namespace for trained models and their records (see model_files.py)
@@ -184,13 +187,8 @@ def replace_table_config(
     container_type: str,
     container_id: int,
 ) -> int:
-    """Attach a training set's config YAML, replacing the previous one.
-
-    Every set keeps one config on OMERO, named
-    ``annotation_config_table_<id>.yaml``. The new file is posted first and only
-    older copies (lower IDs) are deleted after, so a failed upload never leaves
-    the set without a config, and two computers publishing at once never delete
-    each other's new file: the newest one stays (readers take the newest).
+    """Attach a training set's config YAML, named ``annotation_config_table_<id>.yaml``,
+    replacing the previous one (see :func:`replace_set_file`).
 
     Args:
         conn: OMERO connection
@@ -202,8 +200,28 @@ def replace_table_config(
     Returns:
         ID of the new config FileAnnotation.
     """
+    return replace_set_file(
+        conn,
+        CONFIG_NS,
+        tracking_table.config_file_name(table_id),
+        file_path,
+        container_type,
+        container_id,
+    )
+
+
+def replace_set_file(
+    conn, ns: str, name: str, file_path: str, container_type: str, container_id: int
+) -> int:
+    """Attach the one file ``name`` a set keeps of a kind (``ns``), replacing the
+    previous one; returns the new annotation's ID.
+
+    The new file is posted first and only older copies (lower IDs) are deleted after,
+    so a failed upload never leaves the set without it, and two computers publishing at
+    once never delete each other's new file: the newest one stays (readers take the
+    newest).
+    """
     object_type = str(container_type).capitalize()
-    name = tracking_table.config_file_name(table_id)
     with tempfile.TemporaryDirectory() as tmp_dir:
         named = os.path.join(tmp_dir, name)
         with open(file_path, "rb") as src, open(named, "wb") as dst:
@@ -211,15 +229,13 @@ def replace_table_config(
         new_id = ezomero.post_file_annotation(
             conn,
             file_path=named,
-            ns=CONFIG_NS,
+            ns=ns,
             object_type=object_type,
             object_id=int(container_id),
         )
     old = [
         ann["id"]
-        for ann in _table_config_annotations(
-            conn, table_id, [(container_type, container_id)]
-        )
+        for ann in _set_files(conn, ns, name, [(container_type, container_id)])
         if ann["id"] < new_id
     ]
     for old_id in old:  # one by one: another computer may delete the same copy
@@ -232,14 +248,18 @@ def replace_table_config(
 
 def _table_config_annotations(conn, table_id: int, containers=None) -> list[dict]:
     """Config FileAnnotations of one table on its containers, newest first."""
+    if containers is None:
+        containers = _table_containers(conn, table_id)
     name = tracking_table.config_file_name(table_id)
-    containers = (
-        containers if containers is not None else _table_containers(conn, table_id)
-    )
+    return _set_files(conn, CONFIG_NS, name, containers)
+
+
+def _set_files(conn, ns: str, name: str, containers) -> list[dict]:
+    """FileAnnotations called ``name`` on the containers, newest first."""
     found = []
     for ctype, cid in containers:
         for ann in list_annotations_by_namespace(
-            conn, str(ctype).capitalize(), int(cid), CONFIG_NS
+            conn, str(ctype).capitalize(), int(cid), ns
         ):
             if ann.get("file_name") == name and ann["id"] not in [
                 f["id"] for f in found
@@ -263,6 +283,42 @@ def find_annotation_config_for_table(conn, table_id: int) -> AnnotationConfig | 
             except Exception:
                 continue
     return None
+
+
+def replace_candidates(
+    conn, table_id: int, file_path: str, container_type: str, container_id: int
+) -> int:
+    """Attach a set's list of candidates (:mod:`omero_annotate_ai.candidates`)."""
+    name = tracking_table.candidates_file_name(table_id)
+    return replace_set_file(
+        conn, CANDIDATES_NS, name, file_path, container_type, container_id
+    )
+
+
+def read_candidates(conn, table_id: int) -> str | None:
+    """The list of candidates a set keeps on OMERO, or None if it has none."""
+    name = tracking_table.candidates_file_name(table_id)
+    containers = _table_containers(conn, table_id)
+    for ann in _set_files(conn, CANDIDATES_NS, name, containers):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = ezomero.get_file_annotation(conn, ann["id"], tmp_dir)
+            if file_path:
+                return Path(file_path).read_text(encoding="utf-8")
+    return None
+
+
+def image_names(conn, image_ids: Sequence[int]) -> dict[int, str]:
+    """The names of images, in one query per 5,000."""
+    names: dict[int, str] = {}
+    for start in range(0, len(image_ids), 5000):
+        params = ParametersI().addIds(image_ids[start : start + 5000])
+        found = conn.getQueryService().projection(
+            "select i.id, i.name from Image i where i.id in (:ids)",
+            params,
+            conn.SERVICE_OPTS,
+        )
+        names.update({row[0].val: row[1].val for row in found})
+    return names
 
 
 _CONTAINER_TYPES = ("Dataset", "Plate", "Project", "Screen")
@@ -362,6 +418,7 @@ _DELETE_KINDS = {
     "annotation_inputs": "FileAnnotation",
     "configs": "FileAnnotation",
     "models": "FileAnnotation",
+    "history": "FileAnnotation",
     "table": "FileAnnotation",
 }
 
@@ -410,8 +467,10 @@ def delete_training_set(
       whose description carries the tag (uploads a crash left untracked).
     - ``labels``: the ``label_id`` of each row, plus tagged label files.
     - ``annotation_inputs``: the ``annotation_input_id`` of each row.
-    - ``configs``: the set's config YAML(s), ``annotation_config_table_<id>.yaml``.
+    - ``configs``: the set's config YAML(s), ``annotation_config_table_<id>.yaml``,
+      and its list of candidates.
     - ``models``: the models trained on the set, with their records.
+    - ``history``: its events and the outlines replaced since.
     - ``table``: the tracking table FileAnnotation, deleted last.
 
     Objects are looked up in every group the user can see and deleted in the
@@ -489,10 +548,16 @@ def delete_training_set(
         else:
             containers = _table_containers(conn, table_id)
         report["containers"] = containers
+        listed = tracking_table.candidates_file_name(table_id)
         report["configs"] = [
-            a["id"] for a in _table_config_annotations(conn, table_id, containers)
+            a["id"]
+            for a in (
+                *_table_config_annotations(conn, table_id, containers),
+                *_set_files(conn, CANDIDATES_NS, listed, containers),
+            )
         ]
         report["models"] = sorted(find_model_files(conn, table_id))
+        report["history"] = [a.id.val for a in history_table.attached(conn, table_id)]
 
         me = conn.getUserId()
         for kind in kinds:
@@ -529,6 +594,7 @@ def delete_training_set(
             *report["annotation_inputs"],
             *report["configs"],
             *report["models"],
+            *report["history"],
         ]
         if annotations:
             _delete_and_wait(conn, "Annotation", annotations)
@@ -723,14 +789,17 @@ def find_tagged(conn, image_id: int, tag: str) -> tuple[list[int], list[int]]:
     )
 
 
-def download_label(conn, label_id: int) -> np.ndarray | None:
-    """Pixels of an uploaded label file, or None if it no longer exists."""
+def download_label(conn, label_id: int, most: Callable[[], int]) -> np.ndarray | None:
+    """Pixels of an uploaded label file, or None if it no longer exists.
+
+    Raises:
+        IntegrityError: It holds more than ``most()`` pixels, those of its image.
+    """
     if conn.getObject("FileAnnotation", int(label_id)) is None:
         return None
     with tempfile.TemporaryDirectory() as tmp:
-        return np.asarray(
-            tifffile.imread(ezomero.get_file_annotation(conn, int(label_id), tmp))
-        )
+        path = ezomero.get_file_annotation(conn, int(label_id), tmp)
+        return None if path is None else read_tiff(Path(path), most)
 
 
 def upload_annotation_input_image(

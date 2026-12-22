@@ -103,6 +103,41 @@ model, how many units were saved, and an optional note ("nuclei only, small debr
 skipped"). The note can be edited later, also for earlier sessions. `ts.review()` (widget:
 *Review annotated*) opens annotated units with their saved masks so you can correct them;
 a changed mask replaces the label file and ROI on OMERO, an unchanged one is left alone.
+The session names a model when one took part.
+
+## Who drew what, and earlier outlines
+
+A set remembers what happened to each unit's outlines: who **drew**, **changed** or
+**checked** them (looked at them in a review and left them as they were), **excluded** the
+unit or **returned** it, and when. Nothing is ever overwritten:
+
+- `history.csv` in the set's folder has one line per event: `annotation_id`, `time` (with
+  time zone), `who` (login name), `session`, `action`, `mask` (the checksum of the outlines
+  after it, as in `mask_digest`), `made_with` (the models that took part, or `by hand`) and
+  `tool` (the program that drew them without a person). A copy for others has this file
+  too, with "annotator 1" instead of the login names.
+- `history/<unit id>_<start of the checksum>.tif` are the outlines a correction replaced.
+
+For an OMERO set both are on OMERO as well, attached to the set's table instead of to the
+images, so another computer has them and nobody browsing the images sees them. The ROI of
+replaced outlines is deleted; the label file holds the same objects.
+
+```python
+from omero_annotate_ai.history import in_words
+
+for event in ts.history.of("4ba674d4_0_0"):
+    print(event.time, event.who, event.action, event.made_with)
+# "Changed by ben on 3 March 2027, first drawn by anna"
+in_words(ts.history.of("4ba674d4_0_0"))
+
+first = ts.history.of("4ba674d4_0_0")[0]
+ts.history.mask("4ba674d4_0_0", first.mask)  # the outlines as they were then
+ts.restore("4ba674d4_0_0", first.mask)  # make them the current ones again
+```
+
+Work done with version 0.6 is added to the history when the set is opened, as far as the
+set still tells: who and when, but not the outlines version 0.6 replaced, and with nothing
+in `made_with` when no model was recorded.
 
 ## Several computers, one set
 
@@ -128,17 +163,13 @@ Each training set has one folder on your disk, with the same layout in every mod
 └── local/<id>_<name>/                a local (or OME-Zarr) set
     ├── config.yaml                   the config and progress, used to resume
     ├── tracking_table.csv            local copy of the progress table
+    ├── history.csv, history/         who did what, and earlier outlines
     ├── annotation.log                what each session did, with times
     ├── annotation_input/             images as annotated: <unit id>.tif
     ├── annotation_output/            accepted masks: <unit id>_mask.tif
     ├── external_output/              masks from Cellpose or other tools, until collected
     ├── model_input/                  training channel(s), if different from the annotated one
-    ├── annotation-set.yaml           the set as a Bioimage Annotation Schema document, written by ts.write_ro_crate()
-    ├── annotation-records.csv        one schema record per unit, written with it
-    ├── split-report.yaml             images, wells and conditions per split, written with it
-    ├── ro-crate-metadata.json        RO-Crate description, written by ts.write_ro_crate()
-    ├── croissant.json                Croissant description, written by ts.write_croissant()
-    ├── rdf.yaml                      bioimage.io dataset description, written by ts.write_bioimageio_dataset()
+    ├── candidates.csv                every image the set was chosen from, and why it was left out
     └── .scratch/                     micro-SAM's files for the current batch only
 ```
 
@@ -148,4 +179,6 @@ leaves half a file), and micro-SAM works in a fresh folder for every batch, so m
 always land on the image they were drawn on.
 
 Training data is written to a separate folder; see
-[Prepare training data](tutorials/training-data-prep.md).
+[Prepare training data](tutorials/training-data-prep.md). So is a copy for others,
+`exports/<name>_<id>_shared/`, because the folder above holds login names and paths; see
+[Share or archive a set](tutorials/resume-and-repeat.md#share-or-archive-a-set-ro-crate).

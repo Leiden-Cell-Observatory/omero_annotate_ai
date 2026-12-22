@@ -56,7 +56,7 @@ from omero_annotate_ai.app.explore_data import (  # noqa: E402
     tally,
     useful_facets,
 )
-from omero_annotate_ai.app.explore_images import Layout, Skyline  # noqa: E402
+from omero_annotate_ai.app.explore_images import Layout, Skyline, second_line  # noqa: E402
 from omero_annotate_ai.app.explore_reader import Reader  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import Facts, read  # noqa: E402
@@ -65,7 +65,7 @@ from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
 from omero_annotate_ai.core.annotation_config import SessionRecord  # noqa: E402
-from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
+from omero_annotate_ai.errors import ConnectionFailed, IntegrityError  # noqa: E402
 from omero_annotate_ai.rows import Row  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import (  # noqa: E402
@@ -193,7 +193,9 @@ def everything_on(omero, home):
         if p.is_file() and ".scratch" not in p.parts
     }
     tables = {i: t.to_csv() for i, t in omero.tables.items()}
-    return tables, dict(omero.config_text), set(omero.labels), set(omero.rois), files
+    history = {i: list(events) for i, events in omero.history.items()}
+    uploads = dict(omero.config_text), set(omero.labels), set(omero.rois)
+    return tables, *uploads, history, files
 
 
 class TestState:
@@ -224,6 +226,19 @@ class TestState:
         annotate(theirs, limit=1)
         states = [(e.state, e.person) for e in entries_of(read(ts))]
         assert states.count((DONE, "jonas")) == 1
+
+    def test_who_drew_and_who_checked_it(self, tmp_path):
+        config, source, omero = omero_set(tmp_path, n_images=1)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        annotate(ts)
+        (drawn,) = entries_of(read(ts))
+        assert second_line(drawn) == f"tester, {drawn.date}"
+        theirs = reopen_elsewhere(ts, source, omero, tmp_path, "jonas")
+        theirs.save_checked([theirs.rows[0].annotation_id])
+        (seen,) = entries_of(read(ts))
+        assert second_line(seen) == f"tester, {drawn.date}, checked by jonas"
+        assert seen.story.startswith("Checked by jonas on ")
+        assert seen.story.endswith(", first drawn by tester")
 
     def test_an_upload_that_failed_is_said(self, tmp_path):
         config, source, omero = omero_set(tmp_path, n_images=2)
@@ -437,6 +452,14 @@ class TestCache:
         assert found.table[0, 0] == 16 * 16
         assert not mask_path(ts.bundle_dir, ts.rows[0].annotation_id).exists()
         assert omero.calls == before  # nothing uploaded, written, claimed or deleted
+
+    def test_a_mask_larger_than_its_image_is_not_read(self, shared):
+        ts, _, _ = shared
+        path = mask_path(ts.bundle_dir, ts.rows[0].annotation_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tifffile.imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
+        with pytest.raises(IntegrityError):
+            load_objects(ts, ts.rows[0])
 
     def test_read_once_then_from_the_cache(self, shared, monkeypatch):
         ts, source, _ = shared
@@ -742,6 +765,7 @@ class TestImages:
         self, qtbot, window, tmp_path, shared
     ):
         ts, omero = shared
+        ts.refresh(sessions=True)  # the folder has what colleagues did
         before = everything_on(omero, tmp_path)
         rows = [r.model_copy() for r in ts.rows]
         page = explore(qtbot, window, ts)

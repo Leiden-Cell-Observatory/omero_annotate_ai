@@ -33,7 +33,7 @@ from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, on_server, summarize
 from . import theme
 from .account import AccountButton
-from .labels import NameLabel
+from .labels import NameLabel, plain
 from .models_dialog import show_models
 
 if TYPE_CHECKING:
@@ -68,10 +68,12 @@ def table_on(entry: SetEntry, conn: Any) -> int | None:
 
 
 def progress_words(summary: TrainingSetSummary) -> str:
-    """'14 of 60 images', over all splits; parts for timepoints or patches."""
+    """'14 of 60 images', over all splits (parts for timepoints or patches), and how
+    many only a model has outlined."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
-    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}"
+    left = f", {summary.unchecked} not checked" if summary.unchecked else ""
+    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
@@ -119,8 +121,7 @@ class SetRow(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 10, 16, 10)
         self.name = NameLabel(entry.name)
-        self.place = QLabel(entry.place)
-        self.place.setProperty("role", "muted")
+        self.place = plain(entry.place, "muted")
         self.progress = QLabel(entry.progress)
         self.progress.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter

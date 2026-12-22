@@ -16,7 +16,7 @@ local ``tracking_table.csv`` row and the mask file, and :func:`decide` picks a s
                    mask whose pixels differ from the digest OMERO recorded -
                    unless a newer tagged upload holds exactly that mask (a
                    review that stopped halfway): then keep the newer upload,
-                   delete the older one and update the table.
+                   take the older one off the image and update the table.
 ``verify``         Only the local copy has the upload IDs (the table update
                    failed): check the uploads still exist and match the mask,
                    then write them to the table.
@@ -61,6 +61,7 @@ from .session import (
     check_cancel,
     count_objects,
     delete_attempts,
+    replace_uploads,
     upload_unit,
 )
 
@@ -198,7 +199,7 @@ class _Reconciler:
         labels, _ = writes.find_tagged(conn, unit.image_id, tag)
         digest = file_digest(mask)
         for label_id in sorted((i for i in labels if i > unit.label_id), reverse=True):
-            pixels = writes.download_label(conn, label_id)  # OMERO IDs only grow
+            pixels = self.training_set.download_mask(unit, label_id)  # IDs only grow
             if pixels is not None and pixel_digest(pixels) == digest:
                 return label_id
         return None
@@ -206,12 +207,12 @@ class _Reconciler:
     def _supersede(
         self, unit: Row, local: Row | None, mask: Path, label_id: int
     ) -> None:
-        """Keep a review's newer upload; delete the older label file and ROI."""
+        """Keep a review's newer upload; take the older ones off the image."""
         writes, conn = self.training_set.omero_writes, self.training_set.conn
-        old_label, old_roi = unit.label_id, unit.roi_id
+        before = unit.model_copy()
         unit.label_id = label_id
         new_roi = local.roi_id if local is not None else None
-        if new_roi not in (None, old_roi) and writes.object_exists(
+        if new_roi not in (None, before.roi_id) and writes.object_exists(
             conn, "Roi", new_roi
         ):
             unit.roi_id = new_roi
@@ -220,15 +221,14 @@ class _Reconciler:
             tag = self.training_set.upload_tag(unit.annotation_id)
             _, rois = writes.find_tagged(conn, unit.image_id, tag)
             unit.roi_id = self._keep_first(
-                unit, "Roi", [r for r in rois if r != old_roi]
+                unit, "Roi", [r for r in rois if r != before.roi_id]
             )
         if local is not None:
             unit.session = local.session
             unit.annotation_updated_at = local.annotation_updated_at
-        for kind, object_id in (("FileAnnotation", old_label), ("Roi", old_roi)):
-            if object_id is not None and writes.object_exists(conn, kind, object_id):
-                writes.delete_objects(conn, kind, [object_id])
-                self.event(unit.annotation_id, "pruned", f"replaced {kind} {object_id}")
+            unit.segmented_with = local.segmented_with
+        replace_uploads(self.training_set, unit.annotation_id, before)
+        self.event(unit.annotation_id, "pruned", f"replaced label {before.label_id}")
         self._accept(unit, mask, "adopted", f"reviewed label {label_id}")
 
     def excluded(self, unit: Row, local: Row | None, mask: Path, scan: bool) -> None:
@@ -258,7 +258,7 @@ class _Reconciler:
         """The local copy has upload IDs the table lacks: check them, then adopt."""
         writes, conn = self.training_set.omero_writes, self.training_set.conn
         assert local.label_id is not None
-        pixels = writes.download_label(conn, local.label_id)
+        pixels = self.training_set.download_mask(unit, local.label_id)
         if pixels is None:  # the label file is gone: as if it was never uploaded
             self.find_tagged(unit, mask)
             return
@@ -280,6 +280,7 @@ class _Reconciler:
         unit.input_digest = local.input_digest or unit.input_digest
         unit.input_iscc = local.input_iscc or unit.input_iscc
         unit.annotation_created_at = local.annotation_created_at
+        unit.annotation_updated_at = local.annotation_updated_at
         self._accept(unit, mask, "adopted", f"label {unit.label_id}")
 
     def find_tagged(self, unit: Row, mask: Path) -> None:
@@ -291,7 +292,7 @@ class _Reconciler:
         labels, rois = writes.find_tagged(conn, unit.image_id, tag)
         label_id = self._keep_first(unit, "FileAnnotation", labels)
         roi_id = self._keep_first(unit, "Roi", rois)
-        pixels = writes.download_label(conn, label_id) if label_id else None
+        pixels = self.training_set.download_mask(unit, label_id) if label_id else None
         if pixels is None and not mask.exists():
             return  # nothing annotated, nothing uploaded
         if pixels is not None and self._delete_replaced(unit, mask, pixels):
@@ -427,9 +428,11 @@ def reconcile(
                 local is not None
                 and mask.exists()
                 and local.mask_digest == file_digest(mask)
-            ):  # saved here but never uploaded: who drew it, and with which model
+            ):  # saved here but never uploaded: who drew it, when, with which model
                 unit.session = local.session
                 unit.segmented_with = local.segmented_with
+                unit.annotation_created_at = local.annotation_created_at
+                unit.annotation_updated_at = local.annotation_updated_at
             fixer.find_tagged(unit, mask)
         elif step == "reset":
             fixer.event(unit.annotation_id, "reset", "marked done locally, but no mask")

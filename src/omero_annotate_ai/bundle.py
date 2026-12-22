@@ -18,15 +18,20 @@ never leaves half a file.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shutil
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import tifffile
+
+from .errors import IntegrityError
+from .sources.base import UNKNOWN_SIZE, PixelSize
 
 HOME_ENV = "OMERO_ANNOTATE_AI_HOME"
 
@@ -91,6 +96,47 @@ def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
             os.close(directory)
 
 
+def write_tiff(
+    path: Path,
+    pixels: np.ndarray,
+    pixel_size: PixelSize = UNKNOWN_SIZE,
+    *,
+    axes: str | None = None,
+) -> None:
+    """Write an image as TIFF, atomically, with its pixel size where it is known: x and
+    y as the resolution every program reads, z as ``spacing`` in the description.
+
+    ``axes`` (e.g. ``YXC``) are only needed for channels last; else a stack is written
+    as grey planes, never taken for a colour image.
+    """
+    z, y, x = pixel_size
+    about: dict[str, object] = {"axes": axes} if axes else {}
+    options: dict[str, Any] = {} if axes else {"photometric": "minisblack"}
+    if x and y:
+        about["unit"] = "um"
+        options |= {"resolution": (1e4 / x, 1e4 / y), "resolutionunit": "CENTIMETER"}
+        if z:
+            about["spacing"] = z
+    atomic_write(
+        path,
+        lambda tmp: tifffile.imwrite(tmp, pixels, metadata=about, **options),
+    )
+
+
+def read_pixel_size(path: Path) -> PixelSize:
+    """The pixel size :func:`write_tiff` wrote into a TIFF."""
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages.first
+        about = (tif.shaped_metadata or ({},))[0]
+        if about.get("unit") != "um":
+            return UNKNOWN_SIZE
+        x, y = (
+            1e4 * below / above
+            for above, below in (page.tags[n].value for n in (282, 283))
+        )
+        return about.get("spacing"), y, x
+
+
 def fresh_scratch(bundle: Path, session: int, batch: int) -> Path:
     """An empty scratch folder for one batch (left-overs of a crash are removed)."""
     scratch = bundle / ".scratch" / f"s{session}-b{batch}"
@@ -143,6 +189,37 @@ def pixel_digest(pixels: np.ndarray) -> str:
     digest = hashlib.sha256(f"{array.dtype.str}|{array.shape}|".encode())
     digest.update(array.tobytes())
     return digest.hexdigest()
+
+
+_ALWAYS_FINE = 2**24
+
+
+def check_tiff(path: Path, most: Callable[[], int]) -> None:
+    """Refuse a TIFF whose header announces more than ``most()`` pixels.
+
+    A mask on OMERO can be from anybody in the group, and a few MB of one can unfold
+    to more than the memory holds. Small ones pass without a look at the image, which
+    may take a question to OMERO.
+
+    Raises:
+        IntegrityError: The file holds more pixels than its image.
+    """
+    with tifffile.TiffFile(path) as tif:
+        # A tile is unfolded whole, also where it sticks out of the image.
+        size = max(
+            math.prod(n) for s in tif.series for n in (s.shape, s.keyframe.chunks)
+        )
+    if size > _ALWAYS_FINE and size > (limit := most()):
+        raise IntegrityError(
+            f"The file {path.name} holds {size} pixels and its image only {limit}, so it "
+            "is not read. Ask the owner of the set who put it there."
+        )
+
+
+def read_tiff(path: Path, most: Callable[[], int]) -> np.ndarray:
+    """The pixels of a TIFF somebody else may have made, after :func:`check_tiff`."""
+    check_tiff(path, most)
+    return np.asarray(tifffile.imread(path))
 
 
 def file_digest(path: Path) -> str:

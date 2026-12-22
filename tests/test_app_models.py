@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -15,6 +16,7 @@ pytest.importorskip("appose")
 
 from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
+    DEFAULT_SAM,
     MICROSAM_LOAD,
     SCRIPTS,
     TORCH,
@@ -140,6 +142,34 @@ torch.load(own_model, map_location="cpu", mmap=True)  # as Cellpose 4.2.1.1 does
         assert "Traceback" in info.value.details
         # The process survives a failed call.
         assert workers.propose("echo", np.ones((4, 4), np.uint8), {}).sum() == 16
+
+    def test_says_exactly_which_model_it_was(self, workers, tmp_path, monkeypatch):
+        weights = tmp_path / "weights"
+        weights.write_bytes(b"weights")
+        monkeypatch.setitem(
+            models_module.IDENTIFY,
+            "echo",
+            """
+task.outputs["version"], task.outputs["dtype"] = "4.2.1.1", "torch.bfloat16"
+task.outputs["weights"] = own_model
+""",
+        )
+        params = {"own_model": str(weights)}
+        assert workers.made_with("echo", params) == "echo:weights"  # has done nothing
+        workers._scripts["echo"] = Scripts(
+            'task.outputs["device"] = "cuda:0"', STANDIN["echo"].calls
+        )
+        workers.propose("echo", discs(), params)
+        for _ in range(2):
+            assert workers.made_with("echo", params) == (
+                "echo:weights version=4.2.1.1 weights=9a129038 device=cuda "
+                "dtype=bfloat16"
+            )
+            weights.unlink(missing_ok=True)  # read once: some have gigabytes
+
+    def test_a_model_that_cannot_say_what_it_is_still_counts(self, workers):
+        workers.propose("echo", discs(), {})
+        assert workers.made_with("echo", {}).startswith("echo:pretrained")
 
     def test_after_killing_the_process_the_next_call_works(self, workers, tmp_path):
         image = discs()
@@ -520,6 +550,12 @@ class TestRealMicroSam:
 
     def test_click_on_a_disc(self, sam, tmp_path):
         self._check(sam, tmp_path, (512, 512), (256, 256), 40)
+        text = sam.made_with("microsam", {"variant": DEFAULT_SAM})
+        assert re.fullmatch(
+            r"microsam:hvit_t_cells version=2\.\S+ weights=[0-9a-f]{8} "
+            r"device=\w+ dtype=\w+",
+            text,
+        )
 
     def test_click_on_a_disc_in_the_corner_of_a_large_image(self, sam, tmp_path):
         self._check(sam, tmp_path, (3000, 3000), (2800, 2750), 60)

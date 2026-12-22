@@ -1,8 +1,10 @@
 ; The Windows setup: for one user, without administrator rights. It holds uv, the lock
 ; file and the app's wheel; uv then downloads Python and the packages (install.py).
-; Build it with build-windows.ps1. Silent, for a lab:
-;   OMERO-Annotate-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /DIR="D:\OMERO Annotate"
-;     /COMPONENTS="microsam,cellpose4" [/TORCH=cpu] [/ALLUSERS]
+; Build it with build-windows.ps1. Silent, for a lab, as administrator:
+;   OMERO-Annotate-Setup.exe /ALLUSERS /VERYSILENT /SUPPRESSMSGBOXES
+;     /COMPONENTS="microsam,cellpose4" [/TORCH=cpu]
+; /ALLUSERS puts it in Program Files. In a folder like D:\OMERO Annotate every user of
+; the computer could replace the programs the others start.
 ; Exit code 0 only when everything asked for was installed and passed its test.
 ; Needs Inno Setup 6.3 or later (x64os, ExecAndLogOutput).
 
@@ -63,6 +65,7 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\app\Scripts\omero-annotate.exe"; 
 [Run]
 Filename: "{app}\app\Scripts\omero-annotate.exe"; Description: "Start {#App}"; Flags: nowait postinstall skipifsilent; Check: Installed
 
+; PrepareToInstall refuses a folder in which one of these is of something else.
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\envs"
 Type: filesandordirs; Name: "{app}\app"
@@ -81,6 +84,28 @@ var
 function Installed: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\app\installed.json'));
+end;
+
+function Occupied(const Name: String): String;
+begin
+  Result := '';
+  if DirExists(ExpandConstant('{app}') + '\' + Name) then
+    Result := ' ' + Name;
+end;
+
+{ Uninstalling removes these folders, so they must not be of something else. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Found: String;
+begin
+  Result := '';
+  if FileExists(ExpandConstant('{app}\setup\uv.lock')) then
+    exit;
+  Found := Occupied('app') + Occupied('envs') + Occupied('weights') +
+    Occupied('cache') + Occupied('python') + Occupied('setup');
+  if Found <> '' then
+    Result := ExpandConstant('{app}') + ' already has folders of something else:' +
+      Found + '. Choose another folder.';
 end;
 
 { Each line install.py prints is a sentence for the user. }

@@ -5,6 +5,23 @@ Newest first. The full list of pull requests per version is on
 
 ## Unreleased
 
+- **Breaking: exports for others go to a folder of their own.** `ts.write_ro_crate()`,
+  `write_croissant()` and `write_bioimageio_dataset()` write a copy into `ts.shared_dir()`
+  instead of describing the set's own folder, which holds login names and paths.
+  Annotators are numbered unless they chose to be named (`ts.name_me()`), notes stay out
+  unless `ts.share_notes(True)`, and exports, training folders and model records carry no
+  login names or local paths.
+- **Breaking: no licence unless somebody chose one.** `license` has no default any more and
+  exports for others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from
+  0.6 it counts as not chosen: set it again with `ts.describe(license=...)`.
+- **For publication** in the desktop app: title, description, authors with ORCID, licence,
+  the rule for what counts as an object, and whether you are named.
+- **The images a set was chosen from are kept** (`candidates.csv`, also on OMERO), and
+  `ts.check_choice()` makes the choice again and compares. The config says which version,
+  commit and way of choosing made the set (`created_with`).
+- **Pixel size and channel names** are kept with the set, and exported TIFFs carry their
+  pixel size as resolution.
+- **The RO-Crate lists the trained models** kept with the set, with their scores.
 - **Breaking: `setup_training` and `run_training` are removed.** Use
   `train(folder, "microsam", output_dir, ...)` instead.
 - **One `train()` call and `omero-annotate-ai train` command** train micro-SAM, Cellpose
@@ -36,6 +53,29 @@ Newest first. The full list of pull requests per version is on
 - **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
   the list of known servers; they overwrote each other.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
+- **Safer with shared sets and computers.** A set is refused when its OMERO table names
+  files outside its folder; a config with YAML aliases (`*name`) is refused; a mask on
+  OMERO with more pixels than its image is not read. The desktop app checks the server's
+  certificate before it sends a password ([how](troubleshooting.md)), *Stay logged in* is
+  no longer ticked there, and *Log out* also ends the saved login. On Linux and
+  macOS only you can open the folder with saved logins.
+- **Run a trained model on all images in the desktop app**
+  ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
+  it was, and the page says what to look at first.
+- **A set keeps the history of every outline** ([how](concepts.md#who-drew-what-and-earlier-outlines)):
+  who drew, corrected, checked or left it out, when, and with which model. Correcting an
+  outline no longer deletes the earlier one: `ts.history` finds it and `ts.restore()` brings
+  it back. On OMERO the earlier label files move from the image to the set's table.
+- **Outlines say exactly which model took part**: `segmented_with` also has the package
+  version, the weights file's checksum, the device and the number type. A session names a
+  model only when one was used.
+- **Times are saved with their time zone.** Times without one, from older versions, are
+  still read.
+- **A model's score can be counted again**: its record says how objects were compared, and
+  the outlines it found on the test images are kept with it.
+- **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
+  shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
+  outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.

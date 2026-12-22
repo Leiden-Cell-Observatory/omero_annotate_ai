@@ -32,9 +32,15 @@ from omero_annotate_ai.schema_export import (
 from tests.fakes import annotate, create_set, make_mifa_ready, omero_set
 
 
+def _config():
+    config = create_default_config()
+    config.license = "CC-BY-4.0"
+    return config
+
+
 def _crate(tmp_path, *, n_images=3, limit=2, note="nuclei only", storage="omero"):
     config, source, omero = omero_set(tmp_path, n_images=n_images)
-    config.storage = storage
+    config.storage, config.license = storage, "CC-BY-4.0"
     if storage == "local":  # no connection to read the server from
         config.omero_server = bas.OmeroServer(host="fake.omero:4064")
     config.authors = [
@@ -46,6 +52,7 @@ def _crate(tmp_path, *, n_images=3, limit=2, note="nuclei only", storage="omero"
     ]
     ts = create_set(config, source, omero, tmp_path / "home")
     annotate(ts, limit=limit, note=note)
+    ts.share_notes(True)
     path = ts.write_ro_crate()
     crate = json.loads(path.read_text(encoding="utf-8"))
     return ts, path, crate, {e["@id"]: e for e in crate["@graph"]}
@@ -78,7 +85,7 @@ class TestRoCrate:
     def test_descriptor_and_root_follow_the_spec(self, tmp_path):
         ts, path, crate, by_id = _crate(tmp_path)
 
-        assert path == ts.bundle_dir / METADATA_FILE
+        assert path == ts.shared_dir() / METADATA_FILE
         assert crate["@context"] == f"{SPEC}/context"
         descriptor = by_id[METADATA_FILE]
         assert descriptor["conformsTo"] == {"@id": SPEC}
@@ -116,7 +123,7 @@ class TestRoCrate:
             "config.yaml",
             "tracking_table.csv",
         } <= set(parts)
-        assert all((ts.bundle_dir / p).is_file() for p in parts)
+        assert all((ts.shared_dir() / p).is_file() for p in parts)
         done = [r for r in ts.rows if r.processed]
         assert len(done) == 2
         for row in done:
@@ -137,7 +144,7 @@ class TestRoCrate:
         ts, _, _, _ = _crate(tmp_path)
         unit = next(r for r in ts.rows if not r.processed)
         unit.mark_excluded(session=1)
-        mask = mask_path(ts.bundle_dir, unit.annotation_id)
+        mask = mask_path(ts.shared_dir(), unit.annotation_id)
         mask.write_bytes(b"left over")  # e.g. kept after a conflicting upload
 
         crate = json.loads(ts.write_ro_crate().read_text(encoding="utf-8"))
@@ -162,7 +169,7 @@ class TestRoCrate:
     def test_local_set_and_rewrite(self, tmp_path):
         ts, path, _, by_id = _crate(tmp_path, storage="local", limit=None)
 
-        assert ts.is_local and len(by_id["./"]["hasPart"]) == 5 + 2 * 3
+        assert ts.is_local and len(by_id["./"]["hasPart"]) == 7 + 2 * 3
         ts.write_ro_crate()  # writing again replaces the file
         assert json.loads(path.read_text(encoding="utf-8"))["@graph"][1]["@id"] == "./"
 
@@ -192,7 +199,7 @@ class TestRoCrate:
             Row(image_uri=url, image_name="6001240.zarr", annotation_id="b_0_0"),
         ]
         crate = build_ro_crate(
-            annotation_set(create_default_config()), annotation_records(rows), tmp_path
+            annotation_set(_config()), annotation_records(rows), tmp_path
         )
 
         text = json.dumps(crate)
@@ -202,7 +209,7 @@ class TestRoCrate:
         assert any(i.startswith("#source-") for i in ids)
 
     def test_external_tool_session_names_the_tool_not_this_package(self):
-        config = create_default_config()
+        config = _config()
         started = config.created
         config.sessions = [
             SessionRecord(id=1, started=started, software_version="0.5.0"),
@@ -224,16 +231,25 @@ class TestRoCrate:
         ]
 
     def test_similar_names_get_separate_entities(self, tmp_path):
-        config = create_default_config()
+        config = _config()
         started = config.created
         config.sessions = [
-            SessionRecord(id=1, started=started, user="a b"),
+            SessionRecord(id=1, started=started, user="ab"),
             SessionRecord(id=2, started=started, user="a-b"),
         ]
+        people = {"ab": ("A", "B"), "a-b": ("A-B", "C"), "x": ("Not", "Here")}
+        config.extensions["omero_annotate_ai"] = {
+            "publish": {
+                "people": {
+                    user: {"first_name": first, "last_name": last}
+                    for user, (first, last) in people.items()
+                }
+            }
+        }
         crate = build_ro_crate(annotation_set(config), [], tmp_path)
 
         people = [e for e in crate["@graph"] if e.get("@type") == "Person"]
-        assert sorted(p["name"] for p in people) == ["a b", "a-b"]
+        assert sorted(p["name"] for p in people) == ["A B", "A-B C"]
 
 
 @pytest.mark.unit
@@ -243,8 +259,8 @@ class TestSchemaDocuments:
     def test_round_trip_through_the_schema_library(self, tmp_path):
         ts, _, _, _ = _crate(tmp_path, limit=2)
 
-        annotation_set_ = read_set(ts.bundle_dir)  # validated on read
-        records = read_records(ts.bundle_dir)
+        annotation_set_ = read_set(ts.shared_dir())  # validated on read
+        records = read_records(ts.shared_dir())
         assert annotation_set_.name == ts.config.name
         assert annotation_set_.sessions[0].note == "nuclei only"
         assert len(records) == len(ts.rows)
@@ -256,12 +272,14 @@ class TestSchemaDocuments:
             assert record.status == ("annotated" if row.processed else "pending")
             if row.processed:
                 assert record.mask_digest == row.mask_digest
-                assert (ts.bundle_dir / record.mask_file).is_file()
-                assert (ts.bundle_dir / record.input_file).is_file()
+                assert (ts.shared_dir() / record.mask_file).is_file()
+                assert (ts.shared_dir() / record.input_file).is_file()
 
     def test_omero_ids_become_external_ids(self, tmp_path):
         ts, _, _, _ = _crate(tmp_path, limit=1)
-        record = next(r for r in read_records(ts.bundle_dir) if r.status == "annotated")
+        record = next(
+            r for r in read_records(ts.shared_dir()) if r.status == "annotated"
+        )
         row = next(r for r in ts.rows if r.annotation_id == record.annotation_id)
         assert json.loads(record.external_ids)["omero_label_image"] == str(row.label_id)
 
@@ -272,7 +290,7 @@ class TestSchemaDocuments:
         assert (record.status, record.mask_file) == ("excluded", None)
 
     def test_tools_come_from_the_ai_model_when_not_described(self):
-        config = create_default_config()
+        config = _config()
         (tool,) = annotation_set(config).methodology.tools
         assert (tool.name, tool.model.name) == ("micro-sam", "hvit_t_cells")
 
@@ -302,38 +320,50 @@ class TestSchemaDocuments:
         ]
         assert tools[0].parameters == {"prob_thresh": 0.5, "pmin": 1.0}
 
+    def test_presegment_tools_say_exactly_which_model(self):
+        cellpose = "cellpose4:cpsam_v2 diameter=30 version=4.2.1.1 weights=01234567"
+        rows = self._rows(f"{cellpose}; microsam:hvit_t_cells version=2.0.2", cellpose)
+        first, clicks = presegment_tools(rows)
+        assert (first.version, first.model.version) == ("4.2.1.1", "01234567")
+        assert first.parameters == {"diameter": 30.0}
+        assert (clicks.name, clicks.mode, clicks.version) == (
+            "microsam",
+            "interactive",
+            "2.0.2",
+        )
+
     def test_annotation_set_becomes_semi_automatic_with_proposals(self):
-        config = create_default_config()
+        config = _config()
         config.methodology.method = "manual"
         exported = annotation_set(config, self._rows("stardist:x pmin=1")).methodology
         assert exported.method == "semi_automatic"
         assert [t.name for t in exported.tools] == ["micro-sam", "stardist"]
 
     def test_annotation_set_without_proposals_is_unchanged(self):
-        config = create_default_config()
+        config = _config()
         config.methodology.method = "manual"
         exported = annotation_set(config, self._rows(None)).methodology
         assert exported.method == "manual"
         assert [t.name for t in exported.tools] == ["micro-sam"]
 
     def test_automatic_method_is_not_downgraded(self):
-        config = create_default_config()
+        config = _config()
         config.methodology.method = "automatic"
         exported = annotation_set(config, self._rows("stardist:x")).methodology
         assert exported.method == "automatic"
 
     def test_publication_address_is_exported(self):
-        config = create_default_config()
+        config = _config()
         config.url = "https://doi.org/10.5281/zenodo.0000000"
         assert annotation_set(config).url == config.url
 
     def test_omero_images_name_their_server(self, tmp_path):
         ts, _, _, by_id = _crate(tmp_path, limit=1)
-        assert read_set(ts.bundle_dir).omero_server.host == "fake.omero:4064"
+        assert read_set(ts.shared_dir()).omero_server.host == "fake.omero:4064"
         assert by_id["omero:image:1"]["isPartOf"] == {"@id": "#omero-server"}
 
     def test_written_documents_pass_the_schema(self, tmp_path):
-        config = create_default_config()
+        config = _config()
         config.omero_server = bas.OmeroServer(host="omero.example.org:4064")
         rows = [Row(image_uri="omero:image:1", image_name="a", annotation_id="a_0")]
         set_path, records_path = write_schema_documents(config, rows, tmp_path)
@@ -342,7 +372,7 @@ class TestSchemaDocuments:
         assert (tmp_path / SPLIT_REPORT_FILE).is_file()
 
     def test_documents_with_proposals_pass_the_schema(self, tmp_path):
-        config = create_default_config()
+        config = _config()
         config.omero_server = bas.OmeroServer(host="omero.example.org:4064")
         rows = self._rows("stardist:2D_versatile_fluo prob_thresh=0.5", None)
         set_path, _ = write_schema_documents(config, rows, tmp_path)
@@ -351,7 +381,7 @@ class TestSchemaDocuments:
         assert methodology.tools[-1].parameters == {"prob_thresh": 0.5}
 
     def test_split_report_leaves_excluded_units_out(self, tmp_path):
-        config = create_default_config()
+        config = _config()
         config.split.unit = "well"
         config.split.rationale = "fields of one well share the same cells"
         rows = [
@@ -386,18 +416,18 @@ class TestSchemaDocuments:
 
     def test_split_report_is_listed_in_the_crate(self, tmp_path):
         ts, _, _, by_id = _crate(tmp_path)
-        assert (ts.bundle_dir / SPLIT_REPORT_FILE).is_file()
+        assert (ts.shared_dir() / SPLIT_REPORT_FILE).is_file()
         assert SPLIT_REPORT_FILE in by_id
 
     def test_iscc_codes_come_with_how_they_were_made(self, tmp_path):
         ts, _, _, by_id = _crate(tmp_path)
 
-        described = read_set(ts.bundle_dir)
+        described = read_set(ts.shared_dir())
         region = described.content_codes.region
         assert (region.code_type, region.bits) == ("image_code", 64)
         assert region.preparation == provenance.PREPARATION
         assert region.implementation.startswith("omero-annotate-ai ")
-        assert check_documents(described, read_records(ts.bundle_dir)) == []
+        assert check_documents(described, read_records(ts.shared_dir())) == []
         row = next(r for r in ts.rows if r.processed)
         mask = by_id[f"annotation_output/{row.annotation_id}_mask.tif"]
         code = next(
@@ -409,7 +439,7 @@ class TestSchemaDocuments:
 
     def test_no_codes_declared_without_codes(self):
         rows = [Row(image_uri="omero:image:1", image_name="a", annotation_id="a_0")]
-        assert annotation_set(create_default_config(), rows).content_codes is None
+        assert annotation_set(_config(), rows).content_codes is None
 
 
 def _published_set(tmp_path, *, url=True, publication=True):
@@ -439,7 +469,7 @@ class TestCroissantAndBioimageio:
     def test_croissant_describes_the_annotated_masks(self, tmp_path):
         ts = _published_set(tmp_path)
         path = ts.write_croissant()
-        assert path == ts.bundle_dir / "croissant.json"
+        assert path == ts.shared_dir() / "croissant.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         assert CROISSANT_SPEC in doc["conformsTo"]
         assert doc["url"] == ts.config.url
@@ -460,7 +490,7 @@ class TestCroissantAndBioimageio:
     def test_bioimageio_dataset_description(self, tmp_path):
         ts = _published_set(tmp_path)
         path = ts.write_bioimageio_dataset()
-        assert path == ts.bundle_dir / "rdf.yaml"
+        assert path == ts.shared_dir() / "rdf.yaml"
         rdf = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert (rdf["type"], rdf["source"]) == ("dataset", ts.config.url)
         assert rdf["cite"][0]["doi"] == "10.1000/example"
@@ -479,7 +509,7 @@ class TestCroissantAndBioimageio:
 @pytest.mark.unit
 class TestSelection:
     def _plate(self):
-        config = create_default_config()
+        config = _config()
         config.omero.container_type = "plate"
         config.omero.container_ids = [7, 8]
         config.omero.well_filters = {"treatment": ["DMSO", "taxol"]}
@@ -518,7 +548,7 @@ class TestSelection:
         assert sel.counts is None and sel.sources == ["omero:plate:7", "omero:plate:8"]
 
     def test_local_zarr_paths_are_left_out(self):
-        config = create_default_config().model_copy(update={"source": "zarr"})
+        config = _config().model_copy(update={"source": "zarr"})
         config.zarr.uris = ["/data/plate.zarr", "https://example.org/plate.zarr"]
         config.zarr.wells = ["B2"]
         sel = selection(config)
@@ -527,20 +557,21 @@ class TestSelection:
 
     def test_selection_reaches_the_written_set_and_the_crate(self, tmp_path):
         ts, _, _, by_id = _crate(tmp_path, limit=1)
-        assert read_set(ts.bundle_dir).selection.strategy in ("random", "all")
+        assert read_set(ts.shared_dir()).selection.strategy in ("random", "all")
         assert by_id["#selection"]["description"].startswith("Selection: images")
 
 
 @pytest.mark.unit
 class TestProjectionExport:
     def test_projection_is_in_the_exported_document(self):
-        config = create_default_config()
+        config = _config()
         config.projection = "focus"
         extensions = annotation_set(config).extensions
         assert extensions["omero_annotate_ai"]["projection"] == "focus"
 
     def test_no_projection_adds_nothing(self):
-        assert annotation_set(create_default_config()).extensions is None
+        own = annotation_set(_config()).extensions["omero_annotate_ai"]
+        assert "projection" not in own
 
     def test_each_record_says_how_its_plane_was_made(self):
         common = {"image_id": 1, "image_name": "a", "z_start": 0, "z_end": 4}
@@ -559,7 +590,7 @@ class TestProjectionExport:
 
     def test_the_sampling_of_a_projected_set_covers_every_slice(self):
         """sampling.z_slices is not used by a projection, so it is not claimed."""
-        config = create_default_config()
+        config = _config()
         assert annotation_set(config).sampling.z_slices.mode == "specific"
         config.projection = "max"
         assert annotation_set(config).sampling.z_slices.mode == "all"
@@ -570,7 +601,8 @@ class TestProjectionExport:
 
         ts, _, _ = focus_set(tmp_path)
         annotate(ts)
+        ts.describe(license="CC0-1.0")
         ts.write_ro_crate()
-        (record,) = read_records(ts.bundle_dir)
+        (record,) = read_records(ts.shared_dir())
         assert record.z_slice == 1
         assert record.transformations == "projection=focus z=0-2"
