@@ -152,7 +152,7 @@ max-line-length = 100
 "src/omero_annotate_ai/omero/omero_functions.py" = ["T20", "BLE", "PTH", "E501", "SIM", "RET", "B"]
 
 [tool.pyright]
-include = ["src/omero_annotate_ai"]
+include = ["src/omero_annotate_ai", "tools"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"

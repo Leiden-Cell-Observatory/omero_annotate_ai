@@ -1,3 +1,6 @@
+# pyright: reportArgumentType=false, reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
+# pyright: reportIndexIssue=false, reportOptionalMemberAccess=false
+# (stand-ins; what the check is for: a function of the app that got other arguments)
 """Screenshots of every app page in both themes, with made-up data.
 
     pixi run -e dev python tools/app_screenshots.py [--out DIR]
@@ -573,7 +576,8 @@ def annotate_history(window: MainWindow) -> QWidget:
         Event("u", "2027-03-02T10:00:00+01:00", "ben", 3, "changed", "c"),
         Event("u", "2027-03-03T10:00:00+01:00", "cleo", 4, "checked", "c"),
     ]
-    panel = HistoryPanel(events, {"cleo": "Cleo de Vries"}, page)
+    mine = Event("u", "2027-03-01T10:00:00+01:00", "anna", 3, "unsaved", "d")
+    panel = HistoryPanel(events, [mine], {"cleo": "Cleo de Vries"}, page)
     page.open_in_corner(panel)
     return panel
 
