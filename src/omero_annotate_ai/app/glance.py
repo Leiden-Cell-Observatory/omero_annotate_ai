@@ -361,36 +361,37 @@ class Tile(QAbstractButton):
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
         p = theme.palette()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        line = self.fontMetrics().height() + 8
-        area = self.rect().adjusted(2, 2, -2, -2 - line)
-        painter.fillRect(area, QColor(theme.STAGE))
-        if self._pixmap is not None:
-            size = self._pixmap.size().scaled(
-                area.size(), Qt.AspectRatioMode.KeepAspectRatio
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            line = self.fontMetrics().height() + 8
+            area = self.rect().adjusted(2, 2, -2, -2 - line)
+            painter.fillRect(area, QColor(theme.STAGE))
+            if self._pixmap is not None:
+                size = self._pixmap.size().scaled(
+                    area.size(), Qt.AspectRatioMode.KeepAspectRatio
+                )
+                box = QRect(area.topLeft(), size)
+                box.moveCenter(area.center())
+                painter.drawPixmap(box, self._pixmap)
+            else:
+                # The image area is always dark.
+                painter.setPen(QColor(theme.DARK.muted))
+                painter.drawText(area, Qt.AlignmentFlag.AlignCenter, self._state)
+            caption = QRect(area.left(), area.bottom() + 1, area.width(), line)
+            words, cut = self.text(), Qt.TextElideMode.ElideMiddle
+            painter.setPen(QColor(p.muted))
+            if self.isChecked():  # below the image, so it hides nothing of it
+                painter.fillRect(caption, QColor(p.button))
+                painter.setPen(QColor(p.button_text))
+                caption.adjust(8, 0, -8, 0)
+                words = f"Needs correcting: {words}"
+                cut = Qt.TextElideMode.ElideRight  # the number of objects goes first
+            painter.drawText(
+                caption,
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                self.fontMetrics().elidedText(words, cut, caption.width()),
             )
-            box = QRect(area.topLeft(), size)
-            box.moveCenter(area.center())
-            painter.drawPixmap(box, self._pixmap)
-        else:
-            painter.setPen(QColor(theme.DARK.muted))  # the image area is always dark
-            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, self._state)
-        caption = QRect(area.left(), area.bottom() + 1, area.width(), line)
-        words, cut = self.text(), Qt.TextElideMode.ElideMiddle
-        painter.setPen(QColor(p.muted))
-        if self.isChecked():  # below the image, so it hides nothing of it
-            painter.fillRect(caption, QColor(p.button))
-            painter.setPen(QColor(p.button_text))
-            caption.adjust(8, 0, -8, 0)
-            words = f"Needs correcting: {words}"
-            cut = Qt.TextElideMode.ElideRight  # the number of objects goes first
-        painter.drawText(
-            caption,
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-            self.fontMetrics().elidedText(words, cut, caption.width()),
-        )
-        if self.hasFocus():
-            painter.setPen(QPen(QColor(p.focus), 2))
-            painter.drawRect(area)
+            if self.hasFocus():
+                painter.setPen(QPen(QColor(p.focus), 2))
+                painter.drawRect(area)

@@ -116,33 +116,35 @@ class KeyButton(QPushButton):
     minimumSizeHint = sizeHint  # noqa: N815 - Qt's name
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
-        painter = QStylePainter(self)
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        option.text = ""
-        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
-        colors = theme.palette()
-        primary = bool(self.property("primary"))
-        ink = QColor(colors.button_text if primary else colors.ink)
-        faint = QColor(ink if primary else colors.muted)
-        faint.setAlphaF(0.65 if primary else 1.0)
-        if not self.isEnabled():
-            ink = faint = QColor(colors.muted)
-            ink.setAlphaF(0.6)
-        text_font, key_font = self._fonts()
-        text, key = QFontMetrics(text_font), QFontMetrics(key_font)
-        width = text.horizontalAdvance(self.text())
-        total = width + (self.GAP + key.horizontalAdvance(self.key) if self.key else 0)
-        left = (self.width() - total) // 2
-        baseline = (self.height() + text.ascent()) // 2 - text.descent() // 2
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        for at, font, color, words in (
-            (left + width + self.GAP, key_font, faint, self.key),
-            (left, text_font, ink, self.text()),
-        ):
-            painter.setFont(font)
-            painter.setPen(color)
-            painter.drawText(at, baseline, words)
+        with QStylePainter(self) as painter:
+            option = QStyleOptionButton()
+            self.initStyleOption(option)
+            option.text = ""
+            painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+            colors = theme.palette()
+            primary = bool(self.property("primary"))
+            ink = QColor(colors.button_text if primary else colors.ink)
+            faint = QColor(ink if primary else colors.muted)
+            faint.setAlphaF(0.65 if primary else 1.0)
+            if not self.isEnabled():
+                ink = faint = QColor(colors.muted)
+                ink.setAlphaF(0.6)
+            text_font, key_font = self._fonts()
+            text, key = QFontMetrics(text_font), QFontMetrics(key_font)
+            width = text.horizontalAdvance(self.text())
+            total = width + (
+                self.GAP + key.horizontalAdvance(self.key) if self.key else 0
+            )
+            left = (self.width() - total) // 2
+            baseline = (self.height() + text.ascent()) // 2 - text.descent() // 2
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            for at, font, color, words in (
+                (left + width + self.GAP, key_font, faint, self.key),
+                (left, text_font, ink, self.text()),
+            ):
+                painter.setFont(font)
+                painter.setPen(color)
+                painter.drawText(at, baseline, words)
 
 
 class AnnotateView(Page):

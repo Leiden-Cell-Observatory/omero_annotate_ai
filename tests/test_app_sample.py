@@ -45,8 +45,10 @@ class TestPixels:
         grey = sample.for_screen(plane)
         assert grey.min() == 0 and grey.max() == 255 and 100 < grey.mean() < 155
 
-    def test_an_even_image_can_be_shown(self):
-        assert sample.for_screen(np.full((8, 8), 7, np.uint8)).max() == 0
+    def test_an_even_image_is_grey_and_says_nothing_about_the_background(self):
+        even = np.full((3, 8, 8), 7, np.uint8)
+        assert (sample.for_screen(even[0]) == 127).all()
+        assert not sample.prepare(even).bright_background
 
     def test_a_bright_background_is_noticed(self):
         nuclei = np.full((1, 60, 60), 100, np.uint16)

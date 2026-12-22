@@ -21,6 +21,7 @@ from qtpy.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ..sources.base import PROJECTIONS, ImageMeta, ImageSource, Region, project
 from . import theme
+from .contrast import contrast_limits
 from .labels import wrapped
 
 Run = Callable[
@@ -90,22 +91,22 @@ def read_region(meta: ImageMeta) -> Region | None:
 
 
 def for_screen(plane: np.ndarray) -> np.ndarray:
-    """``plane`` as 8-bit grey values, 1st to 99.8th percentile, at most as large as
-    the dialog can show."""
+    """``plane`` as 8-bit grey values, at most as large as the dialog can show."""
     pixels = plane.astype(np.float32)
     scale = _SHOWN_SIDE / max(pixels.shape)
     if scale < 1:
         height, width = (max(1, round(n * scale)) for n in pixels.shape)
         pixels = cv2.resize(pixels, (width, height), interpolation=cv2.INTER_AREA)
-    low, high = np.percentile(pixels, (1, 99.8))
-    grey = (pixels - low) / max(float(high - low), 1e-6)
+    low, high = contrast_limits(pixels)
+    grey = (pixels - low) / (high - low)
     return (np.clip(grey, 0, 1) * 255).astype(np.uint8)
 
 
 def prepare(volume: np.ndarray) -> Stack:
     """The planes to show for a ``(z, y, x)`` stack, one per projection."""
     middle = for_screen(volume[len(volume) // 2])
-    bright = float(np.median(middle)) / 255 > _BRIGHT_BACKGROUND
+    even = middle.min() == middle.max()  # shown as a mid grey, whatever it is
+    bright = not even and float(np.median(middle)) / 255 > _BRIGHT_BACKGROUND
     if len(volume) == 1:
         return Stack({"": middle}, 0, bright, busiest_part(middle))
     planes: dict[str, np.ndarray] = {}
@@ -162,21 +163,24 @@ class _Picture(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802 - Qt's name
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(theme.STAGE))
-        if self.image is None:
-            return
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        scale = min(
-            self.width() / self.image.width(), self.height() / self.image.height()
-        )
-        width, height = self.image.width() * scale, self.image.height() * scale
-        painter.drawImage(
-            QRectF(
-                (self.width() - width) / 2, (self.height() - height) / 2, width, height
-            ),
-            self.image,
-        )
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(theme.STAGE))
+            if self.image is None:
+                return
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            scale = min(
+                self.width() / self.image.width(), self.height() / self.image.height()
+            )
+            width, height = self.image.width() * scale, self.image.height() * scale
+            painter.drawImage(
+                QRectF(
+                    (self.width() - width) / 2,
+                    (self.height() - height) / 2,
+                    width,
+                    height,
+                ),
+                self.image,
+            )
 
 
 class SampleView(QWidget):

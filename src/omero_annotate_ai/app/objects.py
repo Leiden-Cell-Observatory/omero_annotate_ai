@@ -14,7 +14,6 @@ from types import MappingProxyType
 
 import cv2
 import numpy as np
-from scipy import ndimage
 
 _LARGEST_ID = 2**31
 """Labels with an ID above this are renumbered, so new IDs always fit in uint32."""
@@ -74,11 +73,26 @@ def one_object(
     return one
 
 
+class Proposal:
+    """The objects in a label image of a model. Finding their pixels takes most of a
+    second on a large image, so make it on a worker."""
+
+    def __init__(self, labels: np.ndarray) -> None:
+        # The counts are as long as the largest ID.
+        flat = _as_labels(np.asarray(labels), largest=2**20).ravel()
+        self.shape = labels.shape
+        self.index = np.flatnonzero(flat)
+        self.ids = flat[self.index]
+        self.sizes = np.bincount(self.ids, minlength=1)
+
+
 @dataclass(frozen=True, slots=True)
 class _Change:
     index: np.ndarray  # flat pixel indices
     old: np.ndarray
     new: np.ndarray
+    grown: dict[int, int]
+    """The objects it changes, and by how many pixels."""
 
 
 class Objects:
@@ -96,9 +110,11 @@ class Objects:
         self._next = int(self._labels.max()) + 1
         # Pixels per object, kept up to date with every change: counting them again
         # takes most of a second on a large image.
-        ids, sizes = np.unique(self._labels, return_counts=True)
-        self._sizes = dict(zip(ids.tolist(), sizes.tolist(), strict=True))
-        self._sizes.pop(0, None)
+        self._sizes: dict[int, int] = {}
+        if labels is not None:
+            ids, sizes = np.unique(self._labels, return_counts=True)
+            self._sizes = dict(zip(ids.tolist(), sizes.tolist(), strict=True))
+            self._sizes.pop(0, None)
 
     @property
     def labels(self) -> np.ndarray:
@@ -162,39 +178,34 @@ class Objects:
         index = np.flatnonzero(self._labels == object_id)
         self._apply(index, np.zeros(index.size, np.uint32))
 
-    def add_proposal(self, labels: np.ndarray, min_free: float = 0.5) -> int:
+    def add_proposal(self, proposal: Proposal, min_free: float = 0.5) -> int:
         """Add a model's objects where there are none: an object is skipped when less
         than ``min_free`` of it lies on background, else its free part is added.
         Returns the number added; one undo removes them all."""
-        # find_objects makes a list as long as the largest ID.
-        labels = _as_labels(self._fitting(labels), largest=2**20)
-        width = self._labels.shape[1]
-        indices: list[np.ndarray] = []
-        values: list[np.ndarray] = []
-        next_id = self._next
-        for value, box in enumerate(ndimage.find_objects(labels), start=1):
-            if box is None:
-                continue
-            obj = labels[box] == value
-            free = obj & (self._labels[box] == 0)
-            n_obj, n_free = int(obj.sum()), int(free.sum())
-            if n_free == 0 or n_free < min_free * n_obj:
-                continue
-            ys, xs = np.nonzero(free)
-            indices.append((ys + box[0].start) * width + xs + box[1].start)
-            values.append(np.full(ys.size, next_id, np.uint32))
-            next_id += 1
-        if not indices:
+        self._check_shape(proposal.shape)
+        index, ids, n_free = proposal.index, proposal.ids, proposal.sizes
+        free = self._labels.ravel()[index] == 0
+        if not free.all():
+            n_free = np.bincount(ids[free], minlength=n_free.size)
+            added = n_free >= min_free * proposal.sizes
+            free &= added[ids]
+            index, ids, n_free = index[free], ids[free], n_free * added
+        if not index.size:
             return 0
-        self._next = next_id
-        self._apply(np.concatenate(indices), np.concatenate(values))
-        return len(indices)
+        added = np.flatnonzero(n_free)
+        new_ids = np.zeros(n_free.size, np.uint32)
+        new_ids[added] = np.arange(self._next, self._next + added.size)
+        self._next += added.size
+        grown = dict(zip(new_ids[added].tolist(), n_free[added].tolist(), strict=True))
+        old = np.zeros(index.size, np.uint32)
+        self._do(_Change(index, old, new_ids[ids], grown))
+        return added.size
 
     def record_stroke(self, before: np.ndarray, after: np.ndarray) -> None:
         """Take over a brush or erase stroke drawn on a copy of the labels: the
         pixels that differ between ``before`` and ``after``."""
         before, after = self._fitting(before), self._fitting(after)
-        index = np.flatnonzero(before != after)
+        index = np.flatnonzero((before != after) & (after != self._labels))
         new = after.ravel()[index]
         _whole(new)
         new = new.astype(np.uint32)
@@ -210,14 +221,14 @@ class Objects:
         if not self._undo:
             return
         change = self._undo.pop()
-        self._write(change.index, change.new, change.old)
+        self._write(change, back=True)
         self._redo.append(change)
 
     def redo(self) -> None:
         if not self._redo:
             return
         change = self._redo.pop()
-        self._write(change.index, change.old, change.new)
+        self._write(change)
         self._undo.append(change)
 
     # --- helpers ----------------------------------------------------------------
@@ -225,12 +236,15 @@ class Objects:
     def _fitting(self, array: np.ndarray) -> np.ndarray:
         """``array`` if it has this image's shape (never broadcast)."""
         array = np.asarray(array)
-        if array.shape != self._labels.shape:
+        self._check_shape(array.shape)
+        return array
+
+    def _check_shape(self, shape: tuple[int, ...]) -> None:
+        if shape != self._labels.shape:
             raise ValueError(
-                f"An array of shape {array.shape} does not fit this image of shape "
+                f"An array of shape {shape} does not fit this image of shape "
                 f"{self._labels.shape}"
             )
-        return array
 
     def _mask(self, mask: np.ndarray) -> np.ndarray:
         return self._fitting(mask).astype(bool)
@@ -241,21 +255,25 @@ class Objects:
         return object_id
 
     def _apply(self, index: np.ndarray, new: np.ndarray) -> None:
-        flat = self._labels.ravel()
-        keep = flat[index] != new
-        index, new = index[keep], new[keep]
+        """Give the pixels at ``index`` other values than they have."""
         if index.size == 0:
             return
-        old = flat[index].copy()
-        self._undo.append(_Change(index, old, new))
-        self._redo.clear()
-        self._write(index, old, new)
-
-    def _write(self, index: np.ndarray, old: np.ndarray, new: np.ndarray) -> None:
-        self._labels.ravel()[index] = new
+        old = self._labels.ravel()[index]
+        grown: dict[int, int] = {}
         for values, sign in ((old, -1), (new, 1)):
             for value, n in zip(*np.unique(values, return_counts=True), strict=True):
                 if value:
-                    left = self._sizes.pop(int(value), 0) + sign * int(n)
-                    if left:
-                        self._sizes[int(value)] = left
+                    grown[int(value)] = grown.get(int(value), 0) + sign * int(n)
+        self._do(_Change(index, old, new, grown))
+
+    def _do(self, change: _Change) -> None:
+        self._undo.append(change)
+        self._redo.clear()
+        self._write(change)
+
+    def _write(self, change: _Change, back: bool = False) -> None:
+        self._labels.ravel()[change.index] = change.old if back else change.new
+        for object_id, n in change.grown.items():
+            left = self._sizes.pop(object_id, 0) + (-n if back else n)
+            if left:
+                self._sizes[object_id] = left

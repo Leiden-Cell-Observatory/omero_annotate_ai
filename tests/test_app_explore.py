@@ -411,6 +411,9 @@ class TestCache:
         shown = picture(pixels, 384)
         assert shown.min() == 0 and shown.max() == 255
 
+    def test_an_even_image_is_grey(self):
+        assert (picture(np.full((64, 64), 700, np.uint16), 384) == 127).all()
+
     def test_stacks_and_huge_label_values(self):
         mask = np.zeros((3, 20, 20), np.uint32)
         mask[0, 2:6, 2:6], mask[2, 10:15, 10:15] = 4_000_000_000, 5

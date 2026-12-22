@@ -10,6 +10,9 @@ import re
 import shutil
 import sys
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -353,6 +356,35 @@ time.sleep(60)
         with pytest.raises(ModelError, match="closed"):  # and none is started again
             workers.propose("echo", np.ones((4, 4), np.uint8), {})
         assert not workers._services
+
+    def test_stopping_a_call_that_never_ends(self, tmp_path):
+        hangs = """
+import pathlib, time
+if not pathlib.Path(started).exists():
+    pathlib.Path(started).touch()
+    while True:
+        time.sleep(1)
+labels.ndarray()[:] = 7
+"""
+        workers = ModelWorkers(
+            lambda model: Path(sys.prefix), {"echo": Scripts("", {"run": hangs})}
+        )
+        started = tmp_path / "started"
+        ask = partial(
+            workers.propose,
+            "echo",
+            np.ones((4, 4), np.uint8),
+            {"started": str(started)},
+        )
+        with ThreadPoolExecutor(1) as pool:
+            hanging = pool.submit(ask)
+            while not started.exists():
+                time.sleep(0.05)
+            workers.stop("echo")
+            with pytest.raises(ModelError, match="stopped"):
+                hanging.result(20)
+        assert (ask() == 7).all()  # in a new process
+        workers.close()
 
     def test_outline_for_an_image_never_embedded(self, workers):
         with pytest.raises(ModelError, match="not prepared"):

@@ -281,27 +281,27 @@ class PickView(QWidget):
         return found
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802 - Qt's name
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colours = theme.palette()
-        for dot in self.dots():
-            if dot.tally.learn or dot.tally.test:
-                self._mark(painter, dot.center, dot.radius, dot.tally)
-            else:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(colours.line))
-                painter.drawEllipse(dot.center, dot.radius * 0.6, dot.radius * 0.6)
-        self._paint_conditions(painter)
-        base = self.height() - 8.0
-        x = 5.0
-        marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "set aside")]
-        if any(tally.learn and tally.test for _, tally in self._wells.values()):
-            marks.append((Tally(1, 1), "both"))
-        for tally, words in marks:
-            self._mark(painter, QPointF(x, base), 4.5, tally)
-            painter.setPen(QColor(colours.muted))
-            painter.drawText(QPointF(x + 10, base + 5), words)
-            x += 10 + painter.fontMetrics().horizontalAdvance(words) + 20
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            colours = theme.palette()
+            for dot in self.dots():
+                if dot.tally.learn or dot.tally.test:
+                    self._mark(painter, dot.center, dot.radius, dot.tally)
+                else:
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(colours.line))
+                    painter.drawEllipse(dot.center, dot.radius * 0.6, dot.radius * 0.6)
+            self._paint_conditions(painter)
+            base = self.height() - 8.0
+            x = 5.0
+            marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "set aside")]
+            if any(tally.learn and tally.test for _, tally in self._wells.values()):
+                marks.append((Tally(1, 1), "both"))
+            for tally, words in marks:
+                self._mark(painter, QPointF(x, base), 4.5, tally)
+                painter.setPen(QColor(colours.muted))
+                painter.drawText(QPointF(x + 10, base + 5), words)
+                x += 10 + painter.fontMetrics().horizontalAdvance(words) + 20
 
     def _paint_conditions(self, painter: QPainter) -> None:
         """A line per condition: its name, then a dot for every image."""

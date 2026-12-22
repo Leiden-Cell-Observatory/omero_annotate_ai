@@ -40,7 +40,8 @@ shows the next.
 | ++question++ | All keys |
 
 Every accepted image is saved on this computer first and then on OMERO. If the connection is lost
-you can go on: the app keeps trying, and says how many images are not on OMERO yet.
+you can go on: the app keeps trying, and says how many images are not on OMERO yet. If your login
+has ended it asks you to log in again, and then uploads them.
 
 ## 3. With several people
 

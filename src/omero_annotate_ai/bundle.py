@@ -132,11 +132,21 @@ def write_tiff(
 
 def write_mask(path: Path, labels: np.ndarray, made_with: str | None = None) -> None:
     """Write accepted outlines, atomically, with the models that took part in them
-    (``Row.segmented_with``): the file can be all that is left after a crash."""
+    (``Row.segmented_with``): the file can be all that is left after a crash.
+
+    The app waits for this: weak compression, and large strips, as a busy Python thread
+    holds every single one up."""
     about = {"made_with": made_with} if made_with else {}
     atomic_write(
         path,
-        lambda tmp: tifffile.imwrite(tmp, labels, compression="zlib", metadata=about),
+        lambda tmp: tifffile.imwrite(
+            tmp,
+            labels,
+            compression="zlib",
+            compressionargs={"level": 1},
+            rowsperstrip=512,
+            metadata=about,
+        ),
     )
 
 

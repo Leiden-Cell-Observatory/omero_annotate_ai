@@ -14,9 +14,10 @@ from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QMessageBox  # noqa: E402
 
-from omero_annotate_ai import claims  # noqa: E402
+from omero_annotate_ai import claims, trainingset  # noqa: E402
 from omero_annotate_ai.app import annotate_page as module  # noqa: E402
 from omero_annotate_ai.app import asking, outlining, places, second_look  # noqa: E402
+from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
@@ -25,6 +26,7 @@ from omero_annotate_ai.app.similar import Suggestion  # noqa: E402
 from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, write_mask  # noqa: E402
+from omero_annotate_ai.errors import SessionEnded  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import annotate as annotate_all  # noqa: E402
 from tests.fakes import create_set, omero_set, reopen  # noqa: E402
@@ -70,6 +72,7 @@ class FakeModels:
         self.gates: dict[str, threading.Event] = {}  # a call waits for its gate
         self.fails: dict[str, list[Exception]] = {}  # raised by the next calls
         self.running: list[str] = []
+        self.stopped: list[str] = []
         self.delay = 0.0
         self.answer: np.ndarray | None = None  # this, whatever is asked
         self.starting = ""
@@ -117,6 +120,13 @@ class FakeModels:
     def made_with(self, model, params) -> str:
         assert self.running, "It did nothing yet"
         return f"{describe(model, params)} version=1"
+
+    def stop(self, model) -> None:
+        """The call that hangs fails, as when its process ends."""
+        self.stopped.append(model)
+        for name, gate in self.gates.items():
+            self.fails[name] = [ModelError(f"{model} stopped")]
+            gate.set()
 
     def close(self) -> None:
         for gate in self.gates.values():
@@ -546,6 +556,37 @@ class TestProposals:
         me.until(lambda: me.count == len(CENTRES))
         assert me.says == ""
 
+    @pytest.mark.parametrize("what", ["propose", "outline"])
+    def test_accept_goes_on_without_a_model_that_never_answers(
+        self, start, monkeypatch, what
+    ):
+        models = FakeModels("microsam", "cellpose4")
+        me = start(models)
+        me.wait_ready()
+        me.outline(1)
+        models.gates[what] = threading.Event()
+        if what == "propose":
+            me.key(KEY.Key_C)
+        else:
+            me.click(81, 90)
+        me.key(KEY.Key_N)
+        me.rest()
+        me.key(KEY.Key_N)
+        assert me.image == 1 and "go on without" not in me.says and not models.stopped
+        monkeypatch.setattr(outlining, "PATIENCE_SECONDS", 0.1)
+        me.rest()
+        me.until(lambda: "Accept again to go on without" in me.says)
+        me.key(KEY.Key_N)
+        assert models.stopped == ["cellpose4" if what == "propose" else "microsam"]
+        me.wait_image(2)
+        me.wait_ready()
+        me.settle(200)
+        assert me.count == 0 and not me.window.message.isVisible()
+        me.click(31, 31)  # and it answers again
+        me.until(lambda: me.count == 1)
+        me.key(KEY.Key_N)
+        me.wait_image(3)
+
     def test_a_proposal_for_an_earlier_image_is_dropped(self, start):
         models = FakeModels("microsam", "cellpose4")
         models.gates["propose"] = threading.Event()
@@ -954,7 +995,8 @@ class TestGoingOn:
         me.wait_image(2)
         me.until(lambda: "safe on this computer" in me.window.message.text.text())
         assert me.page.busy_reason().startswith("1 image is not saved")
-        assert me.page.progress.text() == "1 of 4 outlined, saving 1"
+        safe = "1 not uploaded yet but safe on this computer"
+        assert me.page.progress.text() == f"1 of 4 outlined, {safe}"
 
     def test_the_last_image_leads_to_the_overview(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path, n_images=1)
@@ -1112,6 +1154,47 @@ class TestWhatGoesWrong:
         assert "Click to try again" in me.says
         me.click(31, 31)
         me.until(lambda: me.count == 1)
+
+    def test_a_login_that_ended_is_asked_for_and_all_goes_on(
+        self, start, tmp_path, monkeypatch
+    ):
+        new, asked = object(), []
+
+        def ensure(conn):
+            if conn is not new:
+                raise SessionEnded("its session has ended")
+
+        ts, _, omero = make_set(tmp_path)
+        me = start(FakeModels(), ts)
+        me.page._server = "ada @ omero.example"
+        me.until(lambda: me.page.loop.next_up() is not None)
+        monkeypatch.setattr(trainingset, "ensure_connected", ensure)
+        monkeypatch.setattr(loop_module, "enter_group_of", lambda *_: None)
+        monkeypatch.setattr(me.window, "log_in", lambda *a: asked.append(a))
+
+        def out_of_images() -> bool:
+            if me.page.image is not None:
+                me.outline(1)
+                me.page._save()
+            return me.page.step_button.text() == "Log in"
+
+        me.until(out_of_images)
+        n = me.page.loop.n_unsaved
+        assert f", {n} not uploaded yet but safe on this" in me.page.progress.text()
+        line = me.window.message
+        assert "Log in again" in line.text.text() and line.action.text() == "Log in"
+        line.action.click()
+        me.page.step_button.click()
+        assert asked == 2 * [(None, "omero.example", "ada")]
+        me.window.set_connection(object(), "bo @ omero.example")
+        me.settle()
+        assert "belong to ada @ omero.example" in line.text.text()
+        assert not omero.labels
+        me.window.set_connection(new, "ada @ omero.example")
+        me.wait_image()
+        me.until(lambda: not me.page.loop.n_unsaved)
+        assert len(omero.labels) == len(me.page._accepted) and omero.labels
+        assert "safe" not in me.page.progress.text()
 
     @pytest.mark.parametrize("what", ["page", "window"])
     def test_closing_while_everything_is_running(self, start, tmp_path, what):

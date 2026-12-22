@@ -98,22 +98,24 @@ class Picture(QToolButton):
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802 - Qt's name
         colors = theme.palette()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        area = QRectF(self.rect()).adjusted(2, 2, -2, -26)
-        painter.fillRect(area, QColor(theme.STAGE))
-        words = QRectF(2, self.height() - 22, self.width() - 4, 22)
-        painter.setPen(QColor(colors.ink))
-        painter.drawText(words, Qt.AlignmentFlag.AlignLeft, self.words)
-        if self.drawing is None:
-            painter.setPen(QColor(theme.DARK.muted))
-            flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
-            painter.drawText(area.adjusted(12, 0, -12, 0), int(flags), self.state)
-        else:
-            self._paint(painter, area, self.drawing)
-        if self.hasFocus():
-            painter.setPen(QPen(QColor(colors.focus), 2))
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 4, 4)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            area = QRectF(self.rect()).adjusted(2, 2, -2, -26)
+            painter.fillRect(area, QColor(theme.STAGE))
+            words = QRectF(2, self.height() - 22, self.width() - 4, 22)
+            painter.setPen(QColor(colors.ink))
+            painter.drawText(words, Qt.AlignmentFlag.AlignLeft, self.words)
+            if self.drawing is None:
+                painter.setPen(QColor(theme.DARK.muted))
+                flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
+                painter.drawText(area.adjusted(12, 0, -12, 0), int(flags), self.state)
+            else:
+                self._paint(painter, area, self.drawing)
+            if self.hasFocus():
+                painter.setPen(QPen(QColor(colors.focus), 2))
+                painter.drawRoundedRect(
+                    QRectF(self.rect()).adjusted(1, 1, -1, -1), 4, 4
+                )
 
     def _paint(self, painter: QPainter, area: QRectF, drawing: Drawing) -> None:
         image = drawing.image

@@ -19,7 +19,7 @@ from omero_annotate_ai import trainingset  # noqa: E402
 from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app.loop import AnnotateLoop  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, pixel_digest, write_mask  # noqa: E402
-from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
+from omero_annotate_ai.errors import ConnectionFailed, SessionEnded  # noqa: E402
 from omero_annotate_ai.napari_plugin._workers import Worker  # noqa: E402
 from tests.fakes import (  # noqa: E402
     Crash,
@@ -729,6 +729,69 @@ class TestFailures:
         for unit, (labels,) in user.accepted.items():
             assert np.array_equal(net.saved(user.ts, unit), labels)
         assert user.counts[-1] == 0 and max(user.counts) >= 2
+
+    def test_all_goes_on_at_once_when_omero_answers_again(self, user, net, monkeypatch):
+        """However long it was away: a minute of waiting used to be added to that."""
+        monkeypatch.setattr(loop_module, "RETRY_SECONDS", (0.05, 60.0))
+        user.wait_until(lambda: user.loop.next_up() is not None)
+        net.online = False
+        while user.now is not None:
+            user.accept()
+        user.wait_until(lambda: user.loop._failed_loads > 3)
+        assert user.loop.saving_fails and user.loop.n_unsaved == len(user.accepted)
+        net.online = True
+        user.wait_for_image()
+        user.wait_saved()
+        assert not user.loop.saving_fails
+
+    def test_what_failed_waits_no_longer_than_the_next_success(
+        self, user, net, monkeypatch
+    ):
+        monkeypatch.setattr(loop_module, "RETRY_SECONDS", (60.0,))
+        net.fail = {"label": net.calls.get("label", 0) + 1}
+        user.accept()
+        user.wait_until(lambda: user.loop.saving_fails)
+        user.accept()
+        user.wait_saved()
+        assert len(net.labels) == 2
+
+    @pytest.mark.parametrize("first", [False, True])
+    def test_a_login_that_ended_is_said_and_a_new_one_goes_on(
+        self, qtbot, tmp_path, net, io, monkeypatch, first
+    ):
+        """A saved login cannot log in by itself: waiting would not help."""
+        monkeypatch.setattr(loop_module, "RETRY_SECONDS", (60.0,))
+        new, groups = object(), []
+
+        def ensure(conn):
+            if conn is not new:
+                raise SessionEnded("its session has ended")
+
+        monkeypatch.setattr(loop_module, "enter_group_of", lambda *a: groups.append(a))
+        ts, _ = make_set(tmp_path, net)
+        if first:  # it ended before the first image came
+            monkeypatch.setattr(trainingset, "ensure_connected", ensure)
+            user = User(qtbot, ts, io)
+            user.loop.start()
+        else:
+            user = User(qtbot, ts, io).start()
+            user.wait_until(lambda: len(user.loop._images) == 3)
+            monkeypatch.setattr(trainingset, "ensure_connected", ensure)
+            for _ in range(3):
+                user.accept()
+        user.wait_until(lambda: user.loop.login_ended)
+        if not first:
+            assert user.waits[-1] == loop_module.LOGIN_ENDED
+            said = [p for p in user.problems if "Log in again" in p]
+            assert len(said) == 1 and "safe on this computer" in said[0]
+            assert not any("by itself" in p for p in user.problems)
+        user.loop.use(new)
+        user.wait_for_image()
+        user.wait_saved()
+        assert ts.conn is new and groups == [(new, ts.table_id)]
+        assert not user.loop.login_ended and len(net.labels) == (0 if first else 3)
+        user.loop.close()
+        drain(qtbot, io)
 
     def test_a_correction_that_cannot_be_uploaded_is_kept_in_a_file(
         self, qtbot, net, io, user
