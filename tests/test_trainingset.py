@@ -247,18 +247,23 @@ class TestOpenOnTheRightServer:
         again = open_on(self.server(omero, "127.0.0.1", "uuid-a"))
         assert again.bundle_dir == ts.bundle_dir
 
-    def test_a_folder_of_the_server_that_was_at_this_address_is_no_copy(self, tmp_path):
+    @pytest.mark.parametrize("name", ["somebody's set", None])
+    def test_a_folder_of_the_server_that_was_at_this_address_is_no_copy(
+        self, tmp_path, name
+    ):
         """A test server made anew counts its tables from 1 again."""
         ts, omero, open_on = self.made_on(
             lambda omero: self.server(omero, "localhost", "uuid-old"), tmp_path
         )
         theirs = ts.config
-        theirs.name = "somebody's set"
+        theirs.name = name or ts.name
         theirs.omero_server.database_uuid = "uuid-new"
         omero.config_text[ts.table_id] = theirs.to_yaml()
         opened = open_on(self.server(omero, "localhost", "uuid-new"), ts.table_id)
-        assert opened.name == "somebody's set"
+        assert opened.name == theirs.name
         assert opened.bundle_dir != ts.bundle_dir
+        again = open_on(self.server(omero, "localhost", "uuid-new"), ts.table_id)
+        assert again.bundle_dir == opened.bundle_dir
 
     @pytest.mark.parametrize("storage", ["omero", "local"])
     def test_without_a_recorded_server_the_images_decide(self, tmp_path, storage):

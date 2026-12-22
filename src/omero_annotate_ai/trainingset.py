@@ -512,9 +512,16 @@ class TrainingSet:
                     "which does not exist yet"
                 )
             else:
-                self._bundle = omero_bundle(
+                folder = omero_bundle(
                     self.home, self._server(), identity.table_id, name
                 )
+                kept = folder / "config.yaml"
+                if kept.exists() and (
+                    on_server(AnnotationConfig.from_yaml(kept), self.conn) is False
+                ):  # another server was at this address before, with the same table ID
+                    here = connected_server(self.conn).database_uuid or "other"
+                    folder = folder.with_name(f"{folder.name}_{here[:8]}")
+                self._bundle = folder
         return self._bundle
 
     def _config_path(self) -> Path:
