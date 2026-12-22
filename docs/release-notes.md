@@ -22,6 +22,12 @@ Newest first. The full list of pull requests per version is on
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get
   it on another computer, and `delete_training_set` deletes it with the set.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
+- **Run a trained model on all images in the desktop app**
+  ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
+  it was, and the page says what to look at first.
+- **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
+  shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
+  outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.
