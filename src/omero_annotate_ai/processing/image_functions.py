@@ -150,8 +150,7 @@ def process_label_plane(
     shapes = []
     unique_labels = np.unique(label_plane)
 
-    # Skip background (label 0)
-    for label in unique_labels[1:]:
+    for label in unique_labels[unique_labels != 0]:  # there may be no background
         # Create binary mask for this label
         mask = (label_plane == label).astype(np.uint8)
 
@@ -169,7 +168,8 @@ def process_label_plane(
             # Create polygon without text parameter
             segmentation_type = (
                 "volumetric"
-                if isinstance(z_slice, (list, range)) or z_slice > 0
+                if isinstance(z_slice, (list, range))
+                or (z_slice is not None and z_slice > 0)
                 else "manual"
             )
             poly = ezomero.rois.Polygon(

@@ -8,7 +8,7 @@ import yaml
 
 from omero_annotate_ai import provenance
 from omero_annotate_ai.annotators import ScriptedAnnotator
-from omero_annotate_ai.bundle import file_digest, mask_path
+from omero_annotate_ai.bundle import all_beside, file_digest, mask_path
 from omero_annotate_ai.errors import Cancelled, TableWriteError
 from omero_annotate_ai.events import (
     BatchReleased,
@@ -19,7 +19,8 @@ from omero_annotate_ai.events import (
     UnitExcluded,
     UploadFailed,
 )
-from tests.fakes import annotate, create_set, image_mask, omero_set
+from omero_annotate_ai.rows import unchecked
+from tests.fakes import annotate, create_set, image_mask, omero_set, reopen
 
 
 def ready_pipeline(tmp_path, n_images=3, events=None, **kwargs):
@@ -76,6 +77,7 @@ class TestAnnotationSession:
         session = pipeline.start_session()
         pipeline.conn.keepAlive.return_value = False
         pipeline.conn.connect.return_value = False  # cannot be restored
+        pipeline.conn.getLastError.return_value = None
 
         session.finish("offline", status="interrupted")
 
@@ -201,6 +203,38 @@ class TestAnnotationSession:
 
 
 @pytest.mark.unit
+class TestOtherTool:
+    def test_records_the_tool_and_hands_out_the_units_asked_for(self, tmp_path):
+        ts, omero = ready_pipeline(tmp_path)
+        session = ts.start_session(tool="Cellpose 4.2", model="m", batch_size=1)
+        wanted = ts.rows[2].annotation_id
+        batch = session.next_batch(only=[wanted])
+        assert [i.annotation_id for i in batch.items] == [wanted]
+        assert session.next_batch(only=[wanted]) is None
+        session.commit(batch, masks_for(batch))
+        session.finish()
+        record = omero.read_config(None, ts.table_id).sessions[-1]
+        assert (record.tool, record.model, record.n_annotated) == (
+            "Cellpose 4.2",
+            "m",
+            1,
+        )
+        assert [
+            r.annotation_id for r in unchecked(ts.rows, ts.config, ts.history.checked())
+        ] == [wanted]
+
+    def test_reads_no_channels_a_program_does_not_look_at(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        source.arrays = {i: np.repeat(a, 2, axis=1) for i, a in source.arrays.items()}
+        config.display.context_channels = [1]
+        ts = create_set(config, source, omero, tmp_path / "home")
+        (item,) = ts.start_session(batch_size=1).next_batch().items
+        assert list(item.context) == ["ch1"]
+        (item,) = ts.start_session(batch_size=1, tool="Cellpose").next_batch().items
+        assert item.context == {}
+
+
+@pytest.mark.unit
 class TestRevise:
     """Going back to a unit saved earlier in the same session."""
 
@@ -221,7 +255,7 @@ class TestRevise:
         assert session.revise(unit, changed) == "revised"
 
         row = next(r for r in pipeline.rows if r.annotation_id == unit)
-        assert row.label_id != old_label and old_label not in omero.labels
+        assert row.label_id != old_label and old_label not in omero.on_images
         assert session.saved_unit(unit)[1].max() == 2
         table = omero.tables[pipeline.table_id].set_index("annotation_id")
         assert table.loc[unit, "label_id"] == row.label_id
@@ -291,6 +325,260 @@ class TestRevise:
         _, _, session, batch, _ = self._saved(tmp_path)
         with pytest.raises(ValueError, match="not saved in this session"):
             session.revise(batch.items[1].annotation_id, tmp_path / "x.tif")
+
+
+@pytest.mark.unit
+class TestSaveAgain:
+    """``save``, ``flush`` and ``keep``: finishing what a failed attempt left."""
+
+    def start(self, tmp_path):
+        ts, omero = ready_pipeline(tmp_path, n_images=2)
+        session = ts.start_session(batch_size=1)
+        batch = session.next_batch()
+        return ts, omero, session, batch, batch.items[0].annotation_id
+
+    def mask(self, tmp_path, value):
+        path = tmp_path / f"mask{value}.tif"
+        tifffile.imwrite(path, np.full((16, 16), value, np.uint32))
+        return path
+
+    def uploaded(self, omero, ts, unit):
+        table = omero.tables[ts.table_id].set_index("annotation_id")
+        return int(omero.labels[table.loc[unit, "label_id"]].pixels[0, 0])
+
+    def test_what_a_session_kept_is_saved_before_the_next_one(self, tmp_path):
+        """OMERO was away when the session ended; the user starts again in the same
+        window, without opening the set again."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"label": 1}
+        assert session.save(batch, unit, self.mask(tmp_path, 7)) == "failed"
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        assert not omero.labels
+
+        (item,) = ts.start_session(batch_size=1).next_batch().items
+        assert item.annotation_id != unit
+        assert self.uploaded(omero, ts, unit) == 7
+
+    def test_what_still_waits_is_not_overwritten(self, tmp_path):
+        """Nor could it be uploaded before the next session, and the image is drawn
+        again: both are kept."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        omero.fail = {"label": 1}
+        session = ts.start_session(batch_size=1)
+        assert (
+            session.save(session.next_batch(), unit, self.mask(tmp_path, 8))
+            == "revised"
+        )
+        session.finish()
+        ts.reconcile()
+        assert self.uploaded(omero, ts, unit) == 8
+        (kept,) = ts.history.unsaved(unit)
+        assert (ts.history.mask(unit, kept.mask) == 7).all()
+
+    def test_not_while_another_session_of_this_program_goes_on(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        other = ts.start_session(batch_size=1)
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        ts.start_session(batch_size=1).finish()
+        assert not omero.labels
+        other.finish()
+        ts.start_session(batch_size=1)
+        assert self.uploaded(omero, ts, unit) == 7
+
+    @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
+    @pytest.mark.parametrize("second", [1, 2])
+    def test_after_a_failed_commit(self, tmp_path, call, second):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {call: omero.calls.get(call, 0) + 1}
+        assert session.save(batch, unit, self.mask(tmp_path, 1)) == "failed"
+
+        assert session.save(batch, unit, self.mask(tmp_path, second)) == "revised"
+
+        assert self.uploaded(omero, ts, unit) == second
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert session.annotated == 1
+
+    @pytest.mark.parametrize("call", ["label_after", "roi", "roi_after"])
+    def test_after_a_failed_revision(self, tmp_path, call):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        assert session.save(batch, unit, self.mask(tmp_path, 1)) == "revised"
+        omero.fail = {call: omero.calls[call] + 1}
+        if call != "label_after":  # nor can its half upload be deleted at once
+            omero.fail["delete"] = omero.calls.get("delete", 0) + 1
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "failed"
+
+        assert session.save(batch, unit, self.mask(tmp_path, 3)) == "revised"
+
+        assert self.uploaded(omero, ts, unit) == 3
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+    @pytest.mark.parametrize("second", [1, 2])
+    def test_after_a_failed_table_write(self, tmp_path, second):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.save(batch, unit, self.mask(tmp_path, 1))
+
+        session.save(batch, unit, self.mask(tmp_path, second))
+
+        assert self.uploaded(omero, ts, unit) == second
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+    def test_after_table_writes_whose_reply_was_lost(self, tmp_path, monkeypatch):
+        """The table then names this session's upload, not another computer's."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        write, lost = omero.write_rows, [True, False, True, False]
+
+        def write_rows(*args, **kwargs):
+            result = write(*args, **kwargs)
+            if lost.pop(0):
+                raise ConnectionError("no reply")
+            return result
+
+        monkeypatch.setattr(omero, "write_rows", write_rows)
+        for value in (1, 3):  # each time: the write is lost, a newer mask follows
+            with pytest.raises(TableWriteError):
+                session.save(batch, unit, self.mask(tmp_path, value))
+            newer = self.mask(tmp_path, value + 1)
+            assert session.save(batch, unit, newer) == "revised"
+            assert self.uploaded(omero, ts, unit) == value + 1
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+    def test_a_copy_that_could_not_be_moved_away_never_becomes_the_saved_one(
+        self, tmp_path
+    ):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.save(batch, unit, self.mask(tmp_path, 1))
+        omero.fail = {"retire": omero.calls.get("retire", 0) + 1}
+        session.save(batch, unit, self.mask(tmp_path, 2))
+        omero.fail = {"roi_after": omero.calls["roi_after"] + 1}
+        assert session.save(batch, unit, self.mask(tmp_path, 3)) == "failed"
+        assert self.uploaded(omero, ts, unit) == 2
+
+        assert session.save(batch, unit, self.mask(tmp_path, 4)) == "revised"
+
+        assert self.uploaded(omero, ts, unit) == 4
+        # Trying again took the first one away, and with it what the third attempt left.
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+    @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
+    def test_a_unit_excluded_here_then_drawn_in_two_attempts(self, tmp_path, call):
+        """The next batch reads the table in between, which still says excluded."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.exclude(batch, [unit])
+        omero.fail = {call: omero.calls.get(call, 0) + 1}
+        assert session.save(batch, unit, self.mask(tmp_path, 1)) == "failed"
+        session.next_batch()
+
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "revised"
+
+        assert self.uploaded(omero, ts, unit) == 2
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+    def test_the_next_commit_writes_rows_an_earlier_one_could_not(self, tmp_path):
+        ts, omero, session, batch, first = self.start(tmp_path)
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.commit(batch, masks_for(batch))
+        second = session.next_batch()
+        session.commit(second, masks_for(second))
+        table = omero.tables[ts.table_id]
+        assert table["processed"].all() and not table["claimed_by"].any()
+
+    def test_flush_leaves_a_unit_saved_elsewhere_since(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.save(batch, unit, self.mask(tmp_path, 1))
+        table = omero.tables[ts.table_id]
+        at = table.index[table["annotation_id"] == unit][0]
+        table.loc[at, ["processed", "label_id", "session"]] = [True, 999, 7]
+
+        session.flush()
+
+        assert table.loc[at, "label_id"] == 999
+        (kept,) = all_beside(ts.bundle_dir, "conflicts")[unit]
+        assert (tifffile.imread(kept) == 1).all()
+
+    def test_a_correction_while_the_table_file_is_locked(self, tmp_path, monkeypatch):
+        """Another program has tracking_table.csv open for a moment (Excel)."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.save(batch, unit, self.mask(tmp_path, 1))
+        real, locked = ts.save_local_table, [True]
+
+        def save():
+            if locked:
+                locked.pop()
+                raise PermissionError("used by another process")
+            real()
+
+        monkeypatch.setattr(ts, "save_local_table", save)
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "failed"
+        assert session.save(batch, unit, self.mask(tmp_path, 2)) == "revised"
+        assert self.uploaded(omero, ts, unit) == 2
+
+    def test_saved_elsewhere_while_ours_was_uploading(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        real, table = omero.upload_label, omero.tables[ts.table_id]
+
+        def upload(*args, **fields):
+            at = table.index[table["annotation_id"] == unit][0]
+            table.loc[at, ["processed", "label_id", "session"]] = [True, 999, 7]
+            return real(*args, **fields)
+
+        omero.upload_label = upload
+        assert session.save(batch, unit, self.mask(tmp_path, 1)) == "conflict"
+
+        at = table.index[table["annotation_id"] == unit][0]
+        assert table.loc[at, "label_id"] == 999
+        assert omero.uploads_per_tag() == {}  # ours is not left beside theirs
+        (kept,) = all_beside(ts.bundle_dir, "conflicts")[unit]
+        assert (tifffile.imread(kept) == 1).all()
+        assert session.annotated == 0
+
+    def test_the_last_table_row_is_written_at_the_end(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.save(batch, unit, self.mask(tmp_path, 1))
+        session.finish()
+        assert self.uploaded(omero, ts, unit) == 1
+
+    def test_kept_masks_are_uploaded_when_the_set_is_opened(self, tmp_path):
+        config, source, omero = omero_set(tmp_path, n_images=2)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        session = ts.start_session()
+        batch = session.next_batch()
+        one, two = (i.annotation_id for i in batch.items)
+        session.save(batch, one, self.mask(tmp_path, 1))
+        correction = session.keep(one, self.mask(tmp_path, 2))
+        session.keep(two, self.mask(tmp_path, 3), segmented_with="cellpose")
+        session.finish()
+
+        again = reopen(ts, source, omero)
+
+        assert self.uploaded(omero, ts, one) == 2
+        assert not correction.exists()
+        assert self.uploaded(omero, ts, two) == 3
+        row = next(r for r in again.rows if r.annotation_id == two)
+        assert (row.session, row.segmented_with) == (session.session, "cellpose")
+
+    def test_an_image_that_cannot_be_read_comes_last(self, tmp_path):
+        config, source, omero = omero_set(tmp_path, n_images=3)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        session = ts.start_session(batch_size=1)
+        lost = ts.rows[0]
+        pixels = source.arrays.pop(lost.image_id)
+        with pytest.raises(LookupError) as error:
+            session.next_batch()
+        assert lost.image_name in error.value.__notes__[0]
+        source.arrays[lost.image_id] = pixels
+        order = [session.next_batch().items[0].annotation_id for _ in range(3)]
+        assert order[-1] == lost.annotation_id
 
 
 def local_rows(ts):
@@ -446,7 +734,7 @@ class TestExclude:
 
         assert row.excluded and row.label_id is None
         assert not mask_path(pipeline.bundle_dir, row.annotation_id).exists()
-        reported = [e for e in events if getattr(e, "action", "") == "excluded"]
+        reported = [e for e in events if getattr(e, "action", "") == "duplicate"]
         if delete_fails:
             assert len(omero.labels) == 1 and len(reported) == 1
         else:
@@ -569,6 +857,16 @@ def annotated_set(tmp_path, n_images=2, storage="omero"):
     return ts, source, omero
 
 
+def masks_of(batch):
+    """The saved masks of a review batch, as they are."""
+    result = {}
+    for item in batch.items:
+        path = batch.mask_dir / f"{item.annotation_id}.tif"
+        tifffile.imwrite(path, item.initial_mask)
+        result[item.annotation_id] = path
+    return result
+
+
 @pytest.mark.unit
 class TestReview:
     def test_annotated_units_come_with_their_saved_masks(self, tmp_path):
@@ -597,6 +895,34 @@ class TestReview:
         )
         assert (omero.tables[ts.table_id]["claimed_by"] == "").all()
 
+    def test_looking_at_outlines_is_recorded_for_everybody(self, tmp_path):
+        ts, _, omero = annotated_set(tmp_path)
+        first, second = ts.rows
+        ts.review(ScriptedAnnotator(image_mask), ids=[first.annotation_id])
+        ts.review(
+            ScriptedAnnotator(image_mask, review_fn=edited), ids=[second.annotation_id]
+        )
+        assert omero.checked(ts.table_id) == {first.annotation_id}
+
+    def test_what_was_checked_outlives_a_config_that_got_lost(self, tmp_path):
+        """Another computer read the config before this one and wrote after it."""
+        ts, _, omero = annotated_set(tmp_path)
+        without = omero.config_text[ts.table_id]
+        session = ts.start_session(review=True)
+        batch = session.next_batch()
+        session.commit(batch, masks_of(batch))
+
+        replace = omero.replace_config
+
+        def overwritten(conn, table_id, *args):
+            replace(conn, table_id, *args)
+            omero.config_text[table_id] = without
+            omero.replace_config = replace
+
+        omero.replace_config = overwritten
+        session.finish()
+        assert len(omero.checked(ts.table_id)) == 2
+
     def test_same_labels_in_a_wider_type_are_unchanged(self, tmp_path):
         # micro-SAM writes masks as uint32; the saved ones here are uint16.
         ts, _, omero = annotated_set(tmp_path)
@@ -621,7 +947,7 @@ class TestReview:
         table = omero.tables[ts.table_id].set_index("annotation_id")
         for row in ts.rows:
             assert (row.label_id, row.roi_id) != old[row.annotation_id]
-            assert old[row.annotation_id][0] not in omero.labels  # deleted
+            assert old[row.annotation_id][0] not in omero.on_images
             mask = mask_path(ts.bundle_dir, row.annotation_id)
             assert tifffile.imread(mask)[0, 0] == 0
             assert table.loc[row.annotation_id, "mask_digest"] == file_digest(mask)
@@ -641,8 +967,8 @@ class TestReview:
         assert (row.label_id, row.roi_id, row.mask_digest) == before
         assert np.array_equal(tifffile.imread(mask), saved)
         assert omero.uploads_per_tag() == {ts.upload_tag(row.annotation_id): (1, 1)}
-        kept = list((ts.bundle_dir / "annotation_output" / "conflicts").iterdir())
-        assert len(kept) == 1 and tifffile.imread(kept[0])[0, 0] == 0
+        (kept,) = all_beside(ts.bundle_dir, "unsaved")[row.annotation_id]
+        assert tifffile.imread(kept)[0, 0] == 0
         assert not list(mask.parent.glob("*.previous.tif"))
 
     def test_ids_limit_the_review(self, tmp_path):
@@ -685,3 +1011,36 @@ class TestReview:
         for row in ts.rows:
             mask = mask_path(ts.bundle_dir, row.annotation_id)
             assert row.mask_digest == file_digest(mask)
+
+
+@pytest.mark.unit
+class TestObjectCount:
+    def test_n_objects_is_set_on_commit(self, tmp_path):
+        ts, _ = ready_pipeline(tmp_path, n_images=1)
+        session = ts.start_session()
+        batch = session.next_batch()
+        path = batch.mask_dir / "seg_00000.tif"
+        batch.mask_dir.mkdir(parents=True, exist_ok=True)
+        mask = np.zeros((16, 16), np.uint32)
+        mask[:4, :4], mask[8:, 8:], mask[0, 15] = 3, 7, 9
+        tifffile.imwrite(path, mask)
+        session.commit(batch, {batch.items[0].annotation_id: path})
+        assert ts.rows[0].n_objects == 3
+
+    def test_n_objects_follows_a_review(self, tmp_path):
+        ts, _, _ = annotated_set(tmp_path, n_images=1)
+
+        def three_then_two(pixels, initial):
+            out = np.zeros(np.asarray(initial).shape, np.uint32)
+            out[:4, :4], out[8:, 8:] = 1, 2
+            return out
+
+        ts.review(ScriptedAnnotator(image_mask, review_fn=three_then_two))
+        assert ts.rows[0].n_objects == 2
+
+    def test_excluded_unit_has_no_count(self, tmp_path):
+        ts, _ = ready_pipeline(tmp_path, n_images=1)
+        session = ts.start_session()
+        batch = session.next_batch()
+        session.exclude(batch, [batch.items[0].annotation_id])
+        assert ts.rows[0].n_objects is None

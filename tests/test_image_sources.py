@@ -114,6 +114,21 @@ class TestOmeroImageSource:
         image = make_omero_image(self.planes, pixels_type=omero_type)
         assert self.source.metadata(image).dtype == numpy_name
 
+    @pytest.mark.parametrize(
+        ("unit", "size"), [("NANOMETER", 0.65), ("MICROMETER", 650), ("PIXEL", None)]
+    )
+    def test_pixel_size_in_micrometres(self, unit, size):
+        omero_model = pytest.importorskip("omero.model")
+        from omero.model.enums import UnitsLength
+
+        stored = omero_model.LengthI(650, getattr(UnitsLength, unit))
+        self.image.getPixelSizeX = lambda units: omero_model.LengthI(
+            stored, getattr(UnitsLength, units)
+        )
+        self.image.getPixelSizeZ = lambda units: None
+        found = self.source.metadata(self.image).pixel_size
+        assert (found[0], found[2]) == (None, size)
+
     def test_read_plane_full(self):
         plane = self.source.read_plane(self.image, t=1, c=2, z=3)
         np.testing.assert_array_equal(plane, self.planes[1, 2, 3])
@@ -291,6 +306,33 @@ class TestZarrImageSource:
             40,
         )
 
+    def test_pixel_size_and_channels_as_the_store_says(self, tmp_path):
+        import zarr
+        from ome_zarr.format import FormatV04
+        from ome_zarr.writer import write_image
+
+        group = zarr.open_group(str(tmp_path / "a.zarr"), mode="w", zarr_format=2)
+        write_image(
+            np.zeros((2, 3, 64, 64), np.uint16),
+            group,
+            fmt=FormatV04(),
+            scale_factors=(2,),
+            axes=[
+                {"name": "c", "type": "channel"},
+                {"name": "z", "type": "space"},  # no unit: unknown, not 1 um
+                {"name": "y", "type": "space", "unit": "nanometer"},
+                {"name": "x", "type": "space", "unit": "micrometer"},
+            ],
+            coordinate_transformations=[
+                [{"type": "scale", "scale": [1, 2, 325 * f, 0.325 * f]}] for f in (1, 2)
+            ],
+            metadata={"omero": {"channels": [{"label": "DAPI"}, {"label": "GFP"}]}},
+        )
+        for level, size in ((0, 0.325), (1, 0.65)):
+            source = self.Source(level=level)
+            image = source.get_image(str(tmp_path / "a.zarr"))
+            assert source.metadata(image).pixel_size == (None, size, size)
+
     def test_read_plane_cyx(self):
         image = self.source.get_image(self.s["img04"])
         np.testing.assert_array_equal(
@@ -404,3 +446,29 @@ class TestZarrRemote:
         assert [u.category for u in units].count("validation") == 1
         assert {u.well for u in units} <= {"A1", "B2", "C3", "D4"}
         assert all(0 <= u.timepoint < 93 for u in units)  # one random frame each
+
+
+@pytest.mark.unit
+class TestProject:
+    def test_focus_picks_the_sharp_slice(self):
+        from omero_annotate_ai.sources import project
+
+        sharp = np.indices((32, 32)).sum(0) % 2 * 1000
+        volume = np.stack(
+            [np.full((32, 32), 500), sharp, np.full((32, 32), 500)]
+        ).astype(np.uint16)
+        assert np.array_equal(project(volume, "focus"), volume[1])
+
+    def test_max_and_min_keep_the_data_type(self):
+        from omero_annotate_ai.sources import project
+
+        volume = np.stack([np.full((4, 4), v, np.uint16) for v in (1, 5, 3)])
+        assert project(volume, "max").dtype == np.uint16
+        assert (project(volume, "max") == 5).all()
+        assert (project(volume, "min") == 1).all()
+
+    def test_unknown_projection_is_refused(self):
+        from omero_annotate_ai.sources import project
+
+        with pytest.raises(ValueError, match="mean"):
+            project(np.zeros((2, 4, 4)), "mean")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omero-annotate-ai"
-version = "0.6.1"
+version = "0.7.0.dev0"
 description = "OMERO integration for AI-powered image annotation and segmentation workflows"
 readme = "README.md"
 license = "GPL-2.0-or-later"
@@ -45,6 +45,8 @@ dependencies = [
     "ezomero>=3.1.0",
     "opencv-python-headless",  # no Qt plugins: the full wheel breaks napari on Linux
     "tifffile",
+    "scipy",
+    "pillow",
     "bioimage-annotation-schema>=0.1,<0.2",  # a 0.x minor may change fields
 ]
 
@@ -58,11 +60,26 @@ notebooks = [
 microsam = [
     "micro-sam>=2.0",  # brings napari; pixi takes micro_sam from conda-forge instead
 ]
+cellpose = [
+    "cellpose>=4",
+]
+biapy = [
+    "biapy>=3.6",
+]
 # Experimental napari plugin; pinned to the micro-SAM minor version whose annotator
 # internals it drives (see napari_plugin/_controller.py).
 napari = [
     "micro-sam>=2.0,<2.1",
     "qtpy>=2.4",
+]
+# The desktop app (``omero-annotate``). Models run in their own environments, made by
+# the installer, so the app itself needs no PyTorch.
+app = [
+    "napari[pyqt6]>=0.10,<0.11",
+    "qtpy>=2.4",
+    "appose>=0.12,<0.13",
+    "psutil",
+    "scikit-image",
 ]
 # The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
 # dependencies given by URL. Install it from git next to this package; see the docs.
@@ -86,6 +103,12 @@ all = [
     "omero-annotate-ai[notebooks,microsam,zarr,provenance]",
 ]
 
+[project.scripts]
+omero-annotate-ai = "omero_annotate_ai.cli:main"
+
+[project.gui-scripts]
+omero-annotate = "omero_annotate_ai.app.__main__:main"
+
 [project.entry-points."napari.manifest"]
 omero-annotate-ai = "omero_annotate_ai.napari_plugin:napari.yaml"
 
@@ -101,7 +124,7 @@ where = ["src"]
 include = ["omero_annotate_ai*"]
 
 [tool.setuptools.package-data]
-omero_annotate_ai = ["py.typed", "napari_plugin/napari.yaml"]
+omero_annotate_ai = ["py.typed", "COMMIT", "napari_plugin/napari.yaml", "app/assets/*"]
 
 [tool.ruff]
 line-length = 88
@@ -122,11 +145,14 @@ max-line-length = 100
 # Widgets show status by printing into ipywidgets Output areas; CLI scripts print.
 "src/omero_annotate_ai/widgets/**" = ["T201"]
 ".github/scripts/**" = ["T201"]
+# Developer tools (spike, screenshots) and the installer report on the terminal.
+"tools/**" = ["T201"]
+"installer/**" = ["T201"]
 # legacy, rewritten in 0.5.0 core PRs
 "src/omero_annotate_ai/omero/omero_functions.py" = ["T20", "BLE", "PTH", "E501", "SIM", "RET", "B"]
 
 [tool.pyright]
-include = ["src/omero_annotate_ai"]
+include = ["src/omero_annotate_ai", "tools"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"
@@ -143,10 +169,10 @@ strict = [
     "src/omero_annotate_ai/errors.py",
     "src/omero_annotate_ai/events.py",
     "src/omero_annotate_ai/session.py",
+    "src/omero_annotate_ai/history.py",
     "src/omero_annotate_ai/reconcile.py",
     "src/omero_annotate_ai/claims.py",
     "src/omero_annotate_ai/provenance.py",
-    "src/omero_annotate_ai/crate.py",
     "src/omero_annotate_ai/forms.py",
 ]
 
@@ -162,6 +188,7 @@ markers = [
     "docker: needs the Docker test OMERO (tests/docker-compose.yml)",
     "slow: takes longer than a few seconds",
     "napari: needs napari and a Qt binding (runs headless)",
+    "canvas: needs OpenGL (napari's canvas); run under xvfb with test-canvas",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",
@@ -251,9 +278,11 @@ omero-annotate-ai = { path = ".", editable = true }
 [tool.pixi.tasks]
 # Testing
 test = {cmd = "pytest tests/ -v"}
-test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or napari)\""}
+test-unit = {cmd = "pytest tests/ -v -m \"not (omero or integration or docker or napari or canvas)\""}
 # Qt/napari dock tests (headless); CI runs them on Linux only. Run them locally too.
-test-gui = {cmd = "pytest tests/ -v -m napari"}
+test-gui = {cmd = "pytest tests/ -v -m \"napari and not canvas\""}
+# The app's canvas (napari's vispy canvas) needs OpenGL: a virtual X display on Linux.
+test-canvas = {cmd = "xvfb-run -a pytest tests/ -v -m \"canvas and not docker\"", env = { QT_QPA_PLATFORM = "xcb" }}
 test-cov = { cmd = "pytest tests/ --cov=omero_annotate_ai --cov-report=xml" }
 
 # Git hooks (run once per clone): ruff + nbstripout on commit, and the nbstripout git

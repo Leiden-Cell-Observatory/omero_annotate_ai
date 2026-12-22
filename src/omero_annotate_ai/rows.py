@@ -7,17 +7,24 @@ between a :class:`Row` and a table row, used for both.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
-from collections.abc import Callable, Iterable, Sequence
+import re
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import datetime
-from typing import Any, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
+from .errors import UnsupportedTableError
 from .planning import ImageIdentity, Unit
 from .sources.uri import omero_uri
+
+if TYPE_CHECKING:
+    from .core.annotation_config import AnnotationConfig
 
 Category = Literal["training", "validation", "test"]
 SPLIT_CATEGORIES: tuple[Category, ...] = ("training", "validation", "test")
@@ -27,6 +34,9 @@ OMERO_ID_UNSET = 0
 
 EXCLUDED = "excluded"
 """``annotation_type`` of a unit the annotator excluded (see :attr:`Row.excluded`)."""
+
+EXTERNAL_TOOL = "external tool"
+"""Session tool recorded when nobody said which tool made the masks."""
 
 
 class Row(BaseModel):
@@ -56,6 +66,12 @@ class Row(BaseModel):
     patch_y: int = 0
     patch_width: int = 0
     patch_height: int = 0
+    projection: str = Field(
+        default="",
+        description="max, min or focus: the slices z_start..z_end projected to one "
+        "plane ('' for a plane or volume); z_slice is then -1, or for focus the slice "
+        "chosen when the image was first read",
+    )
 
     # State
     processed: bool = False
@@ -77,6 +93,9 @@ class Row(BaseModel):
     segmented_with: str | None = Field(
         default=None,
         description="Model and parameters that proposed the mask (pre-segmentation)",
+    )
+    n_objects: int | None = Field(
+        default=None, description="Objects (distinct labels) in the saved mask"
     )
     claimed_by: str = Field(
         default="",
@@ -120,6 +139,7 @@ class Row(BaseModel):
             patch_y=y,
             patch_width=width,
             patch_height=height,
+            projection=unit.projection,
         )
 
     def unit(self) -> Unit:
@@ -148,15 +168,22 @@ class Row(BaseModel):
             channel=self.channel,
             is_volumetric=self.is_volumetric,
             patch=patch,
+            projection=self.projection,
+            focus_z=self.z_slice if self.projection else -1,
         )
 
-    def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
-        """Mark the unit annotated, keeping its first annotation time."""
-        now = datetime.now().isoformat()
-        self.processed = True
-        self.annotation_updated_at = now
+    def stamp(self, time: str | None = None) -> None:
+        """Set the unit's annotation time (to now), keeping its first one."""
+        self.annotation_updated_at = time or datetime.now().astimezone().isoformat()
         if self.annotation_created_at is None:
-            self.annotation_created_at = now
+            self.annotation_created_at = self.annotation_updated_at
+
+    def mark_processed(
+        self, annotation_type: str = "segmentation_mask", time: str | None = None
+    ) -> None:
+        """Mark the unit annotated, at ``time`` (now)."""
+        self.stamp(time)
+        self.processed = True
         self.annotation_type = annotation_type
 
     @property
@@ -167,12 +194,14 @@ class Row(BaseModel):
         """
         return self.processed and self.annotation_type == EXCLUDED
 
-    def mark_excluded(self, session: int) -> None:
-        """Mark the unit excluded by ``session``: done, without mask, uploads or claim."""
-        self.mark_processed(annotation_type=EXCLUDED)
+    def mark_excluded(self, session: int, time: str | None = None) -> None:
+        """Mark the unit excluded by ``session``, at ``time`` (now): done, without mask,
+        uploads or claim."""
+        self.mark_processed(EXCLUDED, time)
         self.session = session
         self.label_id = self.roi_id = None
         self.mask_digest = self.mask_iscc = None
+        self.n_objects = None
         self.error = None
         self.claimed_by = self.claimed_at = ""
 
@@ -216,6 +245,8 @@ COLUMNS: tuple[str, ...] = (
     "segmented_with",
     "claimed_by",
     "claimed_at",
+    "projection",
+    "n_objects",
 )
 _INT_COLUMNS = (
     "image_id",
@@ -230,6 +261,7 @@ _INT_COLUMNS = (
     "z_length",
     "level",
     "session",
+    "n_objects",
 )
 _BOOL_COLUMNS = ("processed", "is_patch", "is_volumetric")
 
@@ -251,7 +283,7 @@ def _int(row: Any, key: str, default: int) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return default
 
 
@@ -276,9 +308,13 @@ def _id(value: Any) -> int | None:
         return None
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return None if parsed in (OMERO_ID_UNSET, -1) else parsed
+
+
+def _count(value: int) -> int | None:
+    return None if value < 0 else value
 
 
 def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
@@ -318,9 +354,12 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
             "mask_digest": r.mask_digest or "",
             "input_iscc": r.input_iscc or "",
             "mask_iscc": r.mask_iscc or "",
-            "segmented_with": r.segmented_with or "",
+            # Cut to the column's width: many models on one image must not stop a save.
+            "segmented_with": (r.segmented_with or "")[:512],
             "claimed_by": r.claimed_by,
             "claimed_at": r.claimed_at,
+            "projection": r.projection,
+            "n_objects": -1 if r.n_objects is None else r.n_objects,
             **({"error": r.error or ""} if local else {}),
         }
         for r in rows
@@ -335,12 +374,44 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
     return frame
 
 
+def new_table_frame(rows: Sequence[Row]) -> pd.DataFrame:
+    """``rows`` as the first content of a set's OMERO table, which fixes its columns.
+
+    omero-annotate-ai 0.6 cannot save to a table holding a column it does not know.
+    It refuses projected sets (their config has a key it does not know), so only
+    their tables get the newer columns; every other set stays usable from both. The
+    object counts of those sets are kept in ``tracking_table.csv``.
+    """
+    frame = rows_to_frame(rows)
+    if any(r.projection for r in rows):
+        return frame
+    return frame.drop(columns=["projection", "n_objects"])
+
+
+UNIT_ID = re.compile("[A-Za-z0-9_-]+")
+"""What a unit's id can look like: it becomes a file name."""
+
+
+def _checked_id(row: Any) -> str:
+    """The unit's id: it becomes a file name, and everybody in an OMERO group can
+    write the table, so it must not lead out of the set's folder."""
+    found = _str(row, "annotation_id")
+    if not UNIT_ID.fullmatch(found):
+        raise UnsupportedTableError(
+            f"This training set is not opened: its table names an image {found[:60]!r}, "
+            "which could write files outside the set's folder. Ask the owner of the "
+            "set who changed its table."
+        )
+    return found
+
+
 def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
     """The rows of a tracking table (OMERO or CSV).
 
     Raises:
         ValueError: The table has no ``annotation_id`` column (tables written before
             0.5.0 are not supported).
+        UnsupportedTableError: An ``annotation_id`` cannot be a file name.
     """
     if frame is None or len(frame) == 0:
         return []
@@ -357,7 +428,7 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 image_id=_id(row.get("image_id")),
                 image_uri=_str(row, "image_uri"),
                 image_name=_str(row, "image_name"),
-                annotation_id=_str(row, "annotation_id"),
+                annotation_id=_checked_id(row),
                 level=_int(row, "level", 0),
                 well=_str(row, "well"),
                 field=_str(row, "field"),
@@ -390,23 +461,32 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 segmented_with=_str(row, "segmented_with") or None,
                 claimed_by=_str(row, "claimed_by"),
                 claimed_at=_str(row, "claimed_at"),
+                projection=_str(row, "projection"),
+                n_objects=_count(_int(row, "n_objects", -1)),
                 error=_str(row, "error") or None,
             )
         )
     return rows
 
 
-def keep_local_codes(row: Row, local: Row | None) -> None:
-    """Keep the ISCC codes and ``segmented_with`` of ``local`` that ``row`` (from
-    the table) lacks.
+def read_rows(path: Path) -> list[Row]:
+    """The rows of a ``tracking_table.csv``."""
+    return rows_from_frame(pd.read_csv(path, keep_default_na=False))
 
-    A table made before the ISCC columns existed (0.5.0) returns rows without
-    codes, and an older one lacks ``segmented_with``; the local CSV still
-    has them. A value is kept only while the pixel digest it belongs to is
-    unchanged.
+
+def keep_local_values(row: Row, local: Row | None) -> None:
+    """Keep what ``local`` knows and ``row`` (from the table) lacks: ISCC codes,
+    ``segmented_with``, the object count and the slice chosen for ``focus``.
+
+    A table may lack a column (see :func:`new_table_frame`; 0.5.0 had no ISCC
+    codes, an older one lacks ``segmented_with``); the local CSV still has the
+    values. A value is kept only while the pixel digest it belongs to is
+    unchanged. A chosen slice reaches the table with the unit's mask.
     """
     if local is None:
         return
+    if row.projection and row.z_slice < 0:
+        row.z_slice = local.z_slice
     if (
         not row.input_iscc
         and local.input_iscc
@@ -421,6 +501,8 @@ def keep_local_codes(row: Row, local: Row | None) -> None:
         and row.mask_digest == local.mask_digest
     ):
         row.segmented_with = local.segmented_with
+    if row.n_objects is None and row.mask_digest == local.mask_digest:
+        row.n_objects = local.n_objects
 
 
 # --- Reports --------------------------------------------------------------------
@@ -451,6 +533,12 @@ def _split_level(rows: Iterable[Row], key: Callable[[Row], str]) -> dict[str, An
         },
         "spanning_splits": sorted(k for k, s in splits.items() if len(s) > 1),
     }
+
+
+def unit_noun(rows: Sequence[Row]) -> str:
+    """What to call a unit: "image", or "part" when an image has several (timepoints,
+    slices or patches), so nobody takes their number for that of the images."""
+    return "part" if len({r.image_uri for r in rows}) < len(rows) else "image"
 
 
 def split_report(
@@ -531,3 +619,75 @@ def split_summary(report: dict[str, Any]) -> str:
     if report["split_rationale"]:
         parts.append(f"Rationale: {report['split_rationale'].rstrip('.')}.")
     return " ".join(parts)
+
+
+# --- Who did what ---------------------------------------------------------------
+
+
+UNKNOWN = "unknown"
+"""Who drew a unit whose session is not in the config."""
+
+
+def as_moment(text: datetime | str | None) -> datetime | None:
+    """A stored time with its zone (stored without one: this computer's)."""
+    if not text:
+        return None
+    try:
+        return (
+            text if isinstance(text, datetime) else datetime.fromisoformat(text)
+        ).astimezone()
+    except (ValueError, OverflowError):
+        return None
+
+
+def natural(name: str) -> list[tuple[int, float, str]]:
+    """Sort key that compares the numbers in a name as numbers (B2 before B10)."""
+    parts = re.split(r"(\d+(?:\.\d+)?)", name.lower())
+    return [(0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts)]
+
+
+def blind_order(rows: Iterable[Row], seed: int | None) -> list[Row]:
+    """The rows in a random order that is the same on every computer, and says nothing
+    about their wells."""
+
+    def key(row: Row) -> bytes:
+        return hashlib.sha256(f"{seed}:{row.annotation_id}".encode()).digest()
+
+    return sorted(rows, key=key)
+
+
+def checked_by_person(
+    config: AnnotationConfig, looked_at: Collection[str]
+) -> Callable[[Row], bool]:
+    """Whether a person has seen a row's outlines: drew or corrected them (the row's
+    session names no other tool), or looked at them and left them as they were (it is
+    among ``looked_at``, see :meth:`~omero_annotate_ai.history.History.checked`)."""
+    over_all = "outlined_in" in config.own_extension()
+    sessions = {s.id: s for s in config.sessions}
+
+    def checked(row: Row) -> bool:
+        if row.annotation_id in looked_at:
+            return True
+        session = sessions.get(row.session)
+        if session is None:
+            return False
+        if session.tool is None:
+            return True
+        # A run on all images copies the hand outlines in without naming a tool.
+        return over_all and session.tool == EXTERNAL_TOOL
+
+    return checked
+
+
+def unchecked(
+    rows: Iterable[Row], config: AnnotationConfig, looked_at: Collection[str]
+) -> list[Row]:
+    """The rows outlined by another program that no person has looked at (see
+    :func:`checked_by_person`)."""
+    checked = checked_by_person(config, looked_at)
+    tools = {s.id for s in config.sessions if s.tool is not None}
+    return [
+        r
+        for r in rows
+        if r.processed and not r.excluded and r.session in tools and not checked(r)
+    ]

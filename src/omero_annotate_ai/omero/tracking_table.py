@@ -18,12 +18,19 @@ does not store that column.
 """
 
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 from typing import Any
 
 import pandas as pd
 
 from ..errors import TableValueTooLongError, UnsupportedTableError
-from ._untyped import NSBULKANNOTATIONS, omero_grid, omero_model, omero_rtypes
+from ._untyped import (
+    NSBULKANNOTATIONS,
+    omero_grid,
+    omero_model,
+    omero_rtypes,
+    omero_sys,
+)
 
 rstring = omero_rtypes.rstring
 
@@ -49,6 +56,14 @@ STRING_WIDTHS: dict[str, int] = {
     "segmented_with": 512,
     "claimed_by": 160,
     "claimed_at": 40,
+    "projection": 16,
+    # The columns of a set's history
+    "time": 64,
+    "who": 128,
+    "action": 16,
+    "mask": 64,
+    "made_with": 512,
+    "tool": 128,
 }
 DEFAULT_STRING_WIDTH = 256
 
@@ -86,6 +101,11 @@ def tag_prefix(table_id: int) -> str:
 def config_file_name(table_id: int) -> str:
     """File name of the one config YAML a training set keeps on OMERO."""
     return f"annotation_config_table_{int(table_id)}.yaml"
+
+
+def candidates_file_name(table_id: int) -> str:
+    """File name of the list of images a training set was chosen from."""
+    return f"candidates_table_{int(table_id)}.csv"
 
 
 # -----------------------------------------------------------------------------
@@ -216,14 +236,17 @@ def check_supported(conn, table_id: int):
 
 
 def _open(conn, table_id: int):
-    file_ann = check_supported(conn, table_id)
+    return _open_file(conn, table_id, check_supported(conn, table_id))
+
+
+def _open_file(conn, table_id: int, file_ann):
     resources = conn.c.sf.sharedResources()
     file_id = file_ann.getFile().getId()
     table = resources.openTable(
         omero_model.OriginalFileI(int(file_id), False), conn.SERVICE_OPTS
     )
     if table is None:
-        raise ValueError(f"Could not open tracking table {table_id}")
+        raise ValueError(f"Could not open table {table_id}")
     return table
 
 
@@ -251,7 +274,6 @@ def create_table(
     Returns:
         The table's FileAnnotation ID, which identifies the training set.
     """
-    _require_omero()
     from .omero_functions import link_table_to_containers
 
     container_ids = [int(c) for c in container_ids if c]
@@ -259,6 +281,15 @@ def create_table(
         raise ValueError("A tracking table needs at least one container")
     if KEY_COLUMN not in df.columns:
         raise ValueError(f"Tracking table rows need an '{KEY_COLUMN}' column")
+    table_id = new_table(conn, df, title, NSBULKANNOTATIONS, TABLE_MARKER)
+    link_table_to_containers(conn, table_id, container_type, container_ids)
+    return table_id
+
+
+def new_table(conn, df: pd.DataFrame, title: str, ns: str, description: str) -> int:
+    """A table holding ``df``, not linked to anything yet; returns the ID of its
+    FileAnnotation, which gets ``ns`` and ``description``."""
+    _require_omero()
     check_string_lengths(df)
 
     columns = build_columns(df)
@@ -274,21 +305,43 @@ def create_table(
         table.close()
 
     file_ann = omero_model.FileAnnotationI()
-    file_ann.setNs(rstring(NSBULKANNOTATIONS))
-    file_ann.setDescription(rstring(TABLE_MARKER))
+    file_ann.setNs(rstring(ns))
+    file_ann.setDescription(rstring(description))
     # Reference the file unloaded: the table service already wrote it, and
     # saving the loaded copy again raises an OptimisticLockException.
     file_ann.setFile(omero_model.OriginalFileI(original_file.getId().getValue(), False))
     file_ann = conn.getUpdateService().saveAndReturnObject(file_ann, conn.SERVICE_OPTS)
-    table_id = file_ann.getId().getValue()
-
-    link_table_to_containers(conn, table_id, container_type, container_ids)
-    return table_id
+    return file_ann.getId().getValue()
 
 
 def read_table(conn, table_id: int) -> pd.DataFrame:
     """All rows of a tracking table, with link columns named image_id / roi_id."""
-    table = _open(conn, table_id)
+    return _read_all(_open(conn, table_id))
+
+
+def read_any_table(conn, table_id: int, most_bytes: int) -> pd.DataFrame:
+    """All rows of a table that is not a tracking table; ``ValueError`` when they take
+    more than ``most_bytes`` (anybody in the group can have written them)."""
+    table = _open_file(conn, table_id, _file_annotation(conn, table_id))
+    size = table.getNumberOfRows() * sum(
+        getattr(h, "size", 8) for h in table.getHeaders()
+    )
+    if size > most_bytes:
+        table.close()
+        raise ValueError(f"Table {table_id} holds {size} bytes and is not read")
+    return _read_all(table)
+
+
+def append_rows(conn, table_id: int, df: pd.DataFrame) -> None:
+    """Add rows to the end of a table that is not a tracking table."""
+    table = _open_file(conn, table_id, _file_annotation(conn, table_id))
+    try:
+        table.addData(_fill_columns(table.getHeaders(), df))
+    finally:
+        table.close()
+
+
+def _read_all(table) -> pd.DataFrame:
     try:
         headers = table.getHeaders()
         n_rows = table.getNumberOfRows()
@@ -448,3 +501,29 @@ def update_table_cells(
         fresh.rowNumbers = [rows[i] for i in keep]
     table.update(fresh)
     return changed
+
+
+def find_tables(conn, limit: int = 200) -> list[tuple[int, str, str]]:
+    """Every tracking table the user can see in the current group, newest first.
+
+    Returns ``(table id, file name, created)`` with ``created`` an ISO time.
+    Read-only, one query: no container needs to be picked first.
+    """
+    params = omero_sys.ParametersI()
+    params.addString("ns", NSBULKANNOTATIONS)
+    params.addString("marker", f"%{TABLE_MARKER}%")
+    params.page(0, limit)
+    found = conn.getQueryService().findAllByQuery(
+        "select a from FileAnnotation a join fetch a.file "
+        "join fetch a.details.creationEvent "
+        "where a.ns = :ns and a.description like :marker "
+        "order by a.details.creationEvent.time desc",
+        params,
+        conn.SERVICE_OPTS,
+    )
+    tables = []
+    for ann in found:
+        millis = ann.details.creationEvent.time.val
+        created = datetime.fromtimestamp(millis / 1000, tz=UTC).isoformat()
+        tables.append((ann.id.val, ann.file.name.val, created))
+    return tables

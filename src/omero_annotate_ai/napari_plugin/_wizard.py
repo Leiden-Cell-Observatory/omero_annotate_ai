@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """The dock's wizard pieces: find data on OMERO, and the "New training set" form.
 
 The logic behind them (search, channel rows, well filters, form -> config) is in
@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -95,17 +96,23 @@ class ContainerBrowser(QWidget):
     """Group, owner, container type, search, *Go to ID* and the containers.
 
     ``picked`` is emitted when the picked containers change (not on filtering).
+    ``wide`` puts two fields on a line, for windows with room beside but not below.
     """
 
     picked = Signal()
 
-    def __init__(self, run_io: RunIO, *, multiple: bool = True) -> None:
+    def __init__(
+        self, run_io: RunIO, *, multiple: bool = True, wide: bool = False
+    ) -> None:
         super().__init__()
         self._run_io = run_io
         self._conn: Any = None
         self._all: list[tuple[str, int]] = []
         self._picks: list[int] = []
         self._quiet = False
+        self._asked = 0
+        self.first_group: int | None = None
+        """The group the connection worked in when it was given to the browser."""
 
         self.group = combo()
         self.owner = combo()
@@ -131,16 +138,24 @@ class ContainerBrowser(QWidget):
 
         form = QFormLayout(self)
         form.setContentsMargins(0, 0, 0, 0)
-        form.addRow("Group", self.group)
-        form.addRow("Owner", self.owner)
-        form.addRow("Type", self.container_type)
-        form.addRow("Search", hbox(self.search, self.find))
+        search = hbox(self.search, self.find)
+        if wide:
+            owner = QLabel("Owner")
+            owner.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+            form.addRow("Group", hbox(self.group, owner, self.owner))
+            form.addRow("Type", hbox(self.container_type, search))
+        else:
+            form.addRow("Group", self.group)
+            form.addRow("Owner", self.owner)
+            form.addRow("Type", self.container_type)
+            form.addRow("Search", search)
         form.addRow(self.count)
         form.addRow(self.list)
-        if multiple:
-            form.addRow(
-                _muted("Ctrl/Shift-click to pick several for one training set.")
-            )
+        several = "Ctrl/Shift-click to pick several for one training set."
+        if multiple and wide:
+            self.list.setToolTip(several)
+        elif multiple:
+            form.addRow(_muted(several))
         form.addRow(self.picked_info)
 
         self.group.activated.connect(lambda _: self._on_group())
@@ -170,6 +185,7 @@ class ContainerBrowser(QWidget):
     def set_connection(self, conn: Any) -> None:
         """Read the groups, owners and the user's containers of the current type."""
         self._conn, self._picks, self._all = conn, [], []
+        self.first_group, asked = None, self._ask()
         self._show()
         if conn is None:
             return
@@ -186,6 +202,7 @@ class ContainerBrowser(QWidget):
 
         def show(result: tuple) -> None:
             groups, current, me, members, containers = result
+            self.first_group = current
             self._quiet = True
             self.group.clear()
             for name, gid in groups:
@@ -193,6 +210,9 @@ class ContainerBrowser(QWidget):
             self.group.setCurrentIndex(self.group.findData(current))
             self._fill_owners(me, members)
             self._quiet = False
+            if asked != self._asked:
+                self._load()  # another type was chosen, before its owner was known
+                return
             self._all = containers
             self._show()
             self.picked.emit()
@@ -209,6 +229,12 @@ class ContainerBrowser(QWidget):
         self.picked.emit()
 
     # --- data ---------------------------------------------------------------------
+
+    def _ask(self) -> int:
+        """The number of a new question for containers. An answer to an older one is
+        dropped: it is not what the fields say now."""
+        self._asked += 1
+        return self._asked
 
     def _fill_owners(self, me: int, members: list[tuple[str, int]]) -> None:
         self.owner.clear()
@@ -227,9 +253,12 @@ class ContainerBrowser(QWidget):
         if self._quiet or self._conn is None:
             return
         conn, kind, owner = self._conn, self.kind, self._owner_filter()
+        asked = self._ask()
         self.count.setText("Loading…")
 
         def show(found: list[tuple[str, int]]) -> None:
+            if asked != self._asked:
+                return
             self._all = found
             known = {cid for _, cid in found}
             dropped = [cid for cid in self._picks if cid not in known]
@@ -246,7 +275,7 @@ class ContainerBrowser(QWidget):
         gid = self.group.currentData()
         if self._quiet or self._conn is None or gid is None:
             return
-        conn, kind = self._conn, self.kind
+        conn, kind, asked = self._conn, self.kind, self._ask()
 
         def switch() -> tuple[int, list, list]:
             conn.setGroupForSession(int(gid))
@@ -262,6 +291,9 @@ class ContainerBrowser(QWidget):
             self._quiet = True
             self._fill_owners(me, members)
             self._quiet = False
+            if asked != self._asked:
+                self._load()
+                return
             self._picks, self._all = [], containers
             self._show()
             self.picked.emit()
@@ -277,7 +309,7 @@ class ContainerBrowser(QWidget):
 
     def _filter(self) -> None:
         text = self.search.text().strip()
-        self.find.setEnabled(text.isdigit() and self._conn is not None)
+        self.find.setEnabled(text.isdecimal() and self._conn is not None)
         self._show()
 
     def _on_return(self) -> None:
@@ -300,6 +332,7 @@ class ContainerBrowser(QWidget):
         for label, cid in shown:
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, cid)
+            item.setToolTip(label)
             self.list.addItem(item)
             item.setSelected(cid in picks)
         self._quiet = False
@@ -332,9 +365,10 @@ class ContainerBrowser(QWidget):
             if len(self._picks) > 1
             else ""
         )
+        self.picked_info.setVisible(len(self._picks) > 1)
 
     def _find(self) -> None:
-        conn, kind = self._conn, self.kind
+        conn, kind, asked = self._conn, self.kind, self._asked
         cid = int(self.search.text().strip())
         current = self.group.currentData()
 
@@ -350,7 +384,8 @@ class ContainerBrowser(QWidget):
         def found(result: tuple) -> None:
             group, switched = result
             if group is None:
-                self.count.setText(f"No {kind} with ID {cid} that you can read.")
+                if asked == self._asked:
+                    self.count.setText(f"No {kind} with ID {cid} that you can read.")
                 return
             self._quiet = True
             if switched is not None:
@@ -360,6 +395,10 @@ class ContainerBrowser(QWidget):
                 self.group.setCurrentIndex(self.group.findData(group))
                 self._fill_owners(me, members)
                 self._picks = []
+            if asked != self._asked:  # another type was chosen: its containers instead
+                self._quiet = False
+                self._load()
+                return
             self.owner.setCurrentIndex(self.owner.findData(ALL_MEMBERS))
             self.search.clear()
             self._quiet = False
@@ -551,7 +590,9 @@ class _Condition(QWidget):
         self.accepted.setMaximumHeight(90)
         self.remove = QPushButton("✕")
         self.remove.setToolTip("Remove this condition")
-        self.remove.setFixedWidth(28)
+        self.remove.setProperty("role", "link")  # in the app: less space around it
+        cross = self.remove.fontMetrics().horizontalAdvance("✕")
+        self.remove.setFixedWidth(max(28, cross + 14))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         left = QVBoxLayout()
@@ -565,6 +606,7 @@ class _Condition(QWidget):
         self._fill()
 
     def _fill(self) -> None:
+        self.accepted.ensurePolished()  # else rows are too low for the app's style
         self.accepted.clear()
         key = self.key.currentData()
         for label, value in self._values(key) if key else []:
@@ -581,6 +623,8 @@ class _Condition(QWidget):
 
 class WellFilterBox(QWidget):
     """Conditions on well metadata (MIHCSME first) and whether matches are kept."""
+
+    changed = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -629,6 +673,10 @@ class WellFilterBox(QWidget):
         self._update()
 
     def _update(self) -> None:
+        self._describe()
+        self.changed.emit()
+
+    def _describe(self) -> None:
         total = len(self._wells)
         if not total:
             self.summary.setText("Pick a plate or screen to filter its wells.")

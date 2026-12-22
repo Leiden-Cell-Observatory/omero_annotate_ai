@@ -2,7 +2,7 @@
 
 Everything runs through the public API — ``create_pipeline`` and its workflows,
 ``collect_annotations_from_disk``, ``prepare_training_data_from_table``,
-``setup_training``/``run_training``, ``delete_training_set``, the workflow widget and
+``train``, ``delete_training_set``, the workflow widget and
 a YAML file loaded with ``load_config_from_yaml`` — on the seeded test
 server (tests/omero_seed.py). Only the interactive step is replaced: the pipeline gets
 a :class:`~omero_annotate_ai.annotators.ScriptedAnnotator` instead of micro-SAM in
@@ -24,7 +24,9 @@ Run: ``pixi run -e dev pytest tests/test_functional_workflow.py -m docker``
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -94,11 +96,11 @@ class SpyWrites(OmeroWrites):
 
 
 class FlakyWrites(OmeroWrites):
-    """Fails the n-th label upload and/or the first table write."""
+    """Fails the n-th label upload and/or every table write."""
 
-    def __init__(self, fail_upload: int | None = None, fail_table_once: bool = False):
+    def __init__(self, fail_upload: int | None = None, fail_table: bool = False):
         self.fail_upload = fail_upload
-        self.fail_table_once = fail_table_once
+        self.fail_table = fail_table
         self.uploads = 0
 
     def upload_label(self, conn, image_id, label_img, **fields):
@@ -108,8 +110,7 @@ class FlakyWrites(OmeroWrites):
         return super().upload_label(conn, image_id, label_img, **fields)
 
     def write_rows(self, conn, table_id, rows):
-        if self.fail_table_once:
-            self.fail_table_once = False
+        if self.fail_table:
             raise ConnectionError("simulated table update failure")
         return super().write_rows(conn, table_id, rows)
 
@@ -279,6 +280,19 @@ class TestNewTrainingSet:
             download_label(omero_conn, rows["label_id"][0]), mask_for(plane)
         )
 
+    def test_new_set_is_found_without_its_container(
+        self, omero_conn, omero_seed, annotator, tmp_path
+    ):
+        from omero_annotate_ai.omero.tracking_table import find_tables
+
+        config = make_config(omero_seed, "found", train_n=1, validate_n=0, test_n=0)
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+        found = {
+            table: (name, created) for table, name, created in find_tables(omero_conn)
+        }
+        assert table_id in found
+        assert found[table_id][1][:4].isdigit()
+
     def test_table_id_stable_across_batches(
         self, omero_conn, omero_seed, annotator, tmp_path
     ):
@@ -398,6 +412,76 @@ class TestSources:
         assert_labels_on_right_images(omero_conn, omero_seed, rows)
         assert download_label(omero_conn, rows["label_id"][0]).ndim == 3
 
+    def test_projection(self, omero_conn, omero_seed, annotator, tmp_path):
+        """A projected set: one plane per stack, ROIs on every slice, export alike."""
+        from omero_annotate_ai.processing.training_functions import (
+            prepare_training_data_from_table,
+        )
+        from tests.omero_seed import synthetic_plane
+
+        config = make_config(omero_seed, "proj", train_n=2, validate_n=1, test_n=0)
+        config.projection = "max"
+        scripted = annotator()
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+
+        rows = table_rows(omero_conn, table_id)
+        assert len(rows) == 3
+        assert (rows["projection"] == "max").all() and (rows["z_slice"] == -1).all()
+        assert (rows["n_objects"] == 1).all()
+        assert all(len(shape) == 2 for shape in scripted.calls[0].shapes)
+        assert_labels_on_right_images(omero_conn, omero_seed, rows)
+        service = omero_conn.getRoiService()
+        for _, row in rows.iterrows():
+            rois = service.findByImage(int(row["image_id"]), None).rois
+            (roi,) = [r for r in rois if r.getId().getValue() == int(row["roi_id"])]
+            assert all(shape.getTheZ() is None for shape in roi.copyShapes())
+
+        result = prepare_training_data_from_table(
+            omero_conn, table_id, tmp_path / "train", label_channel=0
+        )
+        exported = sorted(Path(result["train_input"]).glob("*.tif"))
+        assert len(exported) == 2
+        for path in exported:
+            image = tifffile.imread(path)
+            index = int(image.min()) // 1000
+            assert np.array_equal(image, synthetic_plane(2, 0, 0, index))  # max = top z
+
+    def test_focus_slice_is_recorded(self, omero_conn, omero_seed, tmp_path):
+        """The slice focus chose is in the table and on the ROI, and an export from
+        the table alone gives that plane."""
+        from omero_annotate_ai.processing.training_functions import (
+            prepare_training_data_from_table,
+        )
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        rng = np.random.default_rng(0)
+        planes = [np.full((64, 80), 100 + z, np.uint16) for z in range(4)]
+        planes[2] = rng.integers(0, 1000, (64, 80)).astype(np.uint16)  # the sharp one
+        image = omero_conn.createImageFromNumpySeq(
+            iter(planes), f"{omero_seed.tag}_focus", sizeZ=4
+        )
+        try:
+            config = make_config(omero_seed, "focus", train_n=1, validate_n=0, test_n=0)
+            config.projection = "focus"
+            ts = TrainingSet.create(
+                config,
+                omero_conn,
+                images=[omero_conn.getObject("Image", image.getId())],
+            )
+            assert ts.annotate(ScriptedAnnotator(lambda p: np.uint16(p > 500))) == 1
+
+            (row,) = table_rows(omero_conn, ts.table_id).to_dict("records")
+            assert (row["z_slice"], row["z_start"], row["z_end"]) == (2, 0, 3)
+            (roi,) = omero_conn.getRoiService().findByImage(image.getId(), None).rois
+            assert {s.getTheZ().getValue() for s in roi.copyShapes()} == {2}
+            result = prepare_training_data_from_table(
+                omero_conn, ts.table_id, tmp_path / "train", label_channel=0
+            )
+            (exported,) = Path(result["train_input"]).glob("*.tif")
+            assert np.array_equal(tifffile.imread(exported), planes[2])
+        finally:
+            omero_conn.deleteObjects("Image", [image.getId()], wait=True)
+
 
 # ---------------------------------------------------------------------------
 # 3-4. Resume
@@ -501,7 +585,7 @@ class TestCrashes:
 
         config = make_config(omero_seed, "tablefail")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError) as raised:
             pipeline.run_full_micro_sam_workflow()
@@ -522,7 +606,7 @@ class TestCrashes:
 
         config = make_config(omero_seed, "tablefailresume")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError):
             pipeline.run_full_micro_sam_workflow()
@@ -542,12 +626,13 @@ class TestCrashes:
 
         config = make_config(omero_seed, "orphans")
         pipeline = make_pipeline(
-            config, omero_conn, annotator, FlakyWrites(fail_table_once=True)
+            config, omero_conn, annotator, FlakyWrites(fail_table=True)
         )
         with pytest.raises(TableWriteError):
             pipeline.run_full_micro_sam_workflow()
         table_id = pipeline.table_id
         (pipeline.bundle_dir / "tracking_table.csv").unlink()
+        shutil.rmtree(pipeline.bundle_dir / "annotation_output")
         before = tagged_rois(omero_conn, table_id, omero_seed.image_ids)
 
         events: list = []
@@ -561,6 +646,8 @@ class TestCrashes:
         assert tagged_rois(omero_conn, table_id, rows["image_id"]) == before
         adopted = [e for e in events if type(e).__name__ == "ReconcileAction"]
         assert {e.action for e in adopted} == {"adopted"} and len(adopted) == 4
+        # The label files say in which session they were accepted.
+        assert set(rows["session"]) == {pipeline.config.sessions[0].id}
         assert_labels_on_right_images(omero_conn, omero_seed, rows)
 
     def test_edited_local_mask_is_reported_not_uploaded(
@@ -666,13 +753,47 @@ class TestTrainingData:
         assert "test_input" in result
         assert len(list(Path(result["test_input"]).glob("*.tif"))) == 1
 
-    def _training_config(self, conn, table_id, config, out):
-        from omero_annotate_ai.processing.training_utils import setup_training
+    def test_a_model_is_described_attached_and_found_out_of_date(
+        self, omero_conn, finished_set, tmp_path
+    ):
+        """The record of a model names the set's images by the digests in its table."""
+        from omero_annotate_ai import TrainingSet, export_training_set
+        from omero_annotate_ai.omero import model_files
+        from omero_annotate_ai.processing.model_record import describe_model, outdated
+        from omero_annotate_ai.processing.scoring import Score
 
-        result = self._export(conn, table_id, config, out)
+        table_id, config = finished_set
+        export = tmp_path / "train"
+        export_training_set(table_id, export, omero_conn)
+        model = tmp_path / "model"
+        model.write_bytes(b"weights")
+        result = {
+            "trainer": "cellpose",
+            "package_version": "4.2.1.1",
+            "model_path": str(model),
+            "params": {"epochs": 1},
+            "extras": {},
+            "environment": {},
+        }
+        rows = table_rows(omero_conn, table_id)
+        test_id = rows.loc[rows["category"] == "test", "annotation_id"].iloc[0]
+        info = describe_model(
+            "organoids", config, export, result, {test_id: Score(1, 1, 0)}
+        )
+        assert info.trained_on == 2
+        model_files.attach(omero_conn, table_id, model, info)
+
+        ts = TrainingSet.open(table_id, omero_conn, home=tmp_path / "other_computer")
+        (listed,) = model_files.list_models(omero_conn, table_id)
+        model_files.fetch(omero_conn, table_id, listed, ts.bundle_dir / "models")
+        assert outdated(listed, ts.units()) == ""
+        corrected = ScriptedAnnotator(mask_for, review_fn=lambda image, mask: mask * 2)
+        assert ts.review(corrected, ids=[test_id]) == 1
+        assert "score is out of date" in outdated(listed, ts.units())
+
+    def _train_kwargs(self):
         # Two iterations keep a real training run short enough for CPU.
-        return setup_training(
-            result,
+        return dict(
             model_name="functional_test",
             model_type="vit_b_lm",
             epochs=1,
@@ -686,7 +807,7 @@ class TestTrainingData:
     def test_training_loaders_feed_microsam_ready_batches(
         self, omero_conn, finished_set, tmp_path, monkeypatch
     ):
-        """The real run_training up to micro-SAM's train_sam, which is replaced by a check.
+        """The real train() up to micro-SAM's train_sam, which is replaced by a check.
 
         Covers export -> normalization.json -> raw transform -> torch_em loaders: the
         batches micro-SAM would train on must be in [0, 255] and carry labels.
@@ -694,13 +815,14 @@ class TestTrainingData:
         pytest.importorskip("micro_sam")
         import micro_sam.v1.training as sam_training
 
-        from omero_annotate_ai.processing.training_utils import run_training
+        from omero_annotate_ai import load_training_data, train
 
         table_id, config = finished_set
-        training = self._training_config(
-            omero_conn, table_id, config, tmp_path / "train"
+        result = self._export(omero_conn, table_id, config, tmp_path / "train")
+        assert (
+            load_training_data(result["base_dir"]).normalization["applied_at_export"]
+            is False
         )
-        assert training["normalization"]["applied_at_export"] is False
 
         seen = {}
 
@@ -712,7 +834,12 @@ class TestTrainingData:
 
         monkeypatch.setattr(sam_training, "train_sam", check_train_sam)
         with pytest.raises(RuntimeError, match="stop after checking"):
-            run_training(training)
+            train(
+                result["base_dir"],
+                "microsam",
+                tmp_path / "model",
+                **self._train_kwargs(),
+            )
 
         for name in ("train", "val"):
             low, high, label_max = seen[name]
@@ -728,15 +855,14 @@ class TestTrainingData:
             pytest.skip(
                 "micro-SAM vit_b_lm weights not cached (training would download them)"
             )
-        from omero_annotate_ai.processing.training_utils import run_training
+        from omero_annotate_ai import train
 
         table_id, config = finished_set
-        outcome = run_training(
-            self._training_config(omero_conn, table_id, config, tmp_path / "train")
+        result = self._export(omero_conn, table_id, config, tmp_path / "train")
+        outcome = train(
+            result["base_dir"], "microsam", tmp_path / "model", **self._train_kwargs()
         )
-        assert Path(outcome["final_model_path"]).exists() or outcome.get(
-            "checkpoint_folder"
-        )
+        assert outcome.model_path.exists()
 
 
 class TestBioImageArchiveExport:
@@ -882,7 +1008,42 @@ class TestZarr:
 
 
 # ---------------------------------------------------------------------------
-# 9. Delete
+# 9. Share: a copy that says how the images were chosen, and nothing private
+# ---------------------------------------------------------------------------
+
+
+class TestShare:
+    def test_copy_made_on_another_computer(
+        self, omero_conn, omero_seed, annotator, tmp_path
+    ):
+        from omero_annotate_ai.candidates import check_folder
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        config = make_config(omero_seed, "share", train_n=2, validate_n=1, test_n=0)
+        config.license = "CC0-1.0"
+        _, table_id, _ = run_microsam(config, omero_conn, annotator)
+        ts = TrainingSet.open(table_id, omero_conn, home=tmp_path / "elsewhere")
+        candidates = ts.candidates()
+        assert {c.image_uri for c in candidates} == {
+            f"omero:image:{i}" for i in omero_seed.image_ids
+        }
+        assert all(c.image_name for c in candidates)
+        assert ts.check_choice().same
+
+        folder = ts.write_ro_crate().parent
+        assert check_folder(folder).same
+        texts = [
+            p.read_text(encoding="utf-8")
+            for p in folder.rglob("*")
+            if p.suffix in (".csv", ".yaml", ".json")
+        ]
+        user = omero_conn.getUser().getName()
+        assert "annotator 1" in "".join(texts)
+        assert not any(f"user: {user}" in t or str(tmp_path) in t for t in texts)
+
+
+# ---------------------------------------------------------------------------
+# 10. Delete
 # ---------------------------------------------------------------------------
 
 
@@ -904,7 +1065,8 @@ class TestDelete:
         assert report["deleted"] is False
         assert sorted(report["rois"]) == sorted(roi_ids)
         assert sorted(report["labels"]) == sorted(label_ids)
-        assert report["configs"] == config_ids
+        # with the list of images the set was chosen from
+        assert len(report["configs"]) == 2 and config_ids[0] in report["configs"]
         assert omero_conn.getObject("FileAnnotation", table_id) is not None
 
         report = delete_training_set(omero_conn, table_id, dry_run=False)
@@ -913,7 +1075,7 @@ class TestDelete:
         assert all(omero_conn.getObject("Roi", i) is None for i in roi_ids)
         assert all(
             omero_conn.getObject("FileAnnotation", i) is None
-            for i in label_ids + config_ids
+            for i in label_ids + report["configs"]
         )
         assert tagged_rois(omero_conn, table_id, rows["image_id"]) == {}
 
@@ -1096,17 +1258,26 @@ def corrected(pixels: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return out
 
 
-class DyingDelete(OmeroWrites):
-    """The process dies when a review deletes an old upload (then works again)."""
+class DyingRetire(OmeroWrites):
+    """The process dies when a review takes an old upload away (then works again)."""
 
     def __init__(self) -> None:
         self.dead = False
 
-    def delete_objects(self, conn, kind, ids):
+    def retire_label(self, conn, table_id, label_id):
         if not self.dead:
             self.dead = True
-            raise KeyboardInterrupt("killed before the old upload was deleted")
-        super().delete_objects(conn, kind, ids)
+            raise KeyboardInterrupt("killed before the old upload was taken away")
+        super().retire_label(conn, table_id, label_id)
+
+
+def assert_kept_with_the_table(conn, ts, unit: str, old) -> None:
+    """The replaced label file hangs on the set's table, and its ROI is gone."""
+    tag = ts.upload_tag(unit)
+    label = int(old["label_id"])
+    assert ts.omero_writes.retired_labels(conn, ts.table_id, tag) == [label]
+    assert download_label(conn, label) is not None
+    assert conn.getObject("Roi", int(old["roi_id"])) is None
 
 
 def assert_one_upload_matching_the_local_mask(conn, ts, row) -> None:
@@ -1151,19 +1322,18 @@ class TestReview:
         for _, row in rows.iterrows():
             old = before.loc[row["annotation_id"]]
             assert row["label_id"] > old["label_id"] and row["roi_id"] != old["roi_id"]
-            assert omero_conn.getObject("FileAnnotation", int(old["label_id"])) is None
-            assert omero_conn.getObject("Roi", int(old["roi_id"])) is None
+            assert_kept_with_the_table(omero_conn, ts, row["annotation_id"], old)
             assert row["mask_digest"] != old["mask_digest"]
             assert_one_upload_matching_the_local_mask(omero_conn, ts, row)
         assert [s.kind for s in ts.config.sessions] == ["annotate", "review", "review"]
 
-    def test_crash_between_upload_and_delete_keeps_the_newer_upload(
+    def test_crash_before_the_old_upload_is_taken_away_keeps_the_newer(
         self, omero_conn, omero_seed, tmp_path
     ):
         from omero_annotate_ai.trainingset import TrainingSet
 
         ts = self._annotated(
-            omero_conn, omero_seed, tmp_path, "reviewcrash", DyingDelete()
+            omero_conn, omero_seed, tmp_path, "reviewcrash", DyingRetire()
         )
         old = table_rows(omero_conn, ts.table_id).set_index("annotation_id")
         with pytest.raises(KeyboardInterrupt):
@@ -1178,11 +1348,64 @@ class TestReview:
             if row["label_id"] != old.loc[row["annotation_id"], "label_id"]
         ]
         assert len(replaced) == 1  # the unit the crash interrupted, finished on open
-        gone = old.loc[replaced[0]["annotation_id"]]
-        assert omero_conn.getObject("FileAnnotation", int(gone["label_id"])) is None
-        assert omero_conn.getObject("Roi", int(gone["roi_id"])) is None
+        unit = replaced[0]["annotation_id"]
+        assert_kept_with_the_table(omero_conn, ts, unit, old.loc[unit])
         for _, row in rows.iterrows():
             assert_one_upload_matching_the_local_mask(omero_conn, ts, row)
+
+
+class TestHistory:
+    @pytest.fixture
+    def ben(self, docker_omero_server):
+        from tests.conftest import _connect
+
+        conn = _connect(docker_omero_server)
+        assert conn is not None
+        yield conn
+        conn.close()
+
+    def test_two_computers_write_one_history_at_once(
+        self, omero_conn, ben, omero_seed, on, tmp_path
+    ):
+        """Both correct and check at the same time; nothing is lost or doubled, a third
+        computer has every earlier outline, and deleting the set deletes it all."""
+        from omero_annotate_ai.omero import history_table
+        from omero_annotate_ai.omero.omero_functions import delete_training_set
+        from omero_annotate_ai.trainingset import TrainingSet
+
+        config = make_config(omero_seed, "history", train_n=4, validate_n=0, test_n=0)
+        a = TrainingSet.create(config, omero_conn, home=tmp_path / "a")
+        a.annotate(ScriptedAnnotator(mask_for))
+        b = open_set(ben, a.table_id, tmp_path / "b")
+        units = [r.annotation_id for r in a.rows]
+
+        def work(ts, ids):
+            ts.review(ScriptedAnnotator(mask_for, review_fn=corrected), ids=ids[:1])
+            ts.review(ScriptedAnnotator(mask_for), ids=ids[1:])
+
+        with ThreadPoolExecutor() as pool:
+            for job in [
+                pool.submit(work, a, units[:2]),
+                pool.submit(work, b, units[2:]),
+            ]:
+                job.result()
+
+        on("c")
+        c = open_set(omero_conn, a.table_id, tmp_path / "c")
+        actions = [[e.action for e in c.history.of(unit)] for unit in units]
+        assert actions == [["drawn", "changed"], ["drawn", "checked"]] * 2
+        rows = history_table.read_events(omero_conn, a.table_id)
+        assert len(rows) == len(c.history.events) == 8
+        first = c.history.of(units[2])[0].mask
+        assert first != c.rows[2].mask_digest
+        c.restore(units[2], first)
+        assert c.rows[2].mask_digest == first
+
+        kept = [x.id.val for x in history_table.attached(omero_conn, a.table_id)]
+        assert len(kept) == 4  # the events, and three replaced label files
+        report = delete_training_set(omero_conn, a.table_id, dry_run=False)
+        assert sorted(report["history"]) == sorted(kept)
+        assert not any(omero_conn.getObject("FileAnnotation", i) for i in kept)
 
 
 # ---------------------------------------------------------------------------
@@ -1339,6 +1562,41 @@ def end_session(params, session_key: str) -> None:
     other.close(hard=True)
 
 
+class TestCheckedServer:
+    """The app's check of the server, against OMERO's own self-signed certificate."""
+
+    def test_remembered_then_refused_when_it_changes(
+        self, docker_omero_server, monkeypatch
+    ):
+        from omero_annotate_ai.omero import certificates
+        from omero_annotate_ai.omero.simple_connection import (
+            SimpleOMEROConnection,
+            ensure_connected,
+        )
+
+        p = docker_omero_server
+        host, port = p["host"], p["port"]
+        monkeypatch.setattr(certificates, "_required", True)
+
+        def connect():
+            return SimpleOMEROConnection().connect(
+                host, p["user"], p["password"], port=port, verbose=False
+            )
+
+        conn = connect()
+        assert conn.getUser().getName() == p["user"]
+        assert "nobody can check" in certificates.note(host, port)
+        drop_network(conn)
+        ensure_connected(conn)
+        assert conn.getUser().getName() == p["user"]
+        conn.close()
+
+        address = certificates.address_of(host, port)
+        certificates.trust(certificates.CertificateChanged(address, "ab" * 32))
+        with pytest.raises(certificates.CertificateChanged):
+            connect()
+
+
 class TestReconnect:
     """A dropped connection is restored (pins omero-py's BlitzGateway internals)."""
 
@@ -1371,6 +1629,38 @@ class TestReconnect:
         assert conn.getSession().getUuid().val == key  # the same session, rejoined
         rows = table_rows(conn, ts.table_id)
         assert rows["processed"].all() and (rows["label_id"] > 0).all()
+
+    @pytest.mark.parametrize("joined", [False, True])
+    def test_a_session_survives_a_long_network_outage(
+        self, conn, docker_omero_server, joined
+    ):
+        import socket
+
+        from omero_annotate_ai.errors import ConnectionFailed
+        from omero_annotate_ai.omero.simple_connection import (
+            SimpleOMEROConnection,
+            ensure_connected,
+        )
+
+        host, port = docker_omero_server["host"], docker_omero_server["port"]
+        key = conn.getSession().getUuid().val
+        used = conn
+        if joined:  # as a saved login does
+            used = SimpleOMEROConnection().join_session(host, key, port)
+        drop_network(used)
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            used.host = "127.0.0.1"
+            for wrong in (1, 1, silent.getsockname()[1]):  # refused, no answer
+                used.port = wrong
+                with pytest.raises(ConnectionFailed):
+                    ensure_connected(used)
+        used.host, used.port = host, port
+
+        ensure_connected(used)
+
+        assert used.getSession().getUuid().val == key
+        if joined:
+            used.close()
 
     def test_an_ended_session_logs_in_again_from_memory(
         self, conn, docker_omero_server

@@ -37,6 +37,10 @@ class TestNewSetForm:
             batch_size=3,
             well_filters={"CellLine": ["HeLa"]},
             well_filter_mode="exclude",
+            projection="focus",
+            stratify_by=["Treatment", "CellLine"],
+            criteria=" Every nucleus. ",
+            blind=True,
         ).to_config()
 
         assert config.name == "nuclei"
@@ -47,6 +51,7 @@ class TestNewSetForm:
         assert config.training_channels() == [0, 1]
         assert config.display.specs() == [(2, "Actin", "red")]
         assert config.display.label_colormap == "gray"  # the annotated row's default
+        assert config.display.blind
         assert config.sampling.timepoints.mode == "random"
         assert config.sampling.z_slices.values == [2, 5, 6]
         assert config.sampling.patches.width == 256
@@ -54,19 +59,26 @@ class TestNewSetForm:
         assert config.split.seed == 7 and config.storage == "local"
         assert config.ai_model.pretrained_from == "vit_l_lm"
         assert config.workflow.batch_size == 3
+        assert config.projection == "focus"
+        assert config.split.stratify_by == ["Treatment", "CellLine"]
+        assert config.methodology.criteria == "Every nucleus."
 
     def test_one_container_and_defaults(self):
-        config = NewSetForm(container_ids=[9]).to_config()
+        config = NewSetForm(container_ids=[9], stratify_by=["Drug"]).to_config()
         assert (config.omero.container_id, config.omero.container_ids) == (9, None)
         assert config.sampling.input_channels is None  # the annotated channel
         assert config.display.label_colormap == "gray"
         assert config.omero.well_filters is None  # datasets have no wells
+        assert config.split.stratify_by is None
+        assert config.projection is None and config.methodology.criteria == ""
         assert config.split.seed is None
 
     @pytest.mark.parametrize(
         ("form", "message"),
         [
             (NewSetForm(seed="abc"), "Seed"),
+            (NewSetForm(seed="\N{SUPERSCRIPT TWO}"), "Seed must be a whole number"),
+            (NewSetForm(seed="-5"), "Seed must be a whole number"),
             (NewSetForm(timepoints=Planes("specific", "3-1")), "Timepoints"),
             (NewSetForm(channels=channel_rows(["a"], label=5)), "at least one"),
         ],

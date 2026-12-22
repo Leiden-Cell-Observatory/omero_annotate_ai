@@ -24,6 +24,12 @@
 
 ::: omero_annotate_ai.omero.omero_functions.find_annotation_config_for_table
 
+## Trained models
+
+::: omero_annotate_ai.omero.model_files
+    options:
+      members: [attach, list_models, fetch, save_model, local_models]
+
 ## Deleting a training set
 
 ::: omero_annotate_ai.omero.omero_functions.delete_training_set

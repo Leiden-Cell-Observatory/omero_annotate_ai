@@ -22,10 +22,25 @@ Pick images from an OMERO project, dataset, plate or screen. Annotate them in na
 Every run is described by one YAML file, so you can resume it, repeat it or share it.
 <br clear="right">
 
-![micro-SAM segmentation of a Cell Painting field in napari](docs/images/napari_microsam.jpg)
-<sub>micro-SAM (`vit_b_lm`) instance segmentation of nuclei in a Cell Painting field from the BioImage Archive (S-BIAD855), shown in napari.</sub>
+![The desktop app: an image in napari with some nuclei labelled, and the panel with the five steps](docs/images/app_label.webp)
+<sub>The desktop app, step 2 of 5, with a made-up image.</sub>
 
-## Installation
+## Desktop app
+
+*OMERO Annotate* is napari with a panel of five steps, for people who do not write Python: choose
+images on OMERO, label objects (alone or with colleagues), train Cellpose on the labels, run the
+model on the whole dataset or plate, and save measurements of every object or a copy to share.
+Training needs an NVIDIA graphics card, or hours; the rest works without.
+
+- **Windows:** `OMERO-Annotate-Setup.exe` from the [releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
+- **macOS (Apple processor) and Linux:** `install.sh` from the same page, then `sh install.sh`.
+- **In a napari you already use (0.10):** `pip install "omero-annotate-ai[app]"`, then
+  *Plugins → OMERO Annotate*. It is the same panel.
+
+[The five steps, with pictures](https://leiden-cell-observatory.github.io/omero_annotate_ai/app/) ·
+[Which computers and graphics cards](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/#install-the-desktop-app)
+
+## Installation of the Python package
 
 Python 3.11 or newer, on Linux, macOS or Windows. What you install depends on where you
 want to annotate; both can live in one environment.
@@ -44,6 +59,8 @@ pip install "omero-annotate-ai[notebooks]"
 
 # Or: pip only (micro-SAM and napari from PyPI)
 pip install "omero-annotate-ai[microsam,notebooks]" jupyterlab
+
+# Training extras: omero-annotate-ai[cellpose] and omero-annotate-ai[biapy]
 ```
 
 **For the napari plugin** add the `napari` extra. It installs the micro-SAM version the
@@ -67,7 +84,7 @@ flowchart LR
     A[OMERO<br/>project · dataset · plate · screen] --> B[Select images<br/>train / val / test split]
     B --> C[Annotate in napari<br/>micro-SAM or Cellpose]
     C --> D[Back to OMERO<br/>masks · ROIs · tracking table]
-    D --> E[Training data<br/>micro-SAM · BiaPy · DL4MicEverywhere]
+    D --> E[Training data and training<br/>micro-SAM · Cellpose · BiaPy · DL4MicEverywhere]
     D --> F[BioImage Archive<br/>MIFA export]
 ```
 
@@ -75,7 +92,7 @@ flowchart LR
 - **Resumable and crash-safe:** each mask is saved locally, uploaded with a tag and then recorded in the tracking table, so an interrupted run continues where it stopped without duplicate uploads; pixel digests flag files that changed afterwards.
 - **Review and correct** earlier annotations with their saved masks; record a note per session.
 - **Flexible sampling:** timepoints, z-slices, 3D volumes, random patches, and filtering plate (or screen) wells on their key-value pairs.
-- **Training-ready output:** one folder layout for micro-SAM, BiaPy and DL4MicEverywhere, with images and labels paired by name.
+- **Training-ready output and training:** one documented folder layout for micro-SAM, Cellpose, BiaPy and DL4MicEverywhere, with images and labels paired by name, and one `train()` call (or `omero-annotate-ai train`) for micro-SAM, Cellpose and BiaPy.
 - **FAIR by default:** the config describes the set with the [Bioimage Annotation Schema](https://github.com/Leiden-Cell-Observatory/bioimage-annotation-schema) (study, authors, methods, sampling, split) and exports to RO-Crate, Croissant, a bioimage.io dataset description and the BioImage Archive (MIFA).
 - **Local-only storage** (`storage: local`) for data you cannot write to, such as public [IDR](https://idr.openmicroscopy.org) OME-Zarr.
 
@@ -95,7 +112,7 @@ flowchart LR
 ## napari plugin (experimental)
 
 Annotate in your own napari window: **Plugins → OMERO Annotate AI → Annotate training
-set** (needs the `napari` extra, see [Installation](#installation)). A three-step wizard:
+set** (needs the `napari` extra, see [Installation](#installation-of-the-python-package)). A three-step wizard:
 log in (or use a saved login), find your data by group, owner, name or ID, then open a
 training set or make a new one (channels to train on and to show, planes, counts, well
 filters on MIHCSME metadata) and annotate it. Each accepted image is saved straight
@@ -157,7 +174,7 @@ The [configuration guide](https://leiden-cell-observatory.github.io/omero_annota
 | Annotate with micro-SAM or Cellpose | [widget workflow](notebooks/jupyter/annotation/omero-annotate-ai-annotation-widget.ipynb) | [annotation](notebooks/marimo/omero-annotate-ai-annotation.py) |
 | Run from YAML (OMERO or OME-Zarr) | [from YAML](notebooks/jupyter/annotation/annotate-from-yaml.ipynb) | [from YAML](notebooks/marimo/annotate-from-yaml.py) |
 | Train micro-SAM | | [micro-SAM](notebooks/marimo/omero-training-microsam.py) |
-| Export for BiaPy / DL4MicEverywhere | [export](notebooks/jupyter/training/omero-training-export.ipynb) | |
+| Export and train (micro-SAM, Cellpose, BiaPy); export for DL4MicEverywhere | [export](notebooks/jupyter/training/omero-training-export.ipynb) | |
 | Export to the BioImage Archive | [BIA export](notebooks/jupyter/export_annotations/omero-table-to-bioimage-archive.ipynb) | |
 | Try it on public data | [IDR OME-Zarr demo](notebooks/jupyter/annotation/idr-zarr-demo.ipynb) | [IDR OME-Zarr demo](notebooks/marimo/idr-zarr-demo.py) |
 
@@ -185,7 +202,7 @@ pixi run -e dev test-unit            # tests without OMERO and without napari (a
 pixi run -e dev test-gui             # napari dock tests, headless (CI: Linux only)
 ```
 
-Issues and pull requests are welcome on [GitHub](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/issues).
+Issues and pull requests are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Contact and acknowledgements
 

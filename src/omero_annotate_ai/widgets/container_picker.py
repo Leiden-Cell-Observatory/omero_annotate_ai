@@ -231,7 +231,7 @@ class ContainerPicker:
 
     def _filter(self) -> None:
         text = self.search.value.strip()
-        self.find.disabled = not text.isdigit() or self.connection is None
+        self.find.disabled = not text.isdecimal() or self.connection is None
         self._show()
 
     def _matches(self, name: str, cid: int) -> bool:

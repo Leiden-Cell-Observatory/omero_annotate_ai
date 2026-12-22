@@ -46,6 +46,9 @@ jobs:
     - name: Pyright
       run: pixi run -e dev typecheck
 
+    - name: The installer's lock file belongs to this pyproject.toml
+      run: pipx run uv==0.11.32 lock --check --project installer
+
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -74,21 +77,56 @@ jobs:
     - name: napari dock tests (Linux only)
       if: matrix.os == 'ubuntu-latest'
       run: pixi run -e dev test-gui
-      
+
+    # The desktop app's canvas is napari's OpenGL canvas: a virtual X display with Mesa.
+    - name: App canvas tests (Linux only)
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libxkbcommon-x11-0 \
+          libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0
+        pixi run -e dev test-canvas
+        # And what the mouse points at on a sharp (HiDPI) display.
+        QT_SCALE_FACTOR=2 pixi run -e dev test-canvas tests/test_app_canvas.py
+
     - name: Start test OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'
       run: pixi run start-omero
 
     - name: Integration tests against OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'
-      run: pixi run -e dev test-omero
+      run: QT_QPA_PLATFORM=xcb xvfb-run -a pixi run -e dev test-omero
 
     - name: Stop test OMERO
       if: always() && matrix.os == 'ubuntu-latest'
       run: pixi run stop-omero
 
+  # The image area with the versions that the installer brings. Windows runners have no
+  # graphics driver, as some remote desktops: there Qt's own OpenGL has to do.
+  installed-versions:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\env
+      QT_QPA_PLATFORM: windows  # the tests take "offscreen" otherwise
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install the app as the installer does
+      run: |
+        pipx install uv==0.11.32
+        uv sync --frozen --project installer --python 3.12 --group app
+        uv pip install --python env pytest pytest-qt pytest-mock
+
+    - name: Open the window and draw an image
+      run: env\Scripts\python installer\check.py --window
+
+    # napari's pytest plugin would choose the OpenGL before the app does.
+    - name: App canvas tests
+      run: env\Scripts\python -m pytest tests/test_app_canvas.py -m canvas -v -p no:napari
+
   build:
-    needs: [test, lint, notebooks]
+    needs: [test, lint, notebooks, installed-versions]
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -123,7 +161,8 @@ jobs:
   publish:
     needs: [test, build]
     runs-on: ubuntu-latest
-    if: github.event_name == 'release'
+    # The desktop app is released under app-v* tags; those stay off PyPI.
+    if: github.event_name == 'release' && startsWith(github.ref_name, 'v')
     environment: release
     timeout-minutes: 15
     permissions:

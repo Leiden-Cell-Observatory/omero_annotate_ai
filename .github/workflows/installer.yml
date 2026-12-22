@@ -1,0 +1,165 @@
+# Builds the installers of the desktop app and really installs them, without a terminal
+# to ask anything: Windows, macOS and Linux (x86_64 and ARM). Then every model runs once,
+# and uninstalling must leave nothing. Several GB per run, so only when the installer
+# changes, on request, and for tags app-v*; those also get a draft release for a person
+# to look at and publish.
+name: Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    tags: ["app-v*"]
+    paths: ["installer/**", "install.sh", ".github/workflows/installer.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        run: pipx install "uv==$(sed -n 's/^UV_VERSION=//p' install.sh)"
+      - name: The lock file fits the package
+        run: uv lock --check --project installer
+      - name: Bundle for macOS and Linux
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          mkdir -p bundle/installer dist
+          git rev-parse HEAD > src/omero_annotate_ai/COMMIT  # sets say what made them
+          uv build --wheel --out-dir bundle .
+          rm -f bundle/.gitignore
+          cp installer/install.py installer/check.py installer/pyproject.toml \
+            installer/uv.lock bundle/installer/
+          sed "s|^RELEASE=\"\"|RELEASE=\"$TAG\"|" install.sh > dist/install.sh
+          cp dist/install.sh bundle/
+          tar -czf dist/omero-annotate-installer.tar.gz -C bundle .
+          sum="$(sha256sum dist/omero-annotate-installer.tar.gz | cut -d' ' -f1)"
+          sed -i "s|^RELEASE_SUM=\"\"|RELEASE_SUM=\"$sum\"|" dist/install.sh
+          grep -q "^RELEASE_SUM=\"$sum\"" dist/install.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle
+          path: dist/
+
+  unix:
+    needs: bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, models: "microsam,cellpose4,cellpose3,stardist" }
+          - { os: ubuntu-24.04-arm, models: "cellpose4,cellpose3" }
+          - { os: macos-latest, models: "microsam,cellpose4,cellpose3,stardist" }
+    env:
+      TARGET: ${{ github.workspace }}/Töst folder/OMERO Annotate
+      MODELS: ${{ matrix.models }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundle
+      - name: Libraries of the window (a desktop has them)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-shape0 libegl1 libgl1
+      - name: Install
+        run: |
+          mkdir bundle && tar -xzf omero-annotate-installer.tar.gz -C bundle
+          sh bundle/install.sh --target "$TARGET" --models "$MODELS"
+      - name: Try the window and every model
+        run: |
+          run=""
+          [ "$RUNNER_OS" != Linux ] || run="xvfb-run -a"
+          # micro-SAM leaves a Mac's GPU alone when it thinks it runs on GitHub
+          env -u GITHUB_ACTIONS $run "$TARGET/app/bin/python" "$TARGET/setup/check.py"
+          sh bundle/install.sh --target "$TARGET" --status
+      - name: Installer log
+        if: failure()
+        run: tail -200 "$TARGET/install.log"
+      - name: Uninstall
+        run: |
+          sh bundle/install.sh --target "$TARGET" --uninstall
+          test ! -e "$TARGET"
+          test ! -e "$HOME/.local/share/applications/omero-annotate.desktop"
+          test ! -e "$HOME/Applications/OMERO Annotate.app"
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      TARGET: ${{ github.workspace }}\Töst folder\OMERO Annotate
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the setup
+        run: |
+          choco install innosetup --yes --no-progress
+          installer\build-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/OMERO-Annotate-Setup.exe
+      - name: Install silently
+        timeout-minutes: 45
+        run: |
+          $done = Start-Process dist\OMERO-Annotate-Setup.exe -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=setup.log", `
+            "/DIR=`"$env:TARGET`"", "/COMPONENTS=microsam,cellpose4,cellpose3,stardist"
+          if ($done.ExitCode) { throw "Setup ended with $($done.ExitCode)" }
+      - name: Logs
+        if: always()
+        run: |
+          Get-Content setup.log -Tail 60 -ErrorAction SilentlyContinue
+          Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*OMERO*" } |
+            Select-Object ProcessId, CommandLine | Format-List
+          Get-Content "$env:TARGET\install.log" -Tail 200 -ErrorAction SilentlyContinue
+      - name: Try the window and every model
+        run: |
+          & "$env:TARGET\app\Scripts\python.exe" "$env:TARGET\setup\check.py"
+          if ($LASTEXITCODE) { throw "The check failed" }
+      - name: Uninstall
+        run: |
+          Start-Process "$env:TARGET\unins000.exe" -Wait -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          # The uninstaller removes itself and the folder last
+          foreach ($i in 1..12) { if (Test-Path $env:TARGET) { Start-Sleep 5 } }
+          if (Test-Path $env:TARGET) {
+            $left = cmd /c dir /s /b "\\?\$env:TARGET"
+            if ($left) {
+              $left | Select-Object -First 40 | Out-Host
+              throw "$(@($left).Count) files and folders are left behind"
+            }
+            Write-Output "::warning::An empty folder is left behind"
+          }
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [bundle, unix, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum -- * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" files/* --draft --repo "$GITHUB_REPOSITORY" \
+            --title "OMERO Annotate ${GITHUB_REF_NAME#app-v}" \
+            --notes "Windows: OMERO-Annotate-Setup.exe. macOS and Linux: sh install.sh."

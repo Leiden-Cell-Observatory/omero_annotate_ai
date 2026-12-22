@@ -10,9 +10,10 @@ import logging
 import os
 from pathlib import Path
 
+import Ice
 import pytest
 
-from omero_annotate_ai.errors import ConnectionFailed
+from omero_annotate_ai.errors import ConnectionFailed, SessionEnded
 
 try:
     import omero_annotate_ai.omero.simple_connection as sc
@@ -166,6 +167,21 @@ class TestConnectionHistory:
         assert manager.load_connection_history() == []
         assert manager.delete_connection("omero.example.org", "alice") is False
 
+    def test_two_servers_on_one_machine_are_two_entries(self, manager):
+        """They overwrote each other: the list offered only the last one."""
+
+        def ports():
+            return [s.port for s in manager.known_servers()]
+
+        for port in (6064, 4064, None):  # 4064 is the default
+            manager.save_connection_details("localhost", "alice", None, port)
+        assert ports() == [None, 6064]
+        first, second = manager.known_servers()
+        manager.forget_server(first)
+        assert ports() == [6064]
+        manager.forget_server(second)
+        assert ports() == []
+
     def test_history_round_trips_the_port(self, manager):
         manager.save_connection_details("omero.example.org", "alice", None, 6064)
 
@@ -257,7 +273,7 @@ class TestConnectGatewayArgs:
         from unittest.mock import MagicMock
 
         gw_cls = MagicMock()
-        monkeypatch.setattr(sc, "BlitzGateway", gw_cls)
+        monkeypatch.setattr(sc, "CheckedGateway", gw_cls)
         return gw_cls
 
     @pytest.mark.parametrize(
@@ -281,9 +297,11 @@ class TestConnectGatewayArgs:
 
     def test_gateway_closed_when_connect_returns_false(self, manager, gateway):
         gateway.return_value.connect.return_value = False
+        reason = gateway.return_value.getLastError.return_value = TimeoutError()
 
-        with pytest.raises(ConnectionFailed, match="log in"):
+        with pytest.raises(ConnectionFailed, match="log in") as failed:
             manager.connect("omero.example.org", "alice", "pw", verbose=False)
+        assert failed.value.__cause__ is reason
         gateway.return_value.close.assert_called_once()
 
     def test_gateway_closed_when_connect_raises(self, manager, gateway):
@@ -301,6 +319,7 @@ class FakeGateway:
         self.alive, self.restores, self.raises = alive, restores, keep_alive_raises
         self.resets = self.connects = 0
         self.group, self.switched_to = 5, None
+        self._sessionUuid, self.error = "key", None
         self.c = type(
             "Client", (), {"sf": object(), "enableKeepAlive": lambda _self, s: None}
         )()
@@ -321,7 +340,12 @@ class FakeGateway:
 
     def connect(self):
         self.connects += 1
+        if not self.restores:
+            self._sessionUuid = None
         return self.restores
+
+    def getLastError(self):  # noqa: N802 - BlitzGateway's name
+        return self.error
 
 
 @pytest.mark.unit
@@ -339,8 +363,31 @@ class TestEnsureConnected:
 
     def test_an_ended_session_that_cannot_be_resumed_is_reported(self):
         conn = FakeGateway(alive=False, restores=False)
-        with pytest.raises(ConnectionFailed, match="connect again"):
+        with pytest.raises(SessionEnded, match="connect again"):
             sc.ensure_connected(conn)
+
+    def test_a_failed_reconnect_is_not_the_last_one(self):
+        # The new client has no session then, and raises when asked for it.
+        class Client:
+            @property
+            def sf(self):
+                raise RuntimeError("No session available")
+
+            def enableKeepAlive(self, seconds):  # noqa: N802 - omero.client's name
+                pass
+
+        conn = FakeGateway(alive=False, restores=False)
+        conn.error = Ice.ConnectTimeoutException()
+        for _ in range(2):
+            with pytest.raises(ConnectionFailed, match="does not answer") as failed:
+                sc.ensure_connected(conn)
+            assert not isinstance(failed.value, SessionEnded)  # waiting may help
+            assert failed.value.__cause__ is conn.error  # tells what is the matter
+            assert conn._sessionUuid == "key"  # to join it once there is an answer
+            conn.c = Client()
+        conn.restores = True
+        sc.ensure_connected(conn)
+        assert conn.connects == 3
 
     def test_a_closed_connection_is_not_logged_back_in(self):
         conn = FakeGateway()
@@ -475,6 +522,21 @@ class TestSavedLogins:
         if os.name == "posix":  # Windows: the profile folder's ACL keeps it private
             assert path.stat().st_mode & 0o777 == 0o600
         assert b"s3cret-pw" not in path.read_bytes()
+
+    @pytest.mark.skipif(os.name != "posix", reason="Windows keeps profiles private")
+    def test_nobody_else_can_read_or_prepare_the_file(self, tmp_path, monkeypatch):
+        from omero_annotate_ai.omero import tokens
+
+        folder = tmp_path / "shared"
+        folder.mkdir(mode=0o777)
+        folder.chmod(0o777)
+        planted = folder / "tokens.tmp"
+        planted.touch()
+        planted.chmod(0o666)
+        monkeypatch.setattr(tokens, "tokens_file", lambda: folder / "tokens.json")
+        tokens.save_login(_TokenConn(), "omero.example.org", None)
+        assert (folder / "tokens.json").stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
 
     def test_without_remember_nothing_is_saved(self, manager, monkeypatch):
         from omero_annotate_ai.omero.tokens import saved_logins

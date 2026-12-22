@@ -3,6 +3,96 @@
 Newest first. The full list of pull requests per version is on
 [GitHub releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 
+## Unreleased
+
+**New: the desktop app *OMERO Annotate*** ([the five steps](app.md),
+[installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It is napari
+with one panel, needs no Python, and picks the build that fits the graphics card, or none. The
+same panel is in the Plugins menu of a napari you already use (`omero-annotate-ai[app]`).
+
+1. **Images:** choose a dataset or plate, the channel, and how many images to label. *More
+   options* has the division, parts of large images, other channels, and blind labelling.
+2. **Label** with micro-SAM (click, box, lasso, line, and clicks that correct), napari's tools, or
+   a model that labels the whole image. micro-SAM comes for light microscopy, electron microscopy
+   and everyday pictures, with its three methods to find all objects. *Compare models* shows
+   several models on one image, each in its colour.
+3. **Train** Cellpose 4, Cellpose 3 or micro-SAM on the labels, and use the model in step 2 for the
+   next images. It is tested against the one before training, and the
+   app says when it does worse under one condition, which can look like an effect of a treatment.
+4. **Run on all images** of the dataset or plate: try the model on a few first, watch it work, and
+   correct where needed.
+5. **Export** the labels with the area and intensity of every object, or a copy to share.
+
+**Breaking**
+
+- **Exports for others go to a folder of their own.** `ts.write_ro_crate()`, `write_croissant()`
+  and `write_bioimageio_dataset()` write a copy into `ts.shared_dir()` instead of describing the
+  set's own folder, which holds login names and paths. Annotators are numbered unless they chose
+  to be named (`ts.name_me()`), and notes stay out unless `ts.share_notes(True)`.
+- **No licence unless somebody chose one.** `license` has no default any more and exports for
+  others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from 0.6 it counts as
+  not chosen: set it again with `ts.describe(license=...)`.
+- **`setup_training` and `run_training` are removed.** Use
+  `train(folder, "microsam", output_dir, ...)`.
+- **A seed can give another selection than in 0.6.1**, for new sets only, in two cases: where
+  images of one well were both trained on and tested on, and where images without the timepoints
+  or z-slices asked for were chosen. Wells are now kept apart as far as there are enough of them,
+  and such images are replaced, with a warning that names them.
+
+**Training**
+
+- One `train()` call and the `omero-annotate-ai train` command train micro-SAM, Cellpose and BiaPy
+  on an exported folder; the Jupyter training-data widget has a **Train** box. The result file
+  holds what is needed to repeat the training. New extras: `cellpose` and `biapy`.
+- The exported folder is a [documented format](training-data-format.md), checked by
+  `load_training_data`, so folders written by other tools work too.
+- `train(folder, "microsam2", output_dir)` trains micro-SAM's SAM2 models, for whole images as well
+  as clicks. The `cellpose` trainer also takes Cellpose 3.
+- Cellpose training starts from `cpsam_v2`, the default of Cellpose 4.2; it was `cpsam`.
+- Trained models stay with their set, also on OMERO (`model_files.attach`, `list_models`,
+  `fetch`), with the images they learned from, settings, versions and scores. The outlines found
+  on the test images are kept as well, so a score can be counted again.
+
+**A record that can be checked**
+
+- A set keeps the [history of every outline](concepts.md#who-drew-what-and-earlier-outlines): who
+  drew, corrected, checked or left it out, when, and with exactly which model. Correcting an
+  outline no longer deletes the earlier one; `ts.restore()` brings it back.
+- The images a set was chosen from are kept (`candidates.csv`), and `ts.check_choice()` makes the
+  choice again and compares. The config says which version made the set (`created_with`).
+- Pixel size and channel names are kept with the set; exported TIFFs carry their pixel size. The
+  RO-Crate lists the trained models with their scores.
+- Times are saved with their time zone. Times without one are still read.
+
+**Safer**
+
+- A set opened on the wrong OMERO server is refused (`WrongServer`); it used to read whatever
+  images had its IDs there.
+- `TrainingSet.open(..., read_only=True)` changes nothing, and `ts.may_write` tells whether OMERO
+  lets you change the set.
+- Refused: a set whose OMERO table names files outside its folder, a config with YAML aliases
+  (`*name`), and a mask on OMERO with more pixels than its image. On Linux and macOS only you can
+  open the folder with saved logins.
+- **What was accepted is uploaded at the next open**, corrections too, as the work of whoever
+  accepted it, also on a shared computer. If somebody else changed the image since, theirs stays,
+  the app says so, and `ts.restore()` can put yours back. Starting again in the same window saves
+  it too.
+- On a full disk, or in a folder you may not change, a set opens to look at.
+- One program at a time works on a set in a folder; a second one can look at it.
+- Two people who start or save at the same moment no longer get the same session number or
+  overwrite each other's table row. *Make a copy to share* saves only the fields you changed.
+
+**Fixed**
+
+- An image outlined to its edges, without any background, lost its first object in the ROIs.
+- Of two context channels with the same name only one was shown; the second is now `Fluo (2)`.
+- `localhost` and `localhost:6064` overwrote each other in the list of known servers.
+- Container pickers drop a late answer for a type or group that is no longer chosen, and the seed
+  field names what is wrong with it.
+- The `omero-annotate-ai train` command works without omero-py; the OMERO-backed names load on
+  first use.
+- `pip install` brings SciPy and Pillow, which the package uses.
+
 ## 0.6.1
 
 - **Add timepoints to images in a set.** `TrainingSet.add_units(images, timepoints=...,

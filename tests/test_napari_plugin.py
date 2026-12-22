@@ -2,6 +2,7 @@
 
 import inspect
 import os
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ pytest.importorskip("pytestqt")
 
 from omero_annotate_ai.napari_plugin._workers import Embedding  # noqa: E402
 from omero_annotate_ai.trainingset import summarize  # noqa: E402
-from tests.fakes import annotate, create_set, omero_set  # noqa: E402
+from tests.fakes import annotate, create_set, omero_set, reopen  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -574,18 +575,23 @@ class TestDock:
     ):
         from datetime import UTC, datetime
 
-        from omero_annotate_ai.session import NEEDS_REVIEW
-
         ts, source, omero, home = _make_set(tmp_path, "omero", n_images=3)
+        anna = reopen(ts, source, omero, user="anna", home=home)
+        waiting = ts.rows[1].annotation_id
+        session = anna.start_session(ids=[waiting])  # she could not upload it
+        session.next_batch()
+        mask = tmp_path / "mask.tif"
+        tifffile.imwrite(mask, np.ones((16, 16), np.uint16))
+        session.keep(waiting, mask)
+        session.finish()
+        omero.fail = {"label": omero.calls.get("label", 0) + 1}
         table = omero.tables[ts.table_id]
         table.loc[0, "claimed_by"] = "1@someone/elsewhere"
         table.loc[0, "claimed_at"] = datetime.now(UTC).isoformat()
-        ts.rows[1].error = NEEDS_REVIEW + "the local mask differs"
-        ts.save_local_table()
         widget, _, _ = make_dock(home, source, omero, conn=omero.conn())
         _start(widget, qtbot)
 
-        assert "1 image(s) need review" in widget.notice.text()
+        assert "1 image(s) are skipped" in widget.notice.text()
         assert "another computer" in widget.notice.text()
         assert widget._batch is not None
         shown = {item.annotation_id for item in widget._batch.items}
@@ -856,7 +862,7 @@ class TestDock:
         history = sc.SimpleOMEROConnection()._get_connections_file()
         gateway_class = MagicMock()
         gateway_class.return_value = _fake_gateway()
-        monkeypatch.setattr(sc, "BlitzGateway", gateway_class)
+        monkeypatch.setattr(sc, "CheckedGateway", gateway_class)
         widget.host.setText("omero.example.org")
         widget.user.setText("someone")
         widget.password.setText("secret")
@@ -1007,6 +1013,88 @@ class TestWizard:
         conn.setGroupForSession.assert_called_with(5)
         assert widget.browser.group.currentText() == "other lab"
         assert widget.browser.owner.currentText() == "All members"
+
+    def test_a_superscript_is_not_an_id(self, wizard):
+        """A digit to Python, but int() refuses it."""
+        browser = wizard[0].browser
+        browser.search.setText("\N{SUPERSCRIPT TWO}")
+        assert not browser.find.isEnabled()
+
+    @pytest.fixture
+    def slow_browser(self, qtbot, monkeypatch):
+        """A browser whose OMERO calls answer when the test says so."""
+        from unittest.mock import MagicMock
+
+        from omero_annotate_ai.napari_plugin import _wizard
+
+        lists = {"dataset": [("nuclei", 1)], "plate": [("screen A", 1)]}
+        monkeypatch.setattr(_wizard, "list_groups", lambda conn: [("lab", 1)])
+        monkeypatch.setattr(
+            _wizard, "list_group_members", lambda conn, gid: [("Bob", 9)]
+        )
+        monkeypatch.setattr(
+            _wizard,
+            "list_containers",
+            lambda conn, kind, owner=None: [
+                (f"{name} of {owner}", cid) for name, cid in lists[kind]
+            ],
+        )
+        waiting = []
+        browser = _wizard.ContainerBrowser(lambda fn, done: waiting.append((fn, done)))
+        qtbot.addWidget(browser)
+        conn = MagicMock()
+        conn.getEventContext.return_value.groupId = 1
+        conn.getUserId.return_value = 2
+
+        def answer(n=1):
+            for _ in range(n):
+                fn, done = waiting.pop(0)
+                done(fn())
+
+        def switch(kind):
+            browser.container_type.setCurrentText(kind)
+            browser._on_type()
+
+        def listed():
+            return [browser.list.item(i).text() for i in range(browser.list.count())]
+
+        browser.set_connection(conn)
+        return browser, waiting, answer, switch, listed
+
+    def test_an_answer_for_the_previous_type_is_dropped(self, slow_browser):
+        """Its containers would be picked as plates: another image with the same ID."""
+        browser, waiting, answer, switch, listed = slow_browser
+        answer()
+        browser._load()
+        switch("plate")
+        answer()
+        assert listed() == []
+        answer()
+        assert listed() == ["screen A of 2 (ID 1)"] and not waiting
+
+    def test_the_type_changed_before_the_groups_were_there(self, slow_browser):
+        browser, waiting, answer, switch, listed = slow_browser
+        switch("plate")
+        answer(len(waiting))
+        while waiting:
+            answer()
+        assert browser.group.currentText() == "lab"
+        assert browser.owner.currentText() == "Me"
+        assert listed() == ["screen A of 2 (ID 1)"]
+
+    def test_the_type_changed_while_an_id_is_looked_up(self, slow_browser, monkeypatch):
+        from omero_annotate_ai.napari_plugin import _wizard
+
+        browser, waiting, answer, switch, listed = slow_browser
+        answer()
+        monkeypatch.setattr(_wizard, "find_container", lambda *a: 1)
+        browser.search.setText("1")
+        browser._find()
+        switch("plate")
+        while waiting:
+            answer()
+        assert browser.selected == []  # dataset 1 is not plate 1
+        assert "screen A" in listed()[0]
 
     def test_channel_table_follows_the_annotated_channel(self, wizard, qtbot):
         widget, _, _, _ = wizard
@@ -1166,7 +1254,10 @@ class TestDockOnOmero:
         for row in reviewed.units():
             old = rows[row.annotation_id]
             assert row.label_id != old.label_id and row.roi_id != old.roi_id
-            assert omero_conn.getObject("FileAnnotation", old.label_id) is None
+            image = omero_conn.getObject("Image", row.image_id)
+            assert old.label_id not in [a.getId() for a in image.listAnnotations()]
+            earlier = reviewed.history.mask(row.annotation_id, old.mask_digest)
+            assert earlier is not None and earlier.max() == 1  # it hangs on the set
             assert omero_conn.getObject("Roi", old.roi_id) is None
         kinds = [(s.kind, s.n_annotated, s.note) for s in reviewed.config.sessions]
         assert kinds == [("annotate", 2, "first pass"), ("review", 2, "review pass")]
@@ -1445,10 +1536,12 @@ def test_manifest_is_valid_and_points_at_the_widget():
     import omero_annotate_ai.napari_plugin as plugin
 
     manifest = PluginManifest.from_file(Path(plugin.__file__).with_name("napari.yaml"))
-    (command,) = manifest.contributions.commands or []
-    module, _, attr = (command.python_name or "").partition(":")
-    widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
-    assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
+    commands = manifest.contributions.commands or []
+    assert len(commands) == 2  # the app's panel, and this plugin
+    for command in commands:
+        module, _, attr = (command.python_name or "").partition(":")
+        widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
+        assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
 
 
 def test_teardown_detaches_the_tracker(make_napari_viewer):
@@ -1500,3 +1593,40 @@ def test_spare_height_after_the_dock_above_got_shorter(make_napari_viewer, qtbot
     below = viewer.window.add_dock_widget(QLabel("micro"), name="micro", area="right")
     give_spare_height(viewer, below)
     qtbot.waitUntil(lambda: below.height() > 3 * above.height(), timeout=2000)
+
+
+class TestWorker:
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_an_answer_for_a_deleted_widget_is_dropped(self, qtbot, fails):
+        from qtpy.compat import isalive
+        from qtpy.QtWidgets import QLabel
+
+        from omero_annotate_ai.napari_plugin._workers import Worker
+
+        class Page(QLabel):
+            def show_answer(self, value):
+                self.setText(str(value))
+
+        gone, here = Page(), Page()
+        qtbot.addWidget(here)
+        asked, answered = threading.Event(), []
+
+        def ask():
+            asked.wait(5)
+            if fails:
+                raise ValueError("no answer")
+            return "answer"
+
+        worker = Worker("test-io")
+        for show in (gone.show_answer, lambda value: gone.setText(str(value))):
+            worker.run(ask, show, show)
+        worker.run(ask, here.show_answer, here.show_answer)
+        worker.run(lambda: None, answered.append, answered.append)
+        gone.deleteLater()
+        qtbot.waitUntil(lambda: not isalive(gone), timeout=5000)
+        with qtbot.capture_exceptions() as errors:
+            asked.set()
+            qtbot.waitUntil(lambda: bool(answered), timeout=5000)
+        assert errors == []
+        assert here.text() == ("no answer" if fails else "answer")
+        worker.shutdown()

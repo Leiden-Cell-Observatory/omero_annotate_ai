@@ -11,6 +11,8 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+installer/stage/
+src/omero_annotate_ai/COMMIT
 develop-eggs/
 dist/
 downloads/

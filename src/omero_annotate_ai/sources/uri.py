@@ -52,7 +52,14 @@ def annotation_id(
     *,
     volumetric: bool = False,
     patch: int | None = None,
+    projection: str = "",
 ) -> str:
-    """Annotation id ``{key}_{t}_{z}`` (or ``{key}_{t}_3d``), plus ``_{patch}``."""
-    base = f"{uri_key(uri)}_{t}_3d" if volumetric else f"{uri_key(uri)}_{t}_{z}"
+    """Annotation id ``{key}_{t}_{z}`` (``{key}_{t}_3d`` for a volume,
+    ``{key}_{t}_{projection}`` for a projected stack), plus ``_{patch}``."""
+    if projection:
+        base = f"{uri_key(uri)}_{t}_{projection}"
+    elif volumetric:
+        base = f"{uri_key(uri)}_{t}_3d"
+    else:
+        base = f"{uri_key(uri)}_{t}_{z}"
     return base if patch is None else f"{base}_{patch}"

@@ -13,12 +13,14 @@ import pytest
 import yaml
 from tifffile import imread, imwrite
 
+from omero_annotate_ai.bundle import input_path, read_pixel_size
 from omero_annotate_ai.core.annotation_config import (
     create_default_config,
 )
 from omero_annotate_ai.processing.bia_data import prepare_bia_data_from_table
 from omero_annotate_ai.rows import Row, rows_to_frame
 from omero_annotate_ai.schema_export import save_bia_package
+from omero_annotate_ai.sources import ImageMeta
 from tests.fakes import make_mifa_ready
 
 # --------------------------------------------------------------------------- #
@@ -45,6 +47,9 @@ class PlaneSource:
 
     def get_image(self, image_uri):
         return image_uri
+
+    def metadata(self, image):
+        return ImageMeta(image, "a", 1, 1, 3, SIZE_Y, SIZE_X, "", (None, 0.65, 0.65))
 
     def read_plane(self, image, *, t, c, z, region=None):
         self.reads.append((image, t, c, z, region))
@@ -201,9 +206,9 @@ def test_uint16_image_is_written_at_native_dtype(
 
     stats = prepare_bia_data_from_table(mock_conn, 42, tmp_path)
 
-    written = imread(
-        str(tmp_path / "annotation_input" / f"{stats['rows'][0].annotation_id}.tif")
-    )
+    path = input_path(tmp_path, stats["rows"][0].annotation_id)
+    assert read_pixel_size(path)[1] == pytest.approx(0.65)
+    written = imread(path)
     assert written.dtype == np.uint16
     assert written.max() == plane.max()
     np.testing.assert_array_equal(written, plane)  # (y, x), values unchanged
@@ -570,3 +575,18 @@ def test_image_digest_is_checked_only_when_recorded(
     )
     stats = prepare_bia_data_from_table(mock_conn, 1, tmp_path / "out")
     assert stats["n_images"] == 2
+
+
+def test_a_mask_larger_than_its_image_is_not_exported(
+    mock_conn, mock_ezomero, tmp_path
+):
+    def bomb(conn, label_id, folder, **kwargs):
+        path = Path(folder) / "mask.tif"
+        imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
+        return str(path)
+
+    mock_ezomero.get_table.return_value = build_table([annotation()])
+    mock_ezomero.get_file_annotation.side_effect = bomb
+    with pytest.warns(UserWarning, match="Failed to export mask"):
+        prepare_bia_data_from_table(mock_conn, 42, tmp_path)
+    assert not list(tmp_path.rglob("*_mask.tif"))

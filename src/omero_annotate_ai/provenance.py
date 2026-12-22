@@ -24,15 +24,20 @@ form the Bioimage Annotation Schema exports carry (``content_codes.region``).
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.metadata
+import json
+import subprocess
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import cv2
 import numpy as np
 import tifffile
 from bioimage_annotation_schema import datamodel as bas
+
+from .planning import PLANNER
 
 # Bits (of 64) two Image-Codes may differ in and still count as a near-duplicate.
 NEAR_DUPLICATE_BITS = 12
@@ -155,6 +160,48 @@ def _version(package: str) -> str:
         return importlib.metadata.version(package)
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
+
+
+@functools.cache
+def _commit() -> str | None:
+    """The commit this package was built from or runs from, when it can be told:
+    written by the installers' build, kept by pip for an install from git, or asked of
+    git in a source checkout (``-dirty`` with changes that are not committed)."""
+    package = Path(__file__).parent
+    built = package / "COMMIT"
+    if built.is_file():
+        return built.read_text(encoding="ascii").strip() or None
+    try:
+        source = importlib.metadata.distribution("omero-annotate-ai").read_text(
+            "direct_url.json"
+        )
+    except importlib.metadata.PackageNotFoundError:
+        source = None
+    recorded = json.loads(source or "{}").get("vcs_info", {}).get("commit_id")
+    if recorded or not (package.parents[1] / ".git").exists():
+        return recorded
+    ask = ["describe", "--always", "--dirty", "--exclude", "*", "--abbrev=40"]
+    try:
+        return subprocess.run(
+            ["git", "-C", str(package.parents[1]), *ask],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def made_with() -> dict[str, Any]:
+    """What chooses the images of a set: this version, its commit when known, and the
+    number of the planner (see :data:`omero_annotate_ai.planning.PLANNER`)."""
+    commit = _commit()
+    return {
+        "version": _version("omero-annotate-ai"),
+        **({"commit": commit} if commit else {}),
+        "planner": PLANNER,
+    }
 
 
 def code_method() -> bas.CodeMethod:

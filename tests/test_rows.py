@@ -1,18 +1,22 @@
 """Rows and their one table codec (omero_annotate_ai.rows)."""
 
+from datetime import UTC, datetime
+
 import pandas as pd
 import pytest
 
+from omero_annotate_ai.errors import UnsupportedTableError
 from omero_annotate_ai.planning import ImageIdentity, Unit
 from omero_annotate_ai.rows import (
     OMERO_ID_UNSET,
     Row,
-    keep_local_codes,
+    keep_local_values,
     progress_summary,
     rows_from_frame,
     rows_to_frame,
     split_report,
     split_summary,
+    unit_noun,
 )
 
 
@@ -64,6 +68,7 @@ class TestRow:
         first = row.annotation_created_at
         row.mark_processed()
         assert row.processed and row.annotation_created_at == first
+        assert datetime.fromisoformat(first).tzinfo is not None
 
 
 @pytest.mark.unit
@@ -99,10 +104,10 @@ class TestCodec:
         # A table without the column returns rows without it; the local CSV has it.
         local = _zarr_row(mask_digest="d", segmented_with="stardist:x")
         theirs = _zarr_row(mask_digest="d")
-        keep_local_codes(theirs, local)
+        keep_local_values(theirs, local)
         assert theirs.segmented_with == "stardist:x"
         other_mask = _zarr_row(mask_digest="e")
-        keep_local_codes(other_mask, local)
+        keep_local_values(other_mask, local)
         assert other_mask.segmented_with is None
 
     def test_unset_ids_are_zero_on_the_table_and_none_back(self):
@@ -127,6 +132,27 @@ class TestCodec:
 
 
 @pytest.mark.unit
+class TestNamesFromTheTable:
+    """Everybody in an OMERO group can write the table; ids become file names."""
+
+    @pytest.mark.parametrize(
+        "name", ["../../x", "/tmp/x", "C:\\x", "a/b", "a\\b", "..", "", "a.b", "a\n"]
+    )
+    def test_an_id_that_leads_out_of_the_folder_is_refused(self, name):
+        frame = rows_to_frame([_zarr_row()])
+        frame["annotation_id"] = name
+        with pytest.raises(UnsupportedTableError, match="not opened"):
+            rows_from_frame(frame)
+
+    def test_an_infinite_number_is_none(self):
+        frame = rows_to_frame([_zarr_row()]).astype(
+            {"label_id": float, "patch_x": float}
+        )
+        frame["label_id"] = frame["patch_x"] = float("inf")
+        [row] = rows_from_frame(frame)
+        assert row.label_id is None and row.patch_x == 0
+
+
 class TestReports:
     def _rows(self):
         return [
@@ -163,3 +189,56 @@ class TestReports:
         report = split_report(self._rows(), "image")
         assert report["images"]["spanning_splits"] == ["omero:image:1"]
         assert "1 of 2 images" in split_summary(report)
+
+
+@pytest.mark.unit
+class TestProjectionAndObjectCount:
+    def test_round_trip(self):
+        row = _zarr_row(projection="focus", n_objects=7)
+        (again,) = rows_from_frame(rows_to_frame([row]))
+        assert (again.projection, again.n_objects) == ("focus", 7)
+        (plain,) = rows_from_frame(rows_to_frame([_zarr_row()]))
+        assert (plain.projection, plain.n_objects) == ("", None)
+
+    def test_a_table_without_the_new_columns_still_works(self):
+        frame = rows_to_frame([_zarr_row(processed=True)]).drop(
+            columns=["projection", "n_objects"]
+        )
+        (row,) = rows_from_frame(frame)
+        assert (row.projection, row.n_objects, row.processed) == ("", None, True)
+
+    def test_unit_of_a_projection_has_no_z_slice(self):
+        row = _zarr_row(projection="max", z_start=0, z_end=4, z_length=5)
+        assert row.unit().z_slice == -1
+        assert row.unit().projection == "max"
+        assert Row.from_unit(row.unit()).projection == "max"
+
+
+NOW = datetime.now(UTC)
+
+
+def _unit(number: int, session: int = -1, compound: str = "DMSO", **fields) -> Row:
+    done = session > 0
+    fields.setdefault("n_objects", 5 if done else None)
+    return Row(
+        image_id=number,
+        image_name=f"img{number}",
+        annotation_id=f"{number}_0_0",
+        well="B2",
+        well_metadata={"compound": compound},
+        processed=done,
+        session=session,
+        annotation_updated_at=datetime.now(UTC).isoformat() if done else None,
+        **fields,
+    )
+
+
+@pytest.mark.unit
+class TestUnitNoun:
+    def test_an_image_annotated_once_is_an_image(self):
+        assert unit_noun([_unit(1), _unit(2)]) == "image"
+        assert unit_noun([]) == "image"
+
+    def test_several_timepoints_or_patches_are_parts(self):
+        second = _unit(1).model_copy(update={"annotation_id": "1_1_0", "timepoint": 1})
+        assert unit_noun([_unit(1), second, _unit(2)]) == "part"

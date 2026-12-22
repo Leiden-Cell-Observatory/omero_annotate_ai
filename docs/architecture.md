@@ -1,58 +1,77 @@
 # Architecture
 
-How the package is put together, for contributors. It describes the code as it is now.
+How the package is put together, for contributors. It describes the code as it is now; each module
+says the rest in its docstring.
 
 ```mermaid
-flowchart LR
-    W[widgets / notebooks / napari] --> P[trainingset]
-    F[core.annotation_pipeline<br/>deprecated facade] --> P
-    C[core.annotation_config] --> P
-    P --> RW[rows]
-    P --> PL[planning]
-    P --> SE[session]
-    P --> R[reconcile]
-    SE --> CL[claims]
-    SE --> A[annotators]
-    SE --> B[bundle]
-    R --> SE
-    P --> S[sources]
-    SE --> O[omero]
-    P --> E[events]
-    A --> N[(micro-SAM / napari)]
-    S --> OM[(OMERO / OME-Zarr)]
-    O --> OM
+flowchart TB
+  subgraph W["The app is one window: napari"]
+    direction LR
+    N["<b>napari, unchanged</b><br/>image, label tools, layer list,<br/>contrast, undo, shortcuts"]
+    P["<b>Panel with the 5 steps</b><br/>one step open at a time,<br/>one main button per step"]
+    P -- "shows image and labels" --> N
+    N -- "labels you drew" --> P
+  end
+  P -- "open, save" --> C["<b>omero_annotate_ai</b><br/>training set, sessions, saving<br/>(the same code as the napari plugin<br/>and the notebooks)"]
+  P -- "click, find objects, run" --> A["<b>Appose</b><br/>one process per model"]
+  P -- "train" --> J["<b>A process of its own</b><br/>in the environment of Cellpose 4"]
+  C <--> O[("<b>OMERO</b><br/>images, labels,<br/>table, models")]
+  C <--> D[("<b>Folder on this computer</b><br/>copy of the labels, models")]
+  A --> S["micro-SAM"]
+  A --> CP["Cellpose"]
+  A --> SD["StarDist"]
 ```
 
-| Part | Responsibility |
+## The package
+
+| Part | What it does |
 |---|---|
-| `core/annotation_config.py` | A training set's definition (pydantic, config version 4) and its YAML form: schema sections (the Bioimage Annotation Schema's models: description, `sampling`, `split`) and tool sections (what to run and where), plus `identity` (table ID or local ID) and `sessions` (with notes). Rows are not part of it. Removed keys raise `RemovedConfigKey`. |
-| `trainingset.py` | `TrainingSet`: create (select images, plan units, create the table) or open (by table ID or folder, repair), annotate, review, extend, notes, `describe` (description fields after creation), external tools (`prepare_external`, `collect_masks` from `external_output/`). Lists images and loads pixels. `OmeroWrites` holds every OMERO call it makes (replaceable in tests). Read-only `list_training_sets` / `summarize`. |
-| `rows.py` | `Row`, one per annotation unit, and the one codec between rows and a table (`tracking_table.csv` and the OMERO table). |
-| `core/annotation_pipeline.py` | Deprecated `create_pipeline` facade over `TrainingSet`, for older notebooks and scripts. |
-| `session.py` | One annotation session, step by step: `next_batch()`, `commit()`, `release()`, `finish()`. Owns the write order of a unit: mask into the bundle, local accept (CSV), upload label then ROI (each ID saved straight away, tagged), table update per commit (only the rows it saved). A review session hands out annotated units with their saved mask and replaces changed ones: new upload first, then the old one deleted. `exclude()` marks units done without mask or uploads (`annotation_type: excluded`): never handed out, reviewed or exported again; a commit in the same session turns one back into an annotation. |
-| `claims.py` | Several computers on one OMERO set: a session claims a batch's units in the table (`claimed_by`, `claimed_at`) before showing them, releases them on commit or hand-back. Claims of the same owner (user and computer) never block; others expire after `workflow.claim_hours`. Claims write only the claim cells, and only if they are unchanged since read; `commit()` re-reads each row before uploading and adopts uploads already carrying the unit's tag, so a unit saved elsewhere is never uploaded twice. Failed and conflicting units are unclaimed at once; `collect_masks()` claims like a session. The config on OMERO is merged on publish: other computers' sessions, notes set here, and the larger image counts; the newest config file wins, and a session number taken by another computer at the same moment is renumbered. |
-| `reconcile.py` | On resume, compares the OMERO table, the local CSV and the mask files per unit (`decide`) and repairs: adopts tagged uploads, uploads what is missing, finishes an interrupted review (keeps the newer tagged upload that holds the local mask), reports pixel mismatches, leaves excluded units excluded. Idempotent. |
-| `events.py` | What a run reports (`UnitCommitted`, `UploadFailed`, `ReconcileAction`, `Progress`, ...) to an `EventSink`; default: logging. Front-ends pass their own. |
-| `planning.py` | Pure planning: which images go to which split (`plan_split`), the units of one image (`units_for_image`), and which images to add to a set (`plan_extension`). Every random choice comes from `split.seed` via `rng_for`, so a plan can be reproduced. |
-| `annotators.py` | The `Annotator` protocol and its two implementations: `MicroSamAnnotator` (napari, interactive; a review passes the saved masks as micro-SAM's `initial_segmentations`) and `ScriptedAnnotator` (draws masks with a function; for scripts and tests). |
-| `sources/` | Reading pixels and image sizes from OMERO or OME-Zarr behind one `ImageSource` protocol. |
-| `omero/` | OMERO access: the tracking table (updated in place, so its ID identifies the training set), uploads of ROIs and labels, connections (`ConnectionFailed`), and `delete_training_set` (by table ID and tag, dry run first, refuses other users' objects). |
-| `processing/` | Training data export (`export_training_set`: OMERO set via `prepare_training_data_from_table`, local set via `reorganize_local_data_for_training`, by each row's category), normalisation for micro-SAM/BiaPy, and training helpers. |
-| `forms.py` | The *New training set* form as plain data (`NewSetForm.to_config()`) and the logic behind its pickers (search, channel rows, well filters), shared by the Jupyter widgets and the napari dock so both behave the same. |
-| `widgets/` | ipywidgets front-ends: OMERO connection (history of servers and usernames, never passwords), a container picker (group, owner, search, go to ID, several containers), the workflow widget (New / Open training set, channels and well filters, annotate or review, progress from events, session notes) and table selection for exports. |
-| `bundle.py` | Where a training set's files live: one folder per set under the home folder (`$OMERO_ANNOTATE_AI_HOME`, else `~/omero_annotate_ai`), atomic writes, a fresh scratch folder per batch, `annotation_output/` for accepted masks only, masks matched to units by exact file name, and pixel digests. |
-| `provenance.py` | Optional ISCC Image-Codes (`provenance` extra, `iscc-lib`) of each unit's image and mask, stored next to the pixel digests; repair and export messages use them to say whether a changed file is a near-duplicate or different content. `code_method()` states how codes are made, for the export's `content_codes`. Without the extra nothing is computed. |
-| `schema_export.py`, `processing/bia_data.py` | A set as Bioimage Annotation Schema documents (`annotation-set.yaml`, `annotation-records.csv`); the RO-Crate, Croissant and bioimage.io descriptions (`TrainingSet.write_ro_crate()`, `write_croissant()`, `write_bioimageio_dataset()`, on request) and the MIFA / BioImage Archive bundle (`save_bia_package`) come from the schema library. `bia_data` downloads OMERO units for the bundle. |
-| `errors.py` | The package's exceptions; all derive from `OmeroAnnotateAIError`. |
+| `core/annotation_config.py` | What a training set is, as pydantic models and YAML (config version 4) |
+| `trainingset.py` | `TrainingSet`: create, open, annotate, review, extend, describe. `OmeroWrites` holds every OMERO call it makes, so tests can replace them |
+| `rows.py`, `bundle.py` | One row per image or patch, for the CSV and the OMERO table; the set's folder: atomic writes, pixel digests, the lock |
+| `planning.py`, `candidates.py` | Which images go where, always from `split.seed`; the list they were chosen from |
+| `session.py`, `claims.py`, `history.py` | Hands out images and saves them; reserves them on OMERO; who drew, changed or checked what, with the replaced labels |
+| `reconcile.py` | Compares table, folder and OMERO when a set is opened, and repairs |
+| `annotators.py`, `presegment.py` | How `ts.annotate()` gets its masks: micro-SAM's annotator, or a function; the optional dock beside it that proposes objects |
+| `sources/`, `omero/` | Pixels from OMERO or OME-Zarr; the table, uploads, logins, certificates, model files |
+| `processing/` | Export and training data, `train()`, measurements of objects, scores, the record kept with a model |
+| `sharing.py`, `schema_export.py`, `provenance.py` | Copies for others without login names, in open formats; ISCC codes |
+| `forms.py`, `widgets/`, `napari_plugin/` | The *New training set* form without its looks; its Jupyter and napari front-ends |
+| `events.py`, `errors.py`, `words.py` | What a run reports; exceptions; numbers in sentences |
 
-**Rules of thumb**
+Rules the core keeps:
 
-- `planning.py`, `annotators.py`, `bundle.py`, `errors.py`, `events.py`, `session.py`,
-  `reconcile.py` and `claims.py` are type-checked strictly (pyright); nothing in the core prints. The
-  workflow widget only holds form state: it builds a request that `open_or_create`
-  turns into a `TrainingSet`, and shows progress from the events.
-- A protocol needs two real implementations before it is introduced.
-- Tests: unit tests mirror the modules (`tests/test_planning.py`, `tests/test_rows.py`,
-  `tests/test_trainingset.py`, `tests/test_session.py`, `tests/test_reconcile.py`, ...) and use the in-memory OMERO in
-  `tests/fakes.py`, which can fail or "crash" any call; `tests/test_functional_workflow.py`
-  runs the whole workflow against a Docker OMERO and is the acceptance suite.
+- A mask is in the folder, with who accepted it, before it goes to OMERO. Uploads carry a tag, so a
+  crash at any point can be repaired without a second copy.
+- Who saves first wins. Other masks go to `annotation_output/conflicts/`; replaced ones to `history/`.
+- One program at a time writes in a set's folder; others get the set `read_only`.
+- Removed config keys raise `RemovedConfigKey`. Nothing in the core prints.
+
+## The app
+
+| To change (in `app/`) | Open |
+|---|---|
+| The panel, its workers, opening a set, closing | `panel.py`; `step.py` for what it asks of a step |
+| A step | `step_images.py`, `step_label.py`, `step_train.py`, `step_run.py`, `step_export.py` |
+| The form of a new training set; the list of sets | `new_set.py`; `sets.py` |
+| Image and labels as napari layers | `viewer.py` |
+| Which image is next, saving, trying again | `loop.py` |
+| micro-SAM's clicks and boxes; the model that labels whole images; comparing models | `asking.py`, `tiles.py`; `model_choice.py`; `compare.py` |
+| Processes and environments of the models; installing them | `models.py`, `envs.py`; `models_dialog.py` |
+| What a training or a run does, without Qt; the models of a set | `training.py`, `run_model.py`; `trained.py` |
+| When it does it | `jobs.py` (the training process); `background.py`, `run_job.py` |
+| The two exports | `save_results.py`, `publish.py` |
+| Login, account, messages, small widgets | `login.py`, `account.py`, `messages.py`, `parts.py`, `labels.py`, `image_list.py`, `curve.py` |
+| Colours, icons, the style sheet | `look.py`: one colour per step, in napari's theme. Check both themes |
+
+- The app never imports PyTorch. A model that crashes does not take the window with it.
+- The app is napari with `Panel` docked (`__main__.py`). `InNapari` is the same panel for napari's
+  Plugins menu (`napari_plugin/napari.yaml`); it must not use napari's private parts of the viewer.
+- OMERO and the folder are used on the IO worker, models on the compute worker
+  (`napari_plugin/_workers.py`), one thread each.
+- Everything that changes labels goes through napari's Labels layer, so its undo takes it back.
+- *Run on all images* writes into a second set, one per model (`outlined_in` in the config's
+  extension), so what a model made never becomes training data.
+
+The installer (`installer/`, `install.sh`) is not part of the package: it makes one locked
+environment for the app and one per model, and tries each.

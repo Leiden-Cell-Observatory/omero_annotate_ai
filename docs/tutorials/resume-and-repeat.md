@@ -21,6 +21,10 @@ the same images and patches as before. A local set (`storage: local`) is opened 
 folder: `TrainingSet.open("~/omero_annotate_ai/local/<id>_<name>")`. In the widget,
 choose *Open training set* and pick the set.
 
+To only look at a set, open it with `read_only=True`: nothing is repaired, claimed or
+written, also when a session on this computer was interrupted. What would change it raises
+`NoWriteAccess`; open it again without `read_only` to go on.
+
 On an opened set you can change only what does not alter the existing rows:
 
 - more timepoints of images in the set:
@@ -56,8 +60,9 @@ A session that stopped without finishing (napari closed, kernel died) is marked
 
 `ts.review()` (or *Review annotated* in the widget) opens annotated units with their saved
 masks so you can correct them; a changed mask replaces the upload on OMERO. Replacing is
-crash-safe too: the new label file and ROI are uploaded before the old ones are deleted,
-and opening the set finishes a replacement a crash interrupted. See the
+crash-safe too: the new label file and ROI are uploaded before the old ones are taken away,
+and opening the set finishes a replacement a crash interrupted. The earlier outlines are
+[kept with the set](../concepts.md#who-drew-what-and-earlier-outlines). See the
 [micro-SAM tutorial](microsam-annotation-pipeline.md#correct-earlier-annotations).
 
 ### Several computers, one set
@@ -76,7 +81,13 @@ session takes those units straight away, and opening the set releases them.
 
 If a claim expired and someone else saved the unit first, your mask is not uploaded
 over theirs: it is kept in `annotation_output/conflicts/` and the session reports it.
-Local sets (`storage: local`) have no claims; their folder belongs to one computer.
+`ts.history.unsaved(unit_id)` lists such masks and `ts.restore(unit_id, digest)` makes one
+the current mask after all.
+
+On one computer, one program at a time works on a set. While a session goes on in the
+desktop app, a notebook opens the set to look at only (`ts.in_use` says why), and the other
+way round. An open notebook without a session keeps nobody out. Local sets
+(`storage: local`) have no claims; this is what protects them.
 
 ### What resuming repairs
 
@@ -88,7 +99,9 @@ and the mask files for every unit and finishes the job:
 
 - uploads the table never recorded are found by their tag and adopted, never uploaded
   a second time;
-- masks saved locally but not uploaded are uploaded;
+- masks accepted here but not saved, corrections too, are uploaded as the work of whoever
+  accepted them, unless somebody else changed the unit since: then theirs stays and yours is
+  kept (event `kept`);
 - a unit whose upload failed is tried again (the error is kept in the local
   `tracking_table.csv`, column `error`).
 
@@ -163,36 +176,70 @@ Notebook: [annotate from YAML (marimo)](https://github.com/Leiden-Cell-Observato
 ## Share or archive a set (RO-Crate)
 
 ```python
-ts.write_ro_crate()  # writes ro-crate-metadata.json into ts.bundle_dir
+ts.describe(license="CC-BY-4.0")  # or CC0-1.0; nobody chooses it for you
+ts.write_ro_crate()  # writes a copy for others into ts.shared_dir()
 ```
 
-It first writes the set as two
+In the app: step 5, *Make a copy to share*, then *Make the copy*. It is made while you work on, and
+*Open folder* shows it.
+
+Annotators are called "annotator 1", "annotator 2" and so on, unless a person chose to be
+named with `ts.name_me(...)` or in the app under *Make a copy to share*. Login names and paths
+on your computer or server never go into the copy, and session notes only after
+`ts.share_notes(True)`; what you typed yourself (descriptions, reasons, well conditions)
+goes in as you wrote it.
+
+The copy is a folder of its own with the images, the masks, `config.yaml`,
+`tracking_table.csv`, `history.csv` (who drew, changed and checked what, under the same
+public names; the replaced outlines themselves stay in your own set), `candidates.csv` and
+the records of the trained models. The set is also written as two
 [Bioimage Annotation Schema](https://github.com/Leiden-Cell-Observatory/bioimage-annotation-schema)
 documents, `annotation-set.yaml` (the description, sessions and normalisation) and
 `annotation-records.csv` (one record per unit), both checked against the schema. The
-crate then describes the set's folder as an [RO-Crate](https://www.researchobject.org/ro-crate/)
+crate then describes the folder as an [RO-Crate](https://www.researchobject.org/ro-crate/)
 (1.1), the JSON-LD format repositories and workflow tools such as WorkflowHub and Galaxy
 read. It lists the config, the tracking table, every annotated image and mask with its
 pixel digest (and ISCC code with the `provenance` extra), the source images by URI
 (local OME-Zarr stores by name only, never their path), and every session as an action
-with who, when, which model and its note. Write it when you
-share or archive the folder; zip the folder and it is a self-describing dataset.
+with who, when and which model, and the trained models with their scores (not their
+weights). Zip the folder and it is a self-describing dataset; share this folder, not the
+set's own. Images and masks carry their pixel size.
+
+## Check how the images were chosen
+
+```python
+print(ts.check_choice().words)  # makes the choice again and compares
+```
+
+`candidates.csv` lists every image the set was chosen from, with its well, conditions and,
+where it applies, why it was left out. With the seed in `config.yaml` that is enough to make
+the choice again, also when images were added to or deleted from the dataset or plate since.
+On a copy somebody sent you, without OMERO:
+
+```python
+from omero_annotate_ai.candidates import check_folder
+
+print(check_folder("nuclei_shared").words)
+```
+
+`config.yaml` says which version made the set (`created_with`: version, commit and
+`planner`, the number of the way of choosing).
 
 ## Describe a set for ML tools (Croissant, bioimage.io)
 
 ```python
-ts.write_croissant()  # writes croissant.json into ts.bundle_dir
-ts.write_bioimageio_dataset()  # writes rdf.yaml into ts.bundle_dir
+ts.write_croissant()  # writes croissant.json into ts.shared_dir()
+ts.write_bioimageio_dataset()  # writes rdf.yaml into ts.shared_dir()
 ```
 
 [Croissant](https://mlcommons.org/croissant/) is the MLCommons dataset format that ML
 frameworks and dataset hubs load: `croissant.json` lists the masks and image regions of
 the annotated units with their split, classes and sessions. `rdf.yaml` describes the set
 as a [bioimage.io](https://bioimage.io) dataset, so a model trained on it can point to it.
-Both also write the schema documents, like `ts.write_ro_crate()`.
+Both make the same copy as `ts.write_ro_crate()`, with the schema documents.
 
 They describe a published set, so they need what a reader of the dataset needs:
-`description`, `authors` and `url` (where the set is published) for both, and for
+`license`, `description`, `authors` and `url` (where the set is published) for both, and for
 bioimage.io also `keywords` and a paper with a DOI under `study.publications`. When one
 is missing they raise `CroissantNotReady` or `BioimageioNotReady` naming it; see
 [schema sections](../configuration.md#schema-sections).

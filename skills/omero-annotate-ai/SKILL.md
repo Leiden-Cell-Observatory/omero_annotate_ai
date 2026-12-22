@@ -1,6 +1,6 @@
 ---
 name: omero-annotate-ai
-description: Use when helping someone run omero-annotate-ai / omero_annotate_ai (0.6) - connecting to OMERO for annotation, writing or debugging a training-set config YAML (config_version 4, sampling, split, training, storage local, source zarr, RemovedConfigKey or unknown-key errors), creating or resuming a training set with TrainingSet.create / TrainingSet.open and ts.annotate (micro-SAM in napari), review, extend, describe, session notes, several computers on one set, Cellpose or other tools via prepare_external / collect_masks, OME-Zarr / IDR / BioImage Archive data without OMERO, finding a set's folder, masks, ROIs and tracking table, exporting training data (export_training_set, setup_training / run_training, BiaPy), BioImage Archive / MIFA / RO-Crate / Croissant / bioimage.io export (save_bia_package, write_ro_crate, write_croissant, write_bioimageio_dataset), deleting a set (delete_training_set), the napari plugin, or porting old notebooks (create_pipeline, run_full_micro_sam_workflow, read_only_mode, spatial_coverage are old or deprecated).
+description: Use when helping someone run omero-annotate-ai / omero_annotate_ai (0.7), also the desktop app OMERO Annotate - connecting to OMERO for annotation, writing or debugging a training-set config YAML (config_version 4, sampling, split, training, storage local, source zarr, RemovedConfigKey or unknown-key errors), creating or resuming a training set with TrainingSet.create / TrainingSet.open and ts.annotate (micro-SAM in napari), review, extend, describe, session notes, several computers on one set, Cellpose or other tools via prepare_external / collect_masks, OME-Zarr / IDR / BioImage Archive data without OMERO, finding a set's folder, masks, ROIs and tracking table, exporting training data (export_training_set, train() / omero-annotate-ai train for micro-SAM, Cellpose, BiaPy), BioImage Archive / MIFA / RO-Crate / Croissant / bioimage.io export (save_bia_package, write_ro_crate, write_croissant, write_bioimageio_dataset), deleting a set (delete_training_set), the napari plugin, or porting old notebooks (create_pipeline, run_full_micro_sam_workflow, read_only_mode, spatial_coverage are old or deprecated).
 ---
 
 # omero-annotate-ai
@@ -14,8 +14,8 @@ masks, ROIs and a tracking table on OMERO plus a local folder. Exports training 
 BioImage Archive / RO-Crate bundles. Repo: Leiden-Cell-Observatory/omero_annotate_ai.
 Changing the package itself: read the repo's `docs/architecture.md`, not this skill.
 
-**Version first.** This skill follows 0.6.0 (config version 4, the Bioimage Annotation
-Schema sections `sampling` / `split`). Releases up to 0.5.2 are older: config
+**Version first.** This skill follows 0.7.0 (config version 4, the Bioimage Annotation
+Schema sections `sampling` / `split`; 0.6 lacks `ts.history` and `ts.shared_dir()`). Releases up to 0.5.2 are older: config
 `schema_version: 3` with `spatial_coverage`. Check with
 `from omero_annotate_ai.core import annotation_config as c; hasattr(c, "CONFIG_VERSION")`
 (True = this skill; False = 0.5.2 or older, see reference.md "Versions").
@@ -91,6 +91,15 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 `provenance` (ISCC codes), `all`. BioImage Archive export also needs
 `pip install "git+https://github.com/BioImage-Archive/bia-mifa-models.git@v1.1.5"`.
 
+## The desktop app
+
+*OMERO Annotate* (`omero-annotate`, its own installer, no Python needed) is napari with a panel of
+five steps: Images, Label, Train (Cellpose 4), Run on all images, Export (labels and
+measurements, copy to share). Offer it to people who do not write code; `docs/app.md` explains each
+step. In a napari somebody already uses, the same panel is *Plugins → OMERO Annotate* (extra `app`). A set made in the app is an ordinary OMERO set: `TrainingSet.open(table_id, conn)`. What the model labelled is a
+second set, "<name>, all images", one per model. Not in the app: volumes, new OME-Zarr sets, several training
+channels, `extend`, `restore` and the history, well filters, session notes.
+
 ## Workflow at a glance
 
 1. Connect: widget, `SimpleOMEROConnection().connect(...)`, `.join_session(host,
@@ -108,11 +117,16 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
    `ts.describe(version="1", study={...})`. Progress (read-only):
    `summarize(ref, conn).progress` from `omero_annotate_ai.trainingset`.
 6. Training data: `export_training_set(table_id or ts.bundle_dir, out_dir, conn)`, then
-   `setup_training(result, model_name=...)` + `run_training(cfg, framework="microsam")`,
-   or point BiaPy at `train_*`/`val_*`.
+   `train(result["base_dir"], "microsam2" | "microsam" | "cellpose" | "biapy", out_dir, ...)` (or
+   `omero-annotate-ai train EXPORT_DIR --trainer ...` in a shell); `setup_training` /
+   `run_training` are removed.
 7. Share: `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()`
-   (need `description`, `authors`, `url`; bioimage.io also `keywords` and a DOI under
-   `study.publications`; `*NotReady` names what is missing); BIA: `prepare_bia_data_from_table` +
+   write a copy for others into `ts.shared_dir()` (never send `ts.bundle_dir`: login names,
+   paths). All need `license` (no default: ask the person, never choose it for them; app:
+   *Make a copy to share*). Annotators are numbered unless `ts.name_me(person)`; notes only
+   with `ts.share_notes(True)`. The last two also need `description`, `authors` and `url`,
+   bioimage.io also `keywords` and a DOI under `study.publications` (`*NotReady` names what
+   is missing). BIA: `prepare_bia_data_from_table` +
    `omero_annotate_ai.schema_export.save_bia_package`. Delete:
    `omero_functions.delete_training_set(conn, table_id)` (dry run by default).
 
@@ -131,9 +145,13 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
   set's `config.yaml` as a template remove `identity` and `sessions`. Pass the table ID
   as an int: a string is taken as a folder (`No training set in 12345`).
 - **Opening repairs.** `open` compares the OMERO table, local CSV and mask files and
-  adopts tagged uploads, uploads what is missing, marks pixel mismatches `needs review:`
-  (skipped by sessions until you delete the wrong copy). It also marks this computer's
-  unfinished sessions `interrupted` and releases its own claims.
+  adopts tagged uploads and uploads what was accepted here and not saved (corrections too),
+  credited to who accepted it. If somebody else changed the unit since, theirs stays and the
+  mask goes to `annotation_output/conflicts/` (`ts.history.unsaved(id)`, `ts.restore(id,
+  digest)`). It also marks this computer's unfinished sessions `interrupted` and releases its
+  own claims.
+- **One program at a time.** A session (app, notebook, napari) locks the set's folder until
+  `finish()`; meanwhile another program gets the set `read_only`, and `ts.in_use` says why.
 - **When OMERO is written** (`storage: omero`): at `create` the tracking table (title =
   `name`, linked to every container) and `annotation_config_table_<id>.yaml` on the
   primary container. When a napari window closes, per unit: label TIFF on the image,
@@ -154,8 +172,11 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
   copy is ignored. Local sets are opened by their folder path.
 - **Seed:** `split.seed` (generated and stored at `create` if empty) drives the split,
   random timepoints/z-slices and patch positions. Same seed + same image list = same
-  selection. Counts are split units (images, or wells with `split.unit: well`); too few
-  raises `SelectionError`. `extend` only raises counts and adds nothing with
+  selection; `ts.check_choice()` proves it from `candidates.csv`, also after images were
+  added to the dataset. Counts are split units (images, or wells with `split.unit: well`);
+  too few raises `SelectionError`. With `split.unit: image` a well is still kept on one
+  side (training, or validation and test) while there are enough wells. `extend` only
+  raises counts and adds nothing with
   `segment_all: true`.
 - **micro-SAM needs a display and wants a GPU.** napari opens a desktop window (on remote
   machines use a remote desktop, not SSH/JupyterHub). Embeddings are computed per batch
@@ -191,8 +212,9 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 - Cellpose masks saved as `_seg.npy` / `_cp_masks.png`, named by image name, or written
   to `annotation_output/`: only `external_output/{annotation_id}_mask.tif` is collected.
 - `validate_n: 0` then micro-SAM training: empty validation folder, training fails.
-- `save_bia_package` without study description, funding statement, keywords, a link and
-  `version`: raises `MifaNotReady`; fill them with `ts.describe(...)`.
+- `save_bia_package` without `license` raises `ConfigError`; without study description,
+  funding statement, keywords, a link and `version` it raises `MifaNotReady`; fill them
+  with `ts.describe(...)`.
 - `delete_training_set(conn, table_id)` without `dry_run=False` deletes nothing.
 - napari plugin for OME-Zarr data or 3D annotation: it makes and annotates 2D sets on
   OMERO images only.

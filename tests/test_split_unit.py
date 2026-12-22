@@ -40,6 +40,9 @@ class FakeImageSource:
             omero_uri(image.image_id), image.name, 1, 1, 1, 16, 16, "uint16"
         )
 
+    def channel_names(self, image):
+        return []
+
 
 _SPLIT_KEYS = {
     "split_unit": "unit",
@@ -263,6 +266,39 @@ class TestExtendByWell:
         assert {a.category for a in pipeline.rows} == {"training"}
 
 
+class TestExtendByImage:
+    def test_a_well_in_the_set_stays_on_its_side(self, tmp_path):
+        """Also for a set opened again, which knows the wells of its rows only."""
+        wells = {f"B{i}": list(range(6 * i + 1, 6 * i + 7)) for i in range(6)}
+        for seed in range(10):
+            pipeline, images = _plate_pipeline(
+                tmp_path, wells, train_n=4, validate_n=0, test_n=2, seed=seed
+            )
+            _plan(pipeline, images)
+            before = [(a.image_uri, a.category) for a in pipeline.rows]
+            known = dict(pipeline._omero_wells)
+            for row in pipeline.rows:
+                row.well = known[row.image_uri]["well"]
+            pipeline._omero_wells.clear()
+
+            def listed(ts=pipeline, known=known):
+                ts._omero_wells.update(known)
+                return list(known)
+
+            pipeline.get_image_uris = listed
+            pipeline.get_images_by_ids = lambda wanted: [
+                FakeImage(int(str(u).rsplit(":", 1)[-1])) for u in wanted
+            ]
+            pipeline._config.training.train_n = 16
+            pipeline._config.training.test_n = 8
+            assert pipeline._extend_rows() == 18
+            assert [(a.image_uri, a.category) for a in pipeline.rows[:6]] == before
+            sides = {}
+            for a in pipeline.rows:
+                sides.setdefault(a.well, set()).add(a.category)
+            assert all(len(categories) == 1 for categories in sides.values()), seed
+
+
 class TestSplitReport:
     def _config(self, anns, unit="image", rationale=None):
         config = create_default_config()
@@ -329,6 +365,7 @@ def test_mifa_method_text_states_split_unit():
     config = create_default_config()
     config.split.unit = "well"
     config.split.rationale = "Wells are the experimental unit."
+    config.license = "CC0-1.0"
     rows = [_ann(1, "B2", "training"), _ann(2, "B3", "test")]
     for row in rows:
         row.processed = True

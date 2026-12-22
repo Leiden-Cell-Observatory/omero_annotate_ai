@@ -832,7 +832,10 @@ class TestGetContainerInfoChannels:
 class TestFindAnnotationConfigForTable:
     """A training set's config is found by table ID only."""
 
-    def test_finds_newest_config_of_this_table(self, tmp_path):
+    @pytest.mark.parametrize(("newest", "found"), [(500, "run21"), (2**40, "run20")])
+    def test_newest_config_of_this_table_that_is_no_giant(
+        self, tmp_path, newest, found
+    ):
         from omero_annotate_ai.core.annotation_config import create_default_config
         from omero_annotate_ai.omero.omero_functions import (
             find_annotation_config_for_table,
@@ -858,8 +861,32 @@ class TestFindAnnotationConfigForTable:
                 side_effect=lambda c, ann_id, folder: str(paths[ann_id]),
             ),
         ):
-            config = find_annotation_config_for_table(Mock(), 7)
-        assert config.name == "run21"
+            conn = Mock()
+            conn.getObject.side_effect = lambda _, ann_id: Mock(
+                **{
+                    "getFile.return_value.getSize.return_value": newest
+                    if ann_id == 21
+                    else 500
+                }
+            )
+            config = find_annotation_config_for_table(conn, 7)
+        assert config.name == found
+
+    def test_a_lost_connection_is_not_a_set_without_config(self):
+        """The sessions of other computers would be overwritten in it."""
+        from omero_annotate_ai.omero import omero_functions
+
+        with (
+            patch.object(
+                omero_functions, "_table_containers", return_value=[("plate", 803)]
+            ),
+            patch(
+                "omero_annotate_ai.omero.omero_utils.ezomero.get_file_annotation_ids",
+                side_effect=ConnectionError,
+            ),
+            pytest.raises(ConnectionError),
+        ):
+            omero_functions.find_annotation_config_for_table(Mock(), 7)
 
     def test_none_without_config(self):
         from omero_annotate_ai.omero.omero_functions import (
@@ -878,6 +905,24 @@ class TestFindAnnotationConfigForTable:
 
 
 @pytest.mark.unit
+class TestImageNames:
+    def test_many_images_are_asked_for_in_parts(self):
+        from omero_annotate_ai.omero.omero_functions import image_names
+
+        asked = []
+
+        def projection(query, params, opts):
+            ids = [i.val for i in params.map["ids"].val]
+            asked.append(len(ids))
+            return [(Mock(val=i), Mock(val=f"image {i}")) for i in ids]
+
+        conn = Mock()
+        conn.getQueryService.return_value.projection.side_effect = projection
+        names = image_names(conn, range(1, 6002))
+        assert asked == [5000, 1001]
+        assert names[6001] == "image 6001"
+
+
 class TestDeleteTrainingSet:
     """delete_training_set removes a table and everything tied to it."""
 
@@ -885,8 +930,12 @@ class TestDeleteTrainingSet:
 
     ME = 5
 
-    def _conn(self, missing=(), rois_on_images=None, owners=None):
-        """owners: {(omero_type, id): experimenter id}; default is the user."""
+    def _conn(
+        self, missing=(), rois_on_images=None, owners=None, models=(), history=()
+    ):
+        """owners: {(omero_type, id): experimenter id}; default is the user.
+        models: IDs of the set's model files and their records; history: IDs of what
+        hangs on its table."""
         conn = Mock()
         conn.getUserId.return_value = self.ME
         gone = set(missing)
@@ -920,6 +969,15 @@ class TestDeleteTrainingSet:
             return result
 
         conn.getRoiService.return_value.findByImage.side_effect = find_by_image
+
+        def find_all(query, params, ctx=None):
+            if "tag" not in params.map:
+                assert params.map["id"].val == self.TABLE_ID
+                return [Mock(**{"id.val": i}) for i in history]
+            assert params.map["tag"].val == "omero-annotate-ai:100:%"
+            return [Mock(**{"id.val": i, "file.name.val": f"model{i}"}) for i in models]
+
+        conn.getQueryService.return_value.findAllByQuery.side_effect = find_all
         return conn
 
     @staticmethod
@@ -935,16 +993,27 @@ class TestDeleteTrainingSet:
         )
 
     def _run(
-        self, conn, rows, configs=(), labels_on_images=None, dry_run=True, **kwargs
+        self,
+        conn,
+        rows,
+        configs=(),
+        labels_on_images=None,
+        dry_run=True,
+        candidates=(),
+        **kwargs,
     ):
-        """configs: [(ann_id, file_name)]; labels_on_images: {image_id: [(id, desc)]}."""
+        """configs, candidates: [(ann_id, file_name)];
+        labels_on_images: {image_id: [(id, desc)]}."""
         from omero_annotate_ai.omero.omero_functions import (
+            CANDIDATES_NS,
             CONFIG_NS,
             LABELS_NS,
             delete_training_set,
         )
 
         def list_ns(conn_, obj_type, obj_id, ns):
+            if ns == CANDIDATES_NS:
+                return [{"id": i, "file_name": n} for i, n in candidates]
             if ns == CONFIG_NS:
                 return [{"id": i, "file_name": n} for i, n in configs]
             if ns == LABELS_NS:
@@ -993,6 +1062,32 @@ class TestDeleteTrainingSet:
         assert calls[-1].args == ("Annotation", [self.TABLE_ID])
         assert report["deleted"] is True
         assert report["configs"] == [41]
+
+    def test_the_list_of_candidates_goes_with_the_set(self):
+        report = self._run(
+            self._conn(),
+            self._rows(),
+            configs=[(41, "annotation_config_table_100.yaml")],
+            candidates=[
+                (43, "candidates_table_100.csv"),
+                (44, "candidates_table_200.csv"),
+            ],
+        )
+        assert sorted(report["configs"]) == [41, 43]
+
+    def test_trained_models_go_with_the_set(self):
+        conn = self._conn(models=[52, 51])
+        assert self._run(conn, self._rows())["models"] == [51, 52]
+        self._run(conn, self._rows(), dry_run=False)
+        annotations = conn.deleteObjects.call_args_list[1].args
+        assert annotations == ("Annotation", [21, 22, 31, 51, 52])
+
+    def test_the_history_goes_with_the_set(self):
+        conn = self._conn(history=[61, 62])
+        assert self._run(conn, self._rows())["history"] == [61, 62]
+        self._run(conn, self._rows(), dry_run=False)
+        annotations = conn.deleteObjects.call_args_list[1].args
+        assert annotations == ("Annotation", [21, 22, 31, 61, 62])
 
     def test_tagged_uploads_missing_from_the_table_are_found(self):
         """A crash between upload and table write leaves tagged, untracked objects."""
@@ -1091,6 +1186,28 @@ class TestLabelUpload:
         assert _label_file_name("/x/seg_00000.tif", None, None) == "seg_00000.tif"
         assert _label_file_name("/x/seg_00000.tif", "run", None) == "run_seg_00000.tif"
 
+    @pytest.mark.parametrize("damaged", [False, True])
+    def test_the_file_says_who_accepted_it(self, tmp_path, damaged):
+        from omero_annotate_ai.bundle import Accepted
+        from omero_annotate_ai.omero import omero_functions
+
+        about, kept = Accepted(3, "of-before", "cellpose4:cpsam_v2"), tmp_path / "a.tif"
+
+        def post(conn, file_path, **_):
+            kept.write_bytes(Path(file_path).read_bytes()[: 50 if damaged else None])
+            return 55
+
+        with (
+            patch.object(omero_functions.ezomero, "post_file_annotation", post),
+            patch.object(
+                omero_functions.ezomero, "get_file_annotation", return_value=str(kept)
+            ),
+        ):
+            mask = np.ones((4, 4), np.uint16)
+            omero_functions.upload_label_file(Mock(), 1, mask, accepted=about)
+            said = omero_functions.label_accepted(Mock(), 55)
+        assert said == (None if damaged else about)
+
     def test_upload_is_compressed_lossless_and_tagged(self, tmp_path):
         import tifffile
 
@@ -1155,6 +1272,15 @@ class TestFindTagged:
         ]
         return conn, labels
 
+    def test_a_lost_connection_is_not_an_image_without_uploads(self):
+        """A second copy would be uploaded."""
+        from omero_annotate_ai.omero import omero_functions
+
+        conn = Mock()
+        conn.getRoiService.return_value.findByImage.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            omero_functions.find_tagged(conn, 5, "omero-annotate-ai:7:ann1")
+
     def test_exact_tag_only(self):
         from omero_annotate_ai.omero import omero_functions
 
@@ -1197,6 +1323,44 @@ class TestBrowseHelpers:
             self._named("Alpha", 4),
         ]
         assert list_groups(conn) == [("Alpha", 4), ("zebra", 5)]
+
+    @pytest.mark.parametrize(
+        ("read", "write", "sharing"),
+        [(True, True, "write"), (True, False, "look"), (False, False, "private")],
+    )
+    def test_what_a_group_shares(self, read, write, sharing):
+        from omero_annotate_ai.omero.omero_utils import group_sharing
+
+        group = Mock()
+        permissions = group.getDetails.return_value.getPermissions.return_value
+        permissions.isGroupRead.return_value = read
+        permissions.isGroupWrite.return_value = write
+        assert group_sharing(group) == sharing
+
+    @pytest.mark.parametrize(
+        ("edit", "annotate", "write"),
+        [(True, True, True), (False, True, False), (True, False, False)],
+    )
+    def test_outlining_needs_the_table_and_the_images(self, edit, annotate, write):
+        from omero_annotate_ai.omero.omero_utils import set_access
+
+        table, image, conn = Mock(), Mock(), Mock()
+        table.canEdit.return_value = edit
+        table.getOwner.return_value = self._named("Anna Jansen", 2)
+        image.canAnnotate.return_value = annotate
+        conn.getObject.side_effect = lambda kind, _: image if kind == "Image" else table
+        conn.getUserId.return_value = 3
+        access = set_access(conn, 42, 7)
+        assert (access.write, access.mine) == (write, False)
+        assert access.owner == "Anna Jansen"
+
+    def test_a_set_out_of_sight_says_so(self):
+        from omero_annotate_ai.omero.omero_utils import set_access
+
+        conn = Mock()
+        conn.getObject.return_value = None
+        with pytest.raises(ValueError, match="not visible to you"):
+            set_access(conn, 42)
 
     def test_admin_sees_every_group(self):
         from omero_annotate_ai.omero.omero_utils import list_groups

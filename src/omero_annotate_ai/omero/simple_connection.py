@@ -15,10 +15,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import Ice
 from dotenv import dotenv_values
-from omero.gateway import BlitzGateway
 
-from ..errors import ConnectionFailed
+from ..errors import ConnectionFailed, SessionEnded
+from .certificates import CertificateChanged, CheckedGateway
+from .private_files import private_folder
 from .tokens import (
     DEFAULT_IDLE_DAYS,
     SavedLogin,
@@ -26,6 +28,7 @@ from .tokens import (
     login_for,
     save_login,
     saved_logins,
+    stored_port,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,24 +54,27 @@ def ensure_connected(conn: Any) -> None:
     Objects other than a ``BlitzGateway`` (test fakes) are left alone.
 
     Raises:
-        ConnectionFailed: The connection could not be restored; connect again.
+        SessionEnded: The login has ended; connect again.
+        ConnectionFailed: The connection could not be restored now.
     """
     keep_alive = getattr(conn, "keepAlive", None)
     if keep_alive is None:
         return
     if conn.c is None:  # closed on purpose (e.g. replaced by another login)
-        raise ConnectionFailed("This OMERO connection was closed; connect again")
-    # Without a session factory keepAlive() reconnects by itself but leaves the
-    # client's keep-alive pings off: handle that as a drop too.
-    if getattr(conn.c, "sf", None) is not None:
-        with contextlib.suppress(Exception):
-            if keep_alive():
-                # The group this session works in (cached by the gateway), to
-                # restore it should the session end.
-                conn.oai_session_group = conn.getEventContext().groupId
-                return
+        raise SessionEnded("This OMERO connection was closed; connect again")
+    with contextlib.suppress(Exception):
+        # Without a session factory keepAlive() reconnects by itself but leaves the
+        # client's keep-alive pings off: handle that as a drop too. After a failed
+        # reconnect asking for it raises.
+        if conn.c.sf is not None and keep_alive():
+            # The group this session works in (cached by the gateway), to restore it
+            # should the session end.
+            conn.oai_session_group = conn.getEventContext().groupId
+            return
     logger.debug("The connection to OMERO was lost; reconnecting")
     group = getattr(conn, "oai_session_group", None)
+    session = conn._sessionUuid
+    restored = False
     try:
         # A fresh client: the old one still believes it has a session, so connect()
         # alone would report success. Private omero-py API, pinned by a Docker test.
@@ -80,11 +86,19 @@ def ensure_connected(conn: Any) -> None:
         raise ConnectionFailed(
             f"The connection to OMERO was lost and could not be restored: {e}"
         ) from e
+    finally:
+        if not restored:  # connect() forgets the session when nobody answers
+            conn._sessionUuid = session
     if not restored:
-        raise ConnectionFailed(
+        error = conn.getLastError()
+        if isinstance(error, Ice.LocalException):
+            raise ConnectionFailed(
+                "The connection to OMERO was lost and the server does not answer"
+            ) from error
+        raise SessionEnded(
             "The connection to OMERO was lost and its session has ended; "
             "connect again (with your password)"
-        )
+        ) from error
     if conn.c is not None:
         conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
     # A warning so a notebook shows it without any logging set up.
@@ -95,7 +109,7 @@ def ensure_connected(conn: Any) -> None:
     )
 
 
-class JoinedGateway(BlitzGateway):
+class JoinedGateway(CheckedGateway):
     """A gateway on a session someone else started (OMERO.web, a script, the CLI).
 
     Closing it detaches: the session stays usable where it came from. (A plain
@@ -104,6 +118,16 @@ class JoinedGateway(BlitzGateway):
 
     def close(self, hard: bool = False) -> None:
         super().close(hard=hard)
+
+
+def _is_entry(entry: dict[str, Any], host: str, username: str, port: Any) -> bool:
+    """Whether a history entry is this user on this server: one machine can have
+    several, on different ports."""
+    return (entry["host"], entry["username"], stored_port(entry.get("port"))) == (
+        host,
+        username,
+        stored_port(port),
+    )
 
 
 @dataclass(frozen=True)
@@ -338,7 +362,7 @@ class SimpleOMEROConnection:
             if port is not None:
                 bg_kwargs["port"] = port
 
-            conn = BlitzGateway(**bg_kwargs)
+            conn = CheckedGateway(**bg_kwargs)
 
             # Test connection
             if conn.connect():
@@ -354,13 +378,17 @@ class SimpleOMEROConnection:
 
                 self.last_connection = conn
                 return conn
+            failure = conn.getLastError()  # e.g. a server that never answered
+        except CertificateChanged:
+            self._close_quietly(conn)
+            raise
         except Exception as e:  # noqa: BLE001 - any gateway/Ice failure is a failed connection
             self._close_quietly(conn)
             raise ConnectionFailed(f"Could not connect to OMERO: {e}") from e
         self._close_quietly(conn)
         raise ConnectionFailed(
             "Could not log in to OMERO: check the server, username and password"
-        )
+        ) from failure
 
     def join_session(
         self, host: str, session_key: str, port: int | None = None, secure: bool = True
@@ -387,6 +415,9 @@ class SimpleOMEROConnection:
                     conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
                 self.last_connection = conn
                 return conn
+        except CertificateChanged:
+            self._close_quietly(conn)
+            raise
         except Exception as e:  # noqa: BLE001 - any gateway/Ice failure is a failed join
             self._close_quietly(conn)
             raise ConnectionFailed(f"Could not join the OMERO session: {e}") from e
@@ -487,13 +518,15 @@ class SimpleOMEROConnection:
             login = logins[0]
         try:
             return self.join_session(login.host, login.key, login.port, login.secure)
+        except CertificateChanged:
+            raise
         except ConnectionFailed as e:
             raise ConnectionFailed(
                 f"The saved login for {login.label} no longer works (expired or "
                 "ended): log in with your password to make a new one"
             ) from e
 
-    def get_last_connection(self) -> BlitzGateway | None:
+    def get_last_connection(self) -> CheckedGateway | None:
         """Get the last successful connection.
 
         Returns:
@@ -507,9 +540,7 @@ class SimpleOMEROConnection:
         Returns:
             Path to configuration directory
         """
-        config_dir = Path.home() / ".omero-annotate-ai"
-        config_dir.mkdir(exist_ok=True)
-        return config_dir
+        return private_folder(Path.home() / ".omero-annotate-ai")
 
     def _get_connections_file(self) -> Path:
         """Get the path to the connections history file.
@@ -561,10 +592,9 @@ class SimpleOMEROConnection:
             }
 
             # Check if connection already exists
-            connection_key = f"{host}:{username}"
             existing_index = None
             for i, conn in enumerate(connections):
-                if f"{conn['host']}:{conn['username']}" == connection_key:
+                if _is_entry(conn, host, username, port):
                     existing_index = i
                     break
 
@@ -617,12 +647,15 @@ class SimpleOMEROConnection:
             logger.error(f"Error loading connection history: {e}")
             return []
 
-    def delete_connection(self, host: str, username: str) -> bool:
+    def delete_connection(
+        self, host: str, username: str, port: int | None = None
+    ) -> bool:
         """Delete a connection from history.
 
         Args:
             host: OMERO server host
             username: OMERO username
+            port: OMERO server port (default 4064)
 
         Returns:
             True if deleted successfully, False otherwise
@@ -637,12 +670,11 @@ class SimpleOMEROConnection:
                 connections = json.load(f)
 
             # Find and remove connection
-            connection_key = f"{host}:{username}"
             original_count = len(connections)
             connections = [
                 conn
                 for conn in connections
-                if f"{conn['host']}:{conn['username']}" != connection_key
+                if not _is_entry(conn, host, username, port)
             ]
 
             if len(connections) < original_count:
@@ -685,9 +717,8 @@ class SimpleOMEROConnection:
         ]
         return servers
 
-    def forget_server(self, server: KnownServer) -> None:
+    def forget_server(self, server: KnownServer) -> bool:
         """Remove the server from the history and forget its saved login (that also
-        ends the login's session on the server)."""
-        self.delete_connection(server.host, server.username)
-        if server.login is not None:
-            forget_login(server.login)
+        ends the login's session on the server; returns whether it did)."""
+        self.delete_connection(server.host, server.username, server.port)
+        return server.login is not None and forget_login(server.login)

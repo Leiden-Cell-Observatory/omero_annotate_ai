@@ -8,7 +8,7 @@ Only `name` is required. Everything else has a default.
 !!! tip "Typos are errors"
     Unknown keys are refused when a config is loaded, in every section, so a misspelt
     setting never falls back to a default unnoticed. Keys from older versions name their
-    replacement.
+    replacement. YAML aliases (`*name`) are refused: write the values out.
 
 ## A minimal example
 
@@ -73,8 +73,8 @@ A config (version 4) has two kinds of sections:
 | Kind | Sections |
 |---|---|
 | Schema | `name`, `description`, `version`, `url`, `license`, `changes`, `previous_version`, `authors`, `keywords`, `links`, `ai_models_trained`, `study`, `source_dataset`, `methodology`, `classes`, `sampling`, `split`, `notes`, `extensions` |
-| Tool | `omero`, `zarr`, `source`, `storage`, `training`, `normalization`, `ai_model`, `display`, `workflow` |
-| Written by omero-annotate-ai | `config_version`, `created`, `identity`, `omero_server`, `sessions` |
+| Tool | `omero`, `zarr`, `source`, `storage`, `projection`, `training`, `normalization`, `ai_model`, `display`, `workflow` |
+| Written by omero-annotate-ai | `config_version`, `created`, `identity`, `omero_server`, `sessions`, `extensions.omero_annotate_ai` |
 
 `sampling` and `split` decide which units a set has, so they are fixed once the set
 exists. The other schema sections can be changed later with
@@ -196,8 +196,9 @@ When `methodology.tools` is empty, the exports describe the tool from this secti
 |---|---|---|
 | `label_colormap` | `gray` | napari colormap of the annotated channel. |
 | `context_channels` | `[]` | Extra channels shown in napari for orientation only; never used for training. Must differ from the label channel. |
-| `context_channel_names` | – | Display names for the context channels (same length). |
+| `context_channel_names` | – | Display names for the context channels (same length). A name given twice is shown with a number: `Fluo`, `Fluo (2)`. |
 | `context_channel_colormaps` | – | napari colormaps for the context channels, e.g. `[magenta, green]`. |
+| `blind` | `false` | Label blind: images are handed out in random order, the same on every computer. The desktop app also hides their condition, well and name while they are labelled; the napari plugin and the notebooks do not. |
 
 ### `workflow`: how the run behaves
 
@@ -216,6 +217,40 @@ When `methodology.tools` is empty, the exports describe the tool from this secti
 Fixed when the set is created. Each set has its own folder:
 `<home>/<server>/<table id>_<name>/` (or `<home>/local/<id>_<name>/` for local sets),
 where `<home>` is `home=`, else `$OMERO_ANNOTATE_AI_HOME`, else `~/omero_annotate_ai`.
+
+### `projection`: one plane per z-stack
+
+| Value | Meaning |
+|---|---|
+| none (default) | Planes (or volumes) as `sampling` selects them. |
+| `max` / `min` | Every z-slice projected per pixel to its brightest / darkest value. |
+| `focus` | The sharpest slice of the stack (highest variance of its Laplacian); good for brightfield. |
+
+A projected set has one unit per timepoint (annotation IDs end in `_max`, `_min` or `_focus`)
+and ignores `sampling.z_slices`. The projection applies to the channel drawn on and to the
+training channels, so a model is trained on the same kind of image; context channels shown on
+top are always a maximum projection. Cannot be combined with `sampling.volumetric`.
+
+Every row records the plane that was drawn on, so it can be made again from the source image:
+
+| Column | `max` / `min` | `focus` |
+|---|---|---|
+| `projection` | `max` / `min` | `focus` |
+| `z_start`, `z_end` | first and last slice projected | first and last slice looked at |
+| `z_slice` | -1 | the slice chosen (-1 until the image is first opened) |
+
+For `focus` the slice is chosen once, on the channel drawn on (within the patch, in a set of
+patches), and then used for the training channels, the ROI and every export. A ROI of a `max`
+or `min` projection has no z, so OMERO shows it on every slice.
+
+The projection is fixed when the set is created: a set whose config names another projection
+than its rows is not opened. In exports it is in the annotation set
+(`extensions.omero_annotate_ai.projection`) and in each record: `z_slice` for `focus`,
+`z_start` and `z_end` for `max` and `min`, and `transformations`, e.g. `projection=max z=0-12`.
+
+Versions 0.6 and older do not open a projected set. Sets without a projection can be used from
+both: their OMERO table keeps the columns 0.6 knows, so the number of objects per mask
+(`n_objects`) is only in the set's local `tracking_table.csv`.
 
 ## Schema sections
 
@@ -287,8 +322,10 @@ The selection is written to the MIFA annotation coverage, to Croissant
 `train_n`/`validate_n`/`test_n` and the fractions count units:
 
 - `image` (default): an image (a plate field) with all its timepoints and z-slices.
-  Fields from one well may end up in different splits.
-- `well`: all fields of a plate well. Needs plate data with well information
+  Images of one well are not used both to train on and to validate or test, as far as
+  there are enough wells: every split (and, with `stratify_by`, every condition in it)
+  still gets the number of images asked for, and a well is shared where that needs it.
+- `well`: all fields of a plate well, never divided. Needs plate data with well information
   (OMERO plates or OME-Zarr HCS plates).
 
 Whether fields of one well are independent enough to be split apart depends on the
@@ -304,7 +341,7 @@ split:
 ```
 
 The unit and rationale are added to the MIFA annotation method. Every export also
-writes a split report, `split-report.yaml`: `ts.write_ro_crate()` puts it in the set's
+writes a split report, `split-report.yaml`: `ts.write_ro_crate()` puts it in the shared
 folder and `save_bia_package` in the bundle. It lists per split the number of images,
 wells and conditions, the images and wells with annotations in more than one split,
 and the conditions that miss a split, followed by a summary in a few sentences. The
@@ -342,10 +379,12 @@ group.
 
 These sections describe your set for others and are used by the RO-Crate and the
 [BioImage Archive export](tutorials/bioimage-archive-export.md). They do not change how
-the run works.
+the run works. Change them later with `ts.describe(...)`, or in the desktop app with
+*Make a copy to share* in step 5. `license` has no default: exports for others stop
+until somebody chose one.
 
 ```yaml
-license: CC-BY-4.0                          # CC-BY-4.0 or CC0-1.0
+license: CC-BY-4.0                          # yours to choose: CC-BY-4.0 or CC0-1.0
 version: "1"
 url: https://doi.org/10.5281/zenodo.0000000   # where the set is published, once it is
 authors:
@@ -435,13 +474,18 @@ schema's models (`bioimage_annotation_schema.datamodel`).
 `config_version` (4), `created`, `split.seed` (if you left it empty), `identity` (the
 set's table ID or local ID), `omero_server` and `sessions` (who annotated when, annotate
 or review, how many units, and the session note) are written when a set is created and
-annotated.
+annotated. `extensions.omero_annotate_ai` is this package's own corner of the schema:
+`created_with` (version, commit and `planner`), `choices` (when images were chosen and how
+many were asked for), `images` (pixel size in µm and channel names) and `publish` (who chose
+to be named).
 
 `omero_server` says which OMERO server the images are on: the `host` the connection
 uses and the server's `database_uuid`, which stays the same if the server moves. The
 exported set needs it, because its records name images only as `omero:image:<id>`.
 It is taken from the connection when a set is created, and filled in when an older set,
-made before it was recorded, is opened with a connection. You can add `web_url`, the address of the
+made before it was recorded, is opened with a connection. Opening a set from its folder
+while logged in to another server raises `WrongServer`, which names the right one: image
+and table IDs mean something else there. You can add `web_url`, the address of the
 server's OMERO.web, for readers of the exported set. The
 rows (one per annotation unit, with its split and state) live in `tracking_table.csv`
 and the OMERO table, not in the config. To start a new set from a saved config, remove

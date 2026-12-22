@@ -7,45 +7,77 @@ annotates it through :class:`~omero_annotate_ai.session.AnnotationSession`.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import getpass
 import importlib.metadata
 import logging
 import secrets
+import time
+import uuid
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import (
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
+from functools import partial, wraps
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import numpy as np
-import pandas as pd
 import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
+from . import candidates as candidate_list
 from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
+    NOT_WRITTEN,
+    Accepted,
     atomic_write,
-    file_digest,
+    bundles_of,
+    drop_old_embeddings,
+    give_back_folder,
     home_dir,
+    input_path,
     local_bundle,
     mask_path,
     new_local_id,
     omero_bundle,
     pixel_digest,
+    read_tiff,
     server_slug,
+    take_folder,
+    taken_once,
+    write_tiff,
 )
-from .core.annotation_config import AnnotationConfig, SessionRecord
+from .candidates import (
+    CANDIDATES_FILE,
+    WELL_FILTER,
+    Candidate,
+    ChoiceCheck,
+    check_choice,
+    coverage_spec,
+    in_order,
+    split_spec,
+)
+from .core.annotation_config import OWN_EXTENSION, AnnotationConfig, SessionRecord
 from .errors import (
     ConfigError,
+    NoWriteAccess,
     OmeroAnnotateAIError,
     SelectionError,
+    SetInUse,
     TableReadError,
     TableWriteError,
+    WrongServer,
 )
 from .events import (
     ClaimsHeld,
@@ -55,29 +87,49 @@ from .events import (
     also_logged,
     log_events,
 )
-from .omero import omero_functions, tracking_table
+from .history import BY_HAND, History, checked, from_records, read_file
+from .omero import history_table, omero_functions, tracking_table
 from .omero._untyped import ezomero
+from .omero.model_files import ModelInfo, list_models, local_models
 from .omero.omero_functions import create_tracking_table as create_omero_tracking_table
 from .omero.omero_functions import replace_table_config
+from .omero.omero_utils import SetAccess, set_access
 from .omero.simple_connection import ensure_connected
 from .omero.tracking_table import is_supported, tag_for
 from .planning import (
-    CoverageSpec,
     ImageIdentity,
     ImageInfo,
-    Mode,
-    SplitSpec,
+    has_planes,
     plan_extension,
-    plan_split,
+    plan_usable_split,
     rng_for,
     units_for_image,
 )
-from .processing.image_functions import generate_patch_coordinates
-from .provenance import image_code
+from .provenance import image_code, made_with
 from .reconcile import reconcile
-from .rows import Category, Row, keep_local_codes, rows_from_frame, rows_to_frame
-from .session import AnnotationSession, commit_unit
-from .sources import ImageMeta, ImageSource, make_image_source
+from .rows import (
+    EXTERNAL_TOOL,
+    Category,
+    Row,
+    keep_local_values,
+    read_rows,
+    rows_from_frame,
+    rows_to_frame,
+    unchecked,
+    unit_noun,
+)
+from .session import NEEDS_REVIEW, AnnotationSession, commit_unit
+from .sharing import named_people, write_shared_files
+from .sources import (
+    ImageMeta,
+    ImageSource,
+    OmeroImageSource,
+    PixelSize,
+    focus_slice,
+    make_image_source,
+    most_pixels,
+    project,
+)
 from .sources.uri import omero_uri, parse_omero_uri
 from .sources.wells import match_well_filter
 from .sources.zarr_discovery import ZarrImageRef, discover_zarr_images
@@ -108,8 +160,6 @@ DESCRIPTION_FIELDS = frozenset(
 
 # Where external tools (e.g. Cellpose) write masks for collect_masks.
 EXTERNAL_OUTPUT = "external_output"
-EXTERNAL_TOOL = "external tool"
-"""Session tool recorded when collect_masks is not told which tool made the masks."""
 
 
 def _well_name(row: int, column: int) -> str:
@@ -169,6 +219,10 @@ class OmeroWrites:
         """The set's one config YAML on OMERO, or None if it has none."""
         return omero_functions.find_annotation_config_for_table(conn, table_id)
 
+    def access(self, conn: Any, table_id: int, image_id: int | None) -> SetAccess:
+        """What this user and the group can do with the set."""
+        return set_access(conn, table_id, image_id)
+
     def upload_label(
         self, conn: Any, image_id: int | None, label_img: np.ndarray, **fields: Any
     ) -> int:
@@ -191,9 +245,38 @@ class OmeroWrites:
         """``(label_ids, roi_ids)`` on the image carrying exactly ``tag``."""
         return omero_functions.find_tagged(conn, image_id, tag)
 
-    def download_label(self, conn: Any, label_id: int) -> np.ndarray | None:
-        """An uploaded label file's pixels, or None if it is gone."""
-        return omero_functions.download_label(conn, label_id)
+    def download_label(
+        self, conn: Any, label_id: int, most: Callable[[], int]
+    ) -> np.ndarray | None:
+        """An uploaded label file's pixels, or None if it is gone; one with more than
+        ``most()`` pixels is refused."""
+        return omero_functions.download_label(conn, label_id, most)
+
+    def label_accepted(self, conn: Any, label_id: int) -> Accepted | None:
+        """What an uploaded label file says about who accepted it."""
+        return omero_functions.label_accepted(conn, label_id)
+
+    def find_tables(self, conn: Any) -> list[tuple[int, str, str]]:
+        """``(table_id, name, created)`` of the sets this user can see, newest first."""
+        return tracking_table.find_tables(conn, limit=5000)
+
+    def retire_label(self, conn: Any, table_id: int, label_id: int) -> None:
+        """Move a replaced label file from its image to the set's table."""
+        history_table.retire_label(conn, table_id, label_id)
+
+    def retired_labels(self, conn: Any, table_id: int, tag: str) -> list[int]:
+        """The replaced label files carrying exactly ``tag``."""
+        return history_table.retired_labels(conn, table_id, tag)
+
+    def read_history(self, conn: Any, table_id: int) -> list[dict[str, Any]]:
+        """The set's events (see :mod:`..history`) on OMERO."""
+        return history_table.read_events(conn, table_id)
+
+    def add_history(
+        self, conn: Any, table_id: int, events: list[dict[str, Any]]
+    ) -> None:
+        """Add events to the set's history on OMERO."""
+        history_table.add_events(conn, table_id, events)
 
     def object_exists(self, conn: Any, kind: str, object_id: int) -> bool:
         """Whether an OMERO object (e.g. ``"Roi"``) still exists."""
@@ -216,11 +299,76 @@ class OmeroWrites:
             conn, table_id, file_path, container_type, container_id
         )
 
+    def replace_candidates(
+        self,
+        conn: Any,
+        table_id: int,
+        file_path: str,
+        container_type: str,
+        container_id: int,
+    ) -> int:
+        """Replace the list of images the set was chosen from."""
+        return omero_functions.replace_candidates(
+            conn, table_id, file_path, container_type, container_id
+        )
+
+    def read_candidates(self, conn: Any, table_id: int) -> str | None:
+        """The list of images the set was chosen from (CSV), or None."""
+        return omero_functions.read_candidates(conn, table_id)
+
+    def list_models(self, conn: Any, table_id: int) -> list[ModelInfo]:
+        """The models attached to the set, newest first."""
+        return list_models(conn, table_id)
+
+    def image_names(self, conn: Any, image_ids: Sequence[int]) -> dict[int, str]:
+        """The names of images, asked for together."""
+        return omero_functions.image_names(conn, image_ids)
+
 
 def _hostname(host: str) -> str:
     """``omero.example.org`` from ``omero.example.org:4064`` or a websocket URL."""
     host = host.split("://", 1)[-1]
     return host.split("/", 1)[0].rsplit(":", 1)[0].lower()
+
+
+def needs_omero(config: AnnotationConfig) -> bool:
+    """Whether the set's tracking table or its images are on an OMERO server."""
+    return config.storage != "local" or config.source == "omero"
+
+
+def connected_server(conn: Any) -> bas.OmeroServer:
+    """The OMERO server ``conn`` is logged in to."""
+    host = str(getattr(conn, "host", None) or "omero")
+    port = getattr(conn, "port", None)
+    if port and "://" not in host:
+        host = f"{host}:{port}"
+    uuid = conn.getConfigService().getDatabaseUuid()
+    return bas.OmeroServer(
+        host=host, database_uuid=uuid if isinstance(uuid, str) else None
+    )
+
+
+def on_server(config: AnnotationConfig, conn: Any) -> bool | None:
+    """Whether a set's table and images are on the server ``conn`` is logged in to;
+    None if the set does not tell.
+
+    A server can have several names, so the UUID of its database decides. Without it
+    the addresses must be equal: a wrong yes would mix up images.
+    """
+    made_on = config.omero_server
+    if made_on is None:
+        port = getattr(conn, "port", None)
+        same = config.identity.server == server_slug(str(conn.host), port)
+        return True if same else None
+    here = connected_server(conn)
+    if here.database_uuid and made_on.database_uuid:
+        return here.database_uuid == made_on.database_uuid
+    return _address(here.host) == _address(made_on.host)
+
+
+def _address(host: str) -> str:
+    host = host.lower().rstrip("/")
+    return host if ":" in host else f"{host}:4064"
 
 
 def _with_web_url(
@@ -234,6 +382,18 @@ def _with_web_url(
     if same and connected.web_url is None:
         return connected.model_copy(update={"web_url": template.web_url})
     return connected
+
+
+def _in_turn(method: Callable[..., Any]) -> Callable[..., Any]:
+    """For what changes a local set outside a session: its folder is all there is of it,
+    so it is read again first and no other program changes it meanwhile."""
+
+    @wraps(method)
+    def run(self: TrainingSet, *args: Any, **kwargs: Any) -> Any:
+        with self._taken() if self.is_local else contextlib.nullcontext():
+            return method(self, *args, **kwargs)
+
+    return run
 
 
 class TrainingSet:
@@ -269,7 +429,16 @@ class TrainingSet:
         self.events: EventSink = log_events if events is None else also_logged(events)
         self.cancel = cancel
         self._bundle = bundle
+        self.history = History(self)
         self._batches_run = 0
+        # What this user may do with the set on OMERO; known once it is opened.
+        self.access: SetAccess | None = None
+        self._only_look = False  # opened with read_only=True, or in use:
+        self.in_use = ""
+        """Why a set opened for work can only be looked at: another program has it, or
+        nothing can be written into its folder."""
+        self._holder = uuid.uuid4().hex  # who changes the folder (see take())
+        self.unsettled = False  # it holds work that is not in the set yet
         # Notes set here on sessions of other computers, kept over their copy on
         # OMERO until published (see _merge_remote_config).
         self._note_edits: dict[int, str] = {}
@@ -287,6 +456,9 @@ class TrainingSet:
         self._omero_wells: dict[str, dict] = {}
         # OMERO plate images: URI -> plate id, so equal well names on two plates differ
         self._omero_plates: dict[str, int] = {}
+        # The images the set was chosen from; None: not read yet (see candidates())
+        self._candidates: list[Candidate] | None = None
+        self._wells_left_out: list[Candidate] = []
         self._validate_setup()
 
     # --- What the set is -------------------------------------------------------
@@ -311,6 +483,74 @@ class TrainingSet:
         return self._config.storage == "local"
 
     @property
+    def may_write(self) -> bool:
+        """Whether this user may change the set (perhaps after opening it again)."""
+        return self.access is None or self.access.write
+
+    @property
+    def read_only(self) -> bool:
+        """Whether nothing is written: the set was opened only to look at (see
+        :meth:`open`), or this OMERO user may not change it."""
+        return self._only_look or not self.may_write
+
+    def _writing(self) -> None:
+        """Called before anything is written.
+
+        Raises:
+            NoWriteAccess: The set is :attr:`read_only`.
+        """
+        if not self.may_write:
+            raise NoWriteAccess(
+                f"You can look at {self.name}, but not outline in it: OMERO does not "
+                "let you change it"
+            )
+        if self._only_look:
+            raise NoWriteAccess(
+                self.in_use
+                or f"{self.name} was opened only to look at. Open it again without "
+                "read_only=True to change it"
+            )
+
+    def take(self, *, repair: bool = True) -> None:
+        """Keep other programs from changing the set's folder, until
+        :func:`~.bundle.give_back_folder`. When another one had it since, or a session
+        could not save everything (:attr:`unsettled`), the set is read again, and
+        repaired like at opening: that program may have crashed. Not while a session of
+        this program goes on, whose half-saved work would look like a crash.
+
+        Raises:
+            NoWriteAccess: The set is :attr:`read_only`, or (``SetInUse``) another
+                program is changing it.
+        """
+        self._writing()
+        before = take_folder(self.bundle_dir, self._holder)
+        self.unsettled = self.unsettled or before not in ("", self._holder)
+        if not self.unsettled:
+            return
+        try:
+            if self._config_path().exists():
+                self._config = read_set_config(self.bundle_dir)
+            self.history = History(self)
+            if self.is_local:
+                self.rows = list((self.read_local_table() or {}).values())
+            if repair and taken_once(self.bundle_dir):
+                if self.table_id is not None:
+                    self.ensure_connected()
+                    self.rows = self._read_table_rows(self.table_id)
+                self._repair()
+        except BaseException:
+            give_back_folder(self.bundle_dir)
+            raise
+
+    @contextlib.contextmanager
+    def _taken(self, *, repair: bool = True) -> Iterator[None]:
+        self.take(repair=repair)
+        try:
+            yield
+        finally:
+            give_back_folder(self.bundle_dir)
+
+    @property
     def annotation_type(self) -> str:
         return self._config.methodology.annotation_types[0]
 
@@ -332,14 +572,7 @@ class TrainingSet:
         exported set's ``omero:image:<id>`` URIs can be traced to their images."""
         if self._config.source != "omero" or self.conn is None:
             return None
-        host = str(getattr(self.conn, "host", None) or "omero")
-        port = getattr(self.conn, "port", None)
-        if port and "://" not in host:
-            host = f"{host}:{port}"
-        uuid = self.conn.getConfigService().getDatabaseUuid()
-        return bas.OmeroServer(
-            host=host, database_uuid=uuid if isinstance(uuid, str) else None
-        )
+        return connected_server(self.conn)
 
     @property
     def bundle_dir(self) -> Path:
@@ -356,9 +589,16 @@ class TrainingSet:
                     "which does not exist yet"
                 )
             else:
-                self._bundle = omero_bundle(
+                folder = omero_bundle(
                     self.home, self._server(), identity.table_id, name
                 )
+                kept = folder / "config.yaml"
+                if kept.exists() and (
+                    on_server(AnnotationConfig.from_yaml(kept), self.conn) is False
+                ):  # another server was at this address before, with the same table ID
+                    here = connected_server(self.conn).database_uuid or "other"
+                    folder = folder.with_name(f"{folder.name}_{here[:8]}")
+                self._bundle = folder
         return self._bundle
 
     def _config_path(self) -> Path:
@@ -366,6 +606,7 @@ class TrainingSet:
 
     def save_config(self) -> None:
         """Write the config into the set's folder, atomically."""
+        self._writing()
         yaml_text = self._config.to_yaml()
         atomic_write(
             self._config_path(), lambda tmp: tmp.write_text(yaml_text, encoding="utf-8")
@@ -445,66 +686,26 @@ class TrainingSet:
         plate, well, well_metadata = info
         return ImageInfo(uri=uri, plate=plate, well=well, well_metadata=well_metadata)
 
-    def _split_spec(self) -> SplitSpec:
-        training, split = self._config.training, self._config.split
-        return SplitSpec(
-            split_unit="well" if split.unit == "well" else "image",
-            stratify_by=tuple(split.stratify_by or ()),
-            segment_all=training.segment_all,
-            train_n=training.train_n,
-            validate_n=training.validate_n,
-            test_n=training.test_n,
-            validation_fraction=training.validation_fraction,
-            test_fraction=training.test_fraction,
-        )
-
-    def _plan_split(self, uris: list[str]) -> dict[str, Category]:
+    def _plan_split(
+        self,
+        uris: list[str],
+        unusable: Callable[[Sequence[str]], Iterable[str]] = lambda _: (),
+    ) -> dict[str, Category]:
         """Assign images to splits, keeping every split unit within one split.
 
-        See :func:`~omero_annotate_ai.planning.plan_split`. Returns
+        See :func:`~omero_annotate_ai.planning.plan_usable_split`. Returns
         ``{uri: category}`` for the selected images, training first.
         """
-        plan = plan_split(
+        plan = plan_usable_split(
             [self._image_info(uri) for uri in uris],
-            self._split_spec(),
-            rng_for(self._seed, "split"),
+            split_spec(self._config),
+            self._seed,
+            unusable,
         )
         message = plan.shortfall_message()
         if message is not None:
             warnings.warn(message, UserWarning, stacklevel=2)
         return dict(plan.assignment)
-
-    def _coverage(self) -> CoverageSpec:
-        """What to annotate in each image, from ``config.sampling``."""
-        config = self._config
-        sampling = config.sampling
-        spec = sampling.patches
-
-        def patches(
-            shape: tuple[int, int], rng
-        ) -> tuple[list[tuple[int, int]], tuple[int, int]]:
-            assert spec is not None
-            origins, (height, width) = generate_patch_coordinates(
-                image_shape=shape,
-                patch_size=[spec.height, spec.width],
-                n_patches=spec.per_image or 1,
-                random_patch=spec.random if spec.random is not None else True,
-                rng=rng,
-            )
-            return origins, (height, width)
-
-        timepoints, z_slices = sampling.timepoints, sampling.z_slices
-        return CoverageSpec(
-            channel=config.label_channel(),
-            timepoint_mode=_mode(timepoints),
-            timepoints=tuple(config.timepoint_values()),
-            n_timepoints=timepoints.n if timepoints else None,
-            z_slice_mode=_mode(z_slices),
-            z_slices=tuple(config.z_values()),
-            n_slices=z_slices.n if z_slices else None,
-            three_d=bool(sampling.volumetric),
-            patches=patches if spec is not None else None,
-        )
 
     def _identity(self, image_meta: ImageMeta) -> ImageIdentity:
         fields = self._identity_fields(image_meta)
@@ -522,16 +723,27 @@ class TrainingSet:
         """Processing units (timepoints, z-slices, patches) for one image."""
         meta = self.image_source.metadata(image)
         units = units_for_image(
-            meta, self._identity(meta), self._coverage(), category, self._seed
+            meta,
+            self._identity(meta),
+            coverage_spec(self._config),
+            category,
+            self._seed,
         )
         return [Row.from_unit(unit) for unit in units]
 
-    def prepare_item(self, annotation: Row, *, with_mask: bool = False) -> BatchItem:
+    def prepare_item(
+        self,
+        annotation: Row,
+        *,
+        with_mask: bool = False,
+        with_context: bool = True,
+    ) -> BatchItem:
         """Load a unit for annotation and save its input image(s) into the bundle.
 
         Records the digest of the pixels shown to the annotator. ``with_mask`` adds
-        the unit's saved mask (a review).
+        the unit's saved mask (a review), ``with_context`` the channels shown on top.
         """
+        self.choose_slice(annotation)
         meta = self._meta_for(annotation)
         image_obj = self.image_source.get_image(annotation.image_uri)
         pixels = self._load_image_data(image_obj, meta)
@@ -541,24 +753,50 @@ class TrainingSet:
         return BatchItem(
             annotation_id=annotation.annotation_id,
             pixels=pixels,
-            context=self._context_for(image_obj, meta),
+            context=self._context_for(image_obj, meta) if with_context else {},
             unit=annotation.unit(),
             initial_mask=self.saved_mask(annotation) if with_mask else None,
         )
+
+    def choose_slice(self, annotation: Row) -> None:
+        """Record which slice a ``focus`` unit shows, once: from then on every channel,
+        the ROI and every export use that slice."""
+        if annotation.projection == "focus":
+            annotation.z_slice = focus_slice(self.image_source, annotation)
 
     def saved_mask(self, annotation: Row) -> np.ndarray | None:
         """The unit's mask: the folder's copy if it matches the recorded digest,
         else the label file on OMERO (saved into the folder if it has none)."""
         path = mask_path(self.bundle_dir, annotation.annotation_id)
-        if path.exists() and file_digest(path) == annotation.mask_digest:
-            return np.asarray(tifffile.imread(path))
+        most = partial(self.most_pixels, annotation)
+        here = read_tiff(path, most) if path.exists() else None
+        if here is not None and pixel_digest(here) == annotation.mask_digest:
+            return here
         if not self.is_local and annotation.label_id is not None:
-            pixels = self.omero_writes.download_label(self.conn, annotation.label_id)
+            pixels = self.download_mask(annotation, annotation.label_id)
             if pixels is not None:
-                if not path.exists():
+                if here is None:
                     atomic_write(path, lambda tmp: tifffile.imwrite(tmp, pixels))
                 return pixels
-        return np.asarray(tifffile.imread(path)) if path.exists() else None
+        return here
+
+    def download_mask(self, annotation: Row, label_id: int) -> np.ndarray | None:
+        """The pixels of a label file of this unit on OMERO, or None if it is gone.
+
+        Raises:
+            IntegrityError: It holds more pixels than the unit's image.
+        """
+        most = partial(self.most_pixels, annotation)
+        return self.omero_writes.download_label(self.conn, label_id, most)
+
+    def most_pixels(self, annotation: Row) -> int:
+        """How many pixels a mask of this unit can have: those of the image in the
+        set's folder, else of the image where it comes from."""
+        path = input_path(self.bundle_dir, annotation.annotation_id)
+        if path.exists():
+            with tifffile.TiffFile(path) as tif:
+                return tif.series[0].size
+        return most_pixels(self.image_source, annotation)
 
     def make_batch(
         self, index: int, items: Sequence[BatchItem], scratch: Path
@@ -577,13 +815,22 @@ class TrainingSet:
         )
 
     def upload_fields(self, annotation: Row) -> dict[str, Any]:
-        """Keyword arguments for :meth:`OmeroWrites.upload_label` / ``upload_roi``."""
+        """Keyword arguments for :meth:`OmeroWrites.upload_label` / ``upload_roi``.
+
+        A max or min projection belongs to no plane: its ROI has no z and shows on
+        every slice. A ``focus`` ROI is on the slice that was chosen.
+        """
+        z: int | None = annotation.z_slice
+        if annotation.projection in ("max", "min"):
+            z = None
+        elif annotation.is_volumetric:
+            z = annotation.z_start
         return {
             "tag": self.upload_tag(annotation.annotation_id),
             "trainingset_name": self._config.name,
             "trainingset_description": f"Training set: {self._config.name}",
             "timepoint": annotation.timepoint,
-            "z": annotation.z_start if annotation.is_volumetric else annotation.z_slice,
+            "z": z,
             "channel": annotation.channel,
             "patch_offset": (
                 (annotation.patch_x, annotation.patch_y)
@@ -615,7 +862,19 @@ class TrainingSet:
                 metadata.get("patch_height", patches.height),
             )
 
-        if metadata.get("is_volumetric", False):
+        if metadata.get("projection") in ("max", "min"):
+            image_data = project(
+                self.image_source.read_volume(
+                    image_obj,
+                    t=timepoint,
+                    c=channel,
+                    z_start=metadata["z_start"],
+                    z_end=metadata["z_end"],
+                    region=region,
+                ),
+                metadata["projection"],
+            )
+        elif metadata.get("is_volumetric", False):
             image_data = self.image_source.read_volume(
                 image_obj,
                 t=timepoint,
@@ -653,6 +912,8 @@ class TrainingSet:
         images were checked for their channels can hold such images).
         """
         size_c = self.image_source.metadata(image_obj).size_c
+        if meta.get("projection"):  # fluorescence on top: always the brightest
+            meta = {**meta, "projection": "max"}
         context = {}
         for ch, name, _cmap in self._config.display.specs():
             if ch >= size_c:
@@ -685,6 +946,35 @@ class TrainingSet:
         metas = [self.image_source.metadata(image) for image in images]
         return {m.image_uri: m.size_c for m in metas if m.size_c < needed}
 
+    def _unusable(self, images: Sequence[Any]) -> dict[str, ImageMeta]:
+        """The images the set cannot use: they lack a channel it reads, or have none
+        of its timepoints or z-slices."""
+        needed, coverage = self._channels_needed(), coverage_spec(self._config)
+        metas = [self.image_source.metadata(image) for image in images]
+        return {
+            m.image_uri: m
+            for m in metas
+            if m.size_c < needed or not has_planes(m, coverage)
+        }
+
+    def _left_out_message(self, unusable: Mapping[str, ImageMeta]) -> str:
+        """Which images are left out and why, a sentence per reason."""
+        needed = self._channels_needed()
+        short = {uri: m.size_c for uri, m in unusable.items() if m.size_c < needed}
+        empty = [
+            f"{uri} ({m.size_t} timepoint(s), {m.size_z} slice(s))"
+            for uri, m in unusable.items()
+            if uri not in short
+        ]
+        said = [self._channel_shortage_message(short)] if short else []
+        if empty:
+            more = f" and {len(empty) - 10} more" if len(empty) > 10 else ""
+            said.append(
+                f"Left out {len(empty)} image(s) without any of the timepoints and "
+                f"z-slices of this set: {', '.join(empty[:10])}{more}"
+            )
+        return ". ".join(said)
+
     def _channel_shortage_message(self, short: dict[str, int]) -> str:
         needed = self._channels_needed()
         listed = ", ".join(f"{uri} ({n})" for uri, n in list(short.items())[:10])
@@ -705,7 +995,9 @@ class TrainingSet:
         """
         folders = self._get_input_folders()
         self._save_image_to_disk(
-            pixels, folders["annotation_input"] / f"{annotation_id}.tif"
+            pixels,
+            folders["annotation_input"] / f"{annotation_id}.tif",
+            self.image_source.metadata(image_obj).pixel_size,
         )
         if "model_input" in folders:
             training_channels = self._config.training_channels()
@@ -715,17 +1007,15 @@ class TrainingSet:
             )
 
     def _save_image_to_disk(
-        self, image_data: np.ndarray, file_path: Path, axes: str | None = None
+        self,
+        image_data: np.ndarray,
+        file_path: Path,
+        pixel_size: PixelSize,
+        axes: str | None = None,
     ) -> bool:
         """Write ``image_data`` as a TIFF, atomically; ``axes`` e.g. ``'YXC'``."""
-        import tifffile
-
-        metadata: dict[str, Any] | None = {"axes": axes} if axes else None
         try:
-            atomic_write(
-                file_path,
-                lambda tmp: tifffile.imwrite(tmp, image_data, metadata=metadata),
-            )
+            write_tiff(file_path, image_data, pixel_size, axes=axes)
         except OSError as e:
             logger.debug(f"Error saving image to {file_path}: {e}")
             return False
@@ -765,7 +1055,8 @@ class TrainingSet:
             output_folder.mkdir(parents=True, exist_ok=True)
             image_file = output_folder / f"{annotation_id}.tif"
 
-            if self._save_image_to_disk(image_data, image_file):
+            pixel_size = self.image_source.metadata(image_obj).pixel_size
+            if self._save_image_to_disk(image_data, image_file, pixel_size):
                 return image_file
             return None
 
@@ -842,13 +1133,22 @@ class TrainingSet:
             if well_obj is None:
                 continue
             well_kv_pairs = self._well_kv(well_obj)
+            well_name = _well_name(well_obj.row, well_obj.column)
             if filters:
                 matches_filter = self._check_well_filter(well_kv_pairs, filters)
                 if matches_filter != (self._config.omero.well_filter_mode == "include"):
                     logger.debug(f"  Well {well_id}: filtered out")
+                    self._wells_left_out.append(
+                        Candidate(
+                            f"omero:well:{well_id}",
+                            plate=str(container_id),
+                            well=well_name,
+                            conditions=dict(well_kv_pairs),
+                            left_out=WELL_FILTER,
+                        )
+                    )
                     continue
             matched_wells += 1
-            well_name = _well_name(well_obj.row, well_obj.column)
             # The field is the WellSample index, as BlitzGateway's Well.getImage(index) uses it.
             for field, sample in enumerate(well_obj.listChildren()):
                 image_id = sample.getImage().getId()
@@ -904,14 +1204,24 @@ class TrainingSet:
 
         In a fixed order (by image ID, or by URI for OME-Zarr).
         """
+        self._wells_left_out = []
         if self._config.source == "zarr":
-            refs = discover_zarr_images(self._config.zarr, output_dir=self.bundle_dir)
+            wells: list[ZarrImageRef] = []
+            refs = discover_zarr_images(self._config.zarr, self.bundle_dir, wells)
             self._zarr_refs = {ref.uri: ref for ref in refs}
+            self._wells_left_out = [
+                Candidate(
+                    ref.uri,
+                    plate=ref.plate,
+                    well=ref.well,
+                    conditions=ref.well_metadata,
+                    left_out=WELL_FILTER,
+                )
+                for ref in wells
+            ]
             logger.info(f"Found {len(refs)} OME-Zarr images")
-            return sorted(self._zarr_refs)
-        # Sorted, so that the random selection and division depend on the seed and
-        # the images only, not on the order in which the server lists them.
-        return [omero_uri(i) for i in sorted(self.get_image_ids_from_container())]
+            return in_order(self._zarr_refs)
+        return in_order(omero_uri(i) for i in self.get_image_ids_from_container())
 
     def get_image_ids_from_container(self) -> list[int]:
         """Get image IDs from the configured OMERO container(s).
@@ -978,6 +1288,7 @@ class TrainingSet:
 
         Unlike the OMERO table it also keeps each unit's last upload error.
         """
+        self._writing()
         if not self.rows:
             return
         frame = rows_to_frame(self.rows, local=True)
@@ -989,8 +1300,7 @@ class TrainingSet:
         path = self.bundle_dir / "tracking_table.csv"
         if not path.exists():
             return None
-        rows = rows_from_frame(pd.read_csv(path, keep_default_na=False))
-        return {r.annotation_id: r for r in rows}
+        return {r.annotation_id: r for r in read_rows(path)}
 
     def upload_tag(self, annotation_id: str) -> str:
         """Tag for an upload, tying it to this training set's table."""
@@ -1009,6 +1319,7 @@ class TrainingSet:
         Raises:
             TableWriteError: The update failed (chained to the OMERO error).
         """
+        self._writing()
         table_id = self.table_id
         assert table_id is not None, "local sets have no tracking table"
         try:
@@ -1038,7 +1349,25 @@ class TrainingSet:
             raise TableReadError(f"Could not read tracking table {table_id}") from error
         if df is None or df.empty:
             raise TableReadError(f"Tracking table {table_id} has no rows")
-        return rows_from_frame(df)
+        rows = rows_from_frame(df)
+        self._check_projection(rows)
+        return rows
+
+    def _check_projection(self, rows: Sequence[Row]) -> None:
+        """Refuse rows planned with another projection than the config's.
+
+        It would add units of another kind to the set, and export masks with a
+        plane they were not drawn on.
+        """
+        ours = self._config.projection or ""
+        planned = {r.projection for r in rows}
+        if planned - {ours}:
+            raise ConfigError(
+                f"This set was made with projection "
+                f"{', '.join(sorted(p or 'none' for p in planned))}, but its config "
+                f"says {ours or 'none'}. The projection is fixed when a set is "
+                "created: put it back in the set's config.yaml, or create a new set"
+            )
 
     def update_cells(
         self,
@@ -1046,6 +1375,7 @@ class TrainingSet:
         change: Callable[[dict[str, Any]], dict[str, Any] | None],
     ) -> list[str]:
         """Change cells of the table rows for ``keys``, mirrored into ``rows``."""
+        self._writing()
         assert self.table_id is not None, "local sets have no tracking table"
         changes: dict[str, dict[str, Any]] = {}
 
@@ -1078,11 +1408,19 @@ class TrainingSet:
         if self.conn is not None:
             ensure_connected(self.conn)
 
-    def refresh(self) -> None:
+    def use_connection(self, conn: Any) -> None:
+        """Go on with another connection of the same user, after a new login."""
+        self.conn = conn
+        if isinstance(self.image_source, OmeroImageSource):
+            self.image_source.conn = conn
+
+    def refresh(self, *, sessions: bool = False) -> None:
         """Take over what other computers saved meanwhile (OMERO sets).
 
         Units another session annotated (or reviewed: a newer label file) get the
         table's row; rows another computer added are appended; claims are updated.
+        ``sessions=True`` also reads the session records, notes and history they
+        published.
         """
         if self.is_local or self.table_id is None:
             return
@@ -1093,13 +1431,24 @@ class TrainingSet:
             if theirs is None:
                 continue
             newer = (theirs.label_id or 0) > (row.label_id or 0)  # OMERO IDs only grow
-            if theirs.processed and (not row.processed or newer):
-                keep_local_codes(theirs, row)
+            # Excluded here, then drawn, and that upload failed: our row knows what
+            # it left on OMERO, and the exclusion is no news.
+            drawn = row.mask_digest is not None and theirs.session == row.session
+            if theirs.excluded and drawn:
+                newer = False
+            elif theirs.processed and not row.processed:
+                newer = True
+            if theirs.processed and newer:
+                keep_local_values(theirs, row)
                 self.rows[position] = theirs
             else:
                 row.claimed_by, row.claimed_at = theirs.claimed_by, theirs.claimed_at
         self.rows.extend(remote.values())
-        self.save_local_table()
+        if sessions:
+            self._merge_remote_config()
+            self.history.pull()
+        if not self.read_only:
+            self.save_local_table()
 
     def publish_config(self) -> int | None:
         """Replace the set's one config YAML on OMERO with the local one.
@@ -1107,6 +1456,7 @@ class TrainingSet:
         What other computers published meanwhile is merged in first (see
         :meth:`_merge_remote_config`).
         """
+        self._writing()
         if self.table_id is None:
             return None
         self._merge_remote_config()
@@ -1137,15 +1487,44 @@ class TrainingSet:
         cancel: Callable[[], bool] | None = None,
         images: Sequence[Any] | None = None,
     ) -> TrainingSet:
-        """A new training set: select the images, plan the units, start tracking.
+        """A new training set: select the images, plan the units (:meth:`plan`) and
+        start tracking them (:meth:`start_tracking`).
+
+        Raises:
+            ConfigError: ``config`` already belongs to a set (use :meth:`open`).
+            SelectionError: Too few images for the requested counts.
+        """
+        ts = cls.plan(
+            config,
+            conn,
+            home=home,
+            image_source=image_source,
+            omero_writes=omero_writes,
+            events=events,
+            cancel=cancel,
+            images=images,
+        )
+        ts.start_tracking()
+        return ts
+
+    @classmethod
+    def plan(
+        cls,
+        config: AnnotationConfig,
+        conn: Any = None,
+        *,
+        home: str | Path | None = None,
+        image_source: ImageSource | None = None,
+        omero_writes: OmeroWrites | None = None,
+        events: EventSink | None = None,
+        cancel: Callable[[], bool] | None = None,
+        images: Sequence[Any] | None = None,
+    ) -> TrainingSet:
+        """A set that is not tracked anywhere yet: its images are selected and its
+        units planned, nothing is written to OMERO. ``config`` itself is not changed.
 
         ``images`` (image handles of the image source) limits the selection to
         those images; by default the config's container or OME-Zarr URIs are used.
-
-        For ``storage: omero`` the tracking table is created (and linked to the
-        containers) and the config published next to it; ``storage: local`` sets
-        get a local ID. Either way the set's folder holds ``config.yaml`` and
-        ``tracking_table.csv``. ``config`` itself is not changed.
 
         Raises:
             ConfigError: ``config`` already belongs to a set (use :meth:`open`).
@@ -1174,19 +1553,126 @@ class TrainingSet:
         ts._config.omero_server = _with_web_url(
             ts._connected_server(), config.omero_server
         )
-        if not ts.is_local:
-            ts._config.identity.server = ts._server()
-            ts._config.identity.table_id = ts.omero_writes.create_table(
-                conn,
-                ts.rows,
-                ts._get_table_title(),
-                ts._config.omero.container_type,
-                ts._config.omero.get_all_container_ids(),
-            )
-        ts.save_local_table()
-        ts.save_config()
-        ts.publish_config()
         return ts
+
+    def start_tracking(self) -> None:
+        """Make a planned set real.
+
+        For ``storage: omero`` the tracking table is created (and linked to the
+        containers) and the config published next to it; ``storage: local`` sets
+        get a local ID. Either way the set's folder holds ``config.yaml`` and
+        ``tracking_table.csv``.
+        """
+        self._name_candidates()
+        if not self.is_local:
+            self.ensure_connected()
+            self._config.identity.server = self._server()
+            self._config.identity.table_id = self.omero_writes.create_table(
+                self.conn,
+                self.rows,
+                self._get_table_title(),
+                self._config.omero.container_type,
+                self._config.omero.get_all_container_ids(),
+            )
+        self.save_local_table()
+        self.save_config()
+        self.publish_config()
+        self._save_candidates()
+
+    # --- The images the set was chosen from ----------------------------------------
+
+    def candidates(self) -> list[Candidate]:
+        """Every image the set was chosen from, and why the others were left out (see
+        :mod:`omero_annotate_ai.candidates`); empty for a set made before 0.7."""
+        if self._candidates is None:
+            text = None
+            if self.table_id is not None:
+                text = self.omero_writes.read_candidates(self.conn, self.table_id)
+            file = self.bundle_dir / CANDIDATES_FILE
+            if text is None and file.is_file():
+                text = file.read_text(encoding="utf-8")
+            self._candidates = candidate_list.from_csv(text) if text else []
+        return self._candidates
+
+    def check_choice(self) -> ChoiceCheck:
+        """Choose the images again from the recorded candidates, numbers and seed, and
+        say whether that gives this set. The images themselves are not needed."""
+        return check_choice(self._config, self.rows, self.candidates())
+
+    def _candidate(self, uri: str) -> Candidate:
+        plate, well, conditions = self._well_info(uri) or ("", "", {})
+        ref = self._zarr_refs.get(uri)
+        field = ref.field if ref else self._omero_wells.get(uri, {}).get("field", "")
+        return Candidate(uri, ref.name if ref else "", plate, well, field, conditions)
+
+    def _record_choice(
+        self,
+        listed: Sequence[str],
+        chosen: Sequence[Any],
+        unusable: Mapping[str, ImageMeta],
+        units_before: int,
+    ) -> None:
+        """Keep what images were just chosen from: ``listed`` were there, ``chosen``
+        came in, and the set cannot use the ``unusable`` ones."""
+        known = {c.image_uri: c for c in self.candidates()}
+        for well in self._wells_left_out:
+            known.setdefault(well.image_uri, well)
+        own = self._config.extensions.setdefault(OWN_EXTENSION, {})
+        choices = own.setdefault("choices", [])
+        for uri in (*listed, *unusable):
+            known.setdefault(uri, self._candidate(uri))
+        for uri in listed:
+            known[uri].rounds += (len(choices),)
+        needed = self._channels_needed()
+        for uri, meta in unusable.items():
+            known[uri].left_out = (
+                f"fewer than {needed} channels"
+                if meta.size_c < needed
+                else "none of the timepoints and z-slices"
+            )
+        for image in chosen:
+            meta = self.image_source.metadata(image)
+            candidate = known[meta.image_uri]
+            candidate.left_out = ""
+            candidate.describe(meta, self.image_source.channel_names(image))
+        self._candidates = [known[uri] for uri in in_order(known)]
+        own["images"] = candidate_list.about_images(self._candidates)
+        training = self._config.training
+        counts = ("train_n", "validate_n", "test_n")
+        choices.append(
+            {
+                "when": datetime.now().astimezone().isoformat(timespec="seconds"),
+                **made_with(),
+                "asked": {name: getattr(training, name) for name in counts},
+                "units_before": units_before,
+            }
+        )
+
+    def _name_candidates(self) -> None:
+        """Fill in the names of the OMERO images nobody opened."""
+        unnamed = {
+            image_id: c
+            for c in self.candidates()
+            if not c.image_name and (image_id := parse_omero_uri(c.image_uri))
+        }
+        if unnamed:
+            names = self.omero_writes.image_names(self.conn, list(unnamed))
+            for image_id, name in names.items():
+                unnamed[image_id].image_name = name
+
+    def _save_candidates(self) -> None:
+        """Keep the list in the folder and next to the table on OMERO."""
+        file = self.bundle_dir / CANDIDATES_FILE
+        text = candidate_list.to_csv(self.candidates())
+        atomic_write(file, lambda tmp: tmp.write_text(text, encoding="utf-8"))
+        if self.table_id is not None:
+            self.omero_writes.replace_candidates(
+                self.conn,
+                self.table_id,
+                str(file),
+                self._config.omero.container_type,
+                self._config.omero.get_primary_container_id(),
+            )
 
     @classmethod
     def open(
@@ -1200,6 +1686,7 @@ class TrainingSet:
         events: EventSink | None = None,
         cancel: Callable[[], bool] | None = None,
         prune_duplicates: bool = False,
+        read_only: bool = False,
     ) -> TrainingSet:
         """An existing training set, by tracking-table ID or by its folder.
 
@@ -1207,8 +1694,17 @@ class TrainingSet:
         repaired (:meth:`reconcile`) before it is returned. Sessions an earlier
         run left open are closed as ``interrupted``.
 
+        With ``read_only``, or when this user may not change the set, none of that
+        happens and nothing is written (:attr:`read_only`). So a set can be looked at
+        while an interrupted session waits for repair; open it again without to work
+        on it. That is also what you get while a session of another program goes on in
+        the set's folder, or when nothing can be written there (:attr:`in_use` says so).
+
         Raises:
-            ConfigError: The set has no config (on OMERO or in its folder).
+            ConfigError: The set has no config (on OMERO or in its folder), or its
+                config names another projection than it was made with.
+            WrongServer: The set's table or images are on another OMERO server than
+                ``conn`` is logged in to.
             TableReadError: The tracking table cannot be read.
         """
         if conn is not None:
@@ -1216,6 +1712,7 @@ class TrainingSet:
         writes = omero_writes if omero_writes is not None else OmeroWrites()
         root = home_dir(home)
         bundle: Path | None = None
+        unknown = False  # whether this is the set's server
         if isinstance(ref, int):
             if conn is None:
                 raise ConfigError(
@@ -1224,21 +1721,37 @@ class TrainingSet:
             server = server_slug(
                 str(getattr(conn, "host", None) or "omero"), getattr(conn, "port", None)
             )
-            local = sorted((root / server).glob(f"{ref}_*/config.yaml"))
+            local = [
+                (folder, AnnotationConfig.from_yaml(folder / "config.yaml"))
+                for folder in bundles_of(root / server, ref)
+                if (folder / "config.yaml").exists()
+            ]
+            # Not those of a server that was at this address before.
+            local = [x for x in local if on_server(x[1], conn) is not False]
             if local:
-                bundle = local[0].parent
-                config = AnnotationConfig.from_yaml(local[0])
+                bundle, config = local[0]
             else:
                 found = writes.read_config(conn, ref)
                 if found is None:
                     raise ConfigError(f"Training set {ref} has no config on OMERO")
+                if found.storage != "omero" or found.identity.table_id not in (
+                    None,
+                    ref,
+                ):  # anybody in the group can write it: it must not name a folder here
+                    raise ConfigError(
+                        f"The config of training set {ref} on OMERO belongs to another "
+                        "set. Ask the owner of the set who changed it."
+                    )
                 config = found
         else:
             bundle = Path(ref).expanduser()
-            config_file = bundle / "config.yaml"
-            if not config_file.exists():
-                raise ConfigError(f"No training set in {bundle} (no config.yaml)")
-            config = AnnotationConfig.from_yaml(config_file)
+            config = read_set_config(bundle)
+            if conn is not None and needs_omero(config):
+                here = on_server(config, conn)
+                if here is False:
+                    made_on = config.omero_server
+                    raise WrongServer(config.name, made_on.host if made_on else None)
+                unknown = here is None
         ts = cls(
             config,
             conn,
@@ -1249,29 +1762,118 @@ class TrainingSet:
             cancel=cancel,
             bundle=bundle,
         )
+        ts._only_look = read_only
         if ts.is_local:
             ts.rows = list((ts.read_local_table() or {}).values())
+            ts._check_projection(ts.rows)
+            if unknown:
+                ts._check_images_are_here()
         else:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
             ts.rows = ts._read_table_rows(ts.table_id)
-            local_rows = ts.read_local_table()  # before releasing claims rewrites it
-            ts._release_own_claims()
-            reconcile(ts, local_rows, prune_duplicates=prune_duplicates, cancel=cancel)
-            ts._report_claims()
-        if ts._config.omero_server is None:  # a set made before it was recorded
-            ts._config.omero_server = ts._connected_server()
-            if ts._config.omero_server is not None:
-                ts.save_config()
-        ts._close_open_sessions()
+            if unknown:
+                ts._check_images_are_here()
+            image_id = ts.rows[0].image_id if ts.rows else None
+            ts.access = writes.access(conn, ts.table_id, image_id)
+        if not ts.read_only:
+            try:
+                with ts._taken(repair=False):
+                    ts._repair(prune_duplicates)
+                return ts
+            except SetInUse as error:
+                ts.in_use, ts._only_look = str(error), True
+            except OSError as error:
+                if error.errno not in NOT_WRITTEN:
+                    raise
+                logger.warning("%s cannot be changed", ts.bundle_dir, exc_info=True)
+                ts = cls.open(
+                    ref,
+                    conn,
+                    home=home,
+                    image_source=image_source,
+                    omero_writes=omero_writes,
+                    events=events,
+                    read_only=True,
+                )
+                ts.in_use = (
+                    f"Nothing can be written into the folder {ts.bundle_dir}, so this "
+                    "set can only be looked at. Check that the disk is not full and that "
+                    "you may change the folder, then open the set again."
+                )
+                return ts
+        if not ts.is_local:  # nothing may be written: no repair, no claims
+            local_rows = ts.read_local_table() or {}
+            for row in ts.rows:
+                local = local_rows.get(row.annotation_id)
+                keep_local_values(row, local)
+                if local is not None and not row.processed:
+                    row.error = local.error  # an upload that failed here
+        if ts.history.pull():
+            ts._catch_up_history()
         return ts
+
+    def _repair(self, prune_duplicates: bool = False) -> None:
+        """What opening a set does before anybody works on it."""
+        local_rows = self.read_local_table()  # before anything rewrites it
+        # First: it tells whether outlines found here were saved once. Without it
+        # nothing is noted that other computers may know better.
+        pulled = self.history.pull()
+        self.unsettled = False
+        reconcile(
+            self, local_rows, prune_duplicates=prune_duplicates, cancel=self.cancel
+        )
+        if not self.is_local:
+            self._release_own_claims()  # after it: nobody draws what it uploads
+            self._report_claims()
+        if self._config.omero_server is None:  # a set made before it was recorded
+            self._config.omero_server = self._connected_server()
+            if self._config.omero_server is not None:
+                self.save_config()
+        if pulled:
+            self._catch_up_history()
+        self._close_open_sessions()
+
+    def _catch_up_history(self) -> None:
+        """Write down what the rows tell that is in no history: work an interrupted run
+        or version 0.6 did."""
+        self.meet_sessions(self.rows)
+        self.history.note(self.rows)
+        self.history.publish()
+
+    def meet_sessions(self, rows: Iterable[Row]) -> None:
+        """Read the sessions of other computers that saved ``rows``: whose they are."""
+        known = {s.id for s in self._config.sessions}
+        if any(r.processed and r.session not in known for r in rows):
+            self._merge_remote_config()
+
+    def _check_images_are_here(self) -> None:
+        """For a set that does not say which server it is on: refuse this one if its
+        table, or for a local set its images, are not the set's."""
+        rows = list((self.read_local_table() or {}).values())
+        if self.is_local:
+            rows = rows[:5]  # one may be renamed or deleted
+            here = {(r.annotation_id, self._image_name(r)) for r in rows}
+        else:
+            here = {(r.annotation_id, r.image_name) for r in self.rows}
+        if rows and not any((r.annotation_id, r.image_name) in here for r in rows):
+            raise WrongServer(self.name, None)
+
+    def _image_name(self, row: Row) -> str | None:
+        try:
+            image = self.image_source.get_image(row.image_uri)
+        except LookupError:
+            return None
+        return self.image_source.metadata(image).name
 
     def _plan_rows(self, images: Sequence[Any] | None = None) -> list[Row]:
         """Select the images and plan their units (a new set)."""
         given = {}
         if images is not None:
             given = {self.image_source.metadata(i).image_uri: i for i in images}
-        uris = list(given) if images is not None else self.get_image_uris()
+        # Sorted, so that the random selection and division depend on the seed and
+        # the images only, not on the order in which the server lists them.
+        uris = in_order(given) if images is not None else self.get_image_uris()
         if not uris:
             where = (
                 f"OME-Zarr URIs {self._config.zarr.uris}"
@@ -1280,40 +1882,39 @@ class TrainingSet:
                 f"{self._config.omero.get_all_container_ids()}"
             )
             raise SelectionError(f"No images found in {where}")
-        # Images lacking a channel the set reads are left out, and the split is
-        # planned again over the rest; only the chosen images are looked at.
-        short: dict[str, int] = {}
-        while True:
-            usable = [uri for uri in uris if uri not in short]
-            if not usable:
-                raise SelectionError(
-                    f"No usable images. {self._channel_shortage_message(short)}"
-                )
-            try:
-                plan = self._plan_split(usable)
-            except SelectionError as exc:
-                if not short:
-                    raise
-                raise SelectionError(
-                    f"{exc} {self._channel_shortage_message(short)}"
-                ) from exc
+        # Images the set cannot use are left out, and the split is planned again over
+        # the rest; only the chosen images are looked at.
+        left_out: dict[str, ImageMeta] = {}
+        chosen: list[Any] = []
+
+        def unusable(picked: Sequence[str]) -> Iterable[str]:
+            nonlocal chosen
             chosen = (
-                [given[uri] for uri in plan]
+                [given[uri] for uri in picked]
                 if given
-                else self.get_images_by_ids(list(plan))
+                else self.get_images_by_ids(picked)
             )
-            found = self._too_few_channels(chosen)
-            if not found:
-                break
-            short.update(found)
-        if short:
-            warnings.warn(
-                self._channel_shortage_message(short), UserWarning, stacklevel=2
-            )
+            found = self._unusable(chosen)
+            left_out.update(found)
+            return found
+
+        try:
+            plan = self._plan_split(uris, unusable)
+        except SelectionError as exc:
+            if not left_out:
+                raise
+            raise SelectionError(f"{exc} {self._left_out_message(left_out)}") from exc
+        if left_out:
+            warnings.warn(self._left_out_message(left_out), UserWarning, stacklevel=2)
         rows: list[Row] = []
         for image in chosen:
             uri = self.image_source.metadata(image).image_uri
             rows.extend(self._units_for_image(image, plan[uri]))
+        self._candidates = []
+        own = self._config.extensions.setdefault(OWN_EXTENSION, {})
+        own.update(created_with=made_with(), choices=[])
+        usable = [uri for uri in uris if uri not in left_out]
+        self._record_choice(usable, chosen, left_out, 0)
         logger.info("Planned %d units in %d images", len(rows), len(plan))
         return rows
 
@@ -1323,6 +1924,7 @@ class TrainingSet:
         """Copies of the set's rows, one per annotation unit."""
         return tuple(r.model_copy() for r in self.rows)
 
+    @_in_turn
     def extend(
         self,
         *,
@@ -1341,6 +1943,7 @@ class TrainingSet:
         if not self.is_local:
             self.refresh()  # rows other computers added count towards the targets
             self._merge_remote_config()
+            self._candidates = None  # another computer may have extended the set
         training = self._config.training
         for key, value in (
             ("train_n", train_n),
@@ -1357,9 +1960,12 @@ class TrainingSet:
         before = len(self.rows)
         added = self._extend_rows()
         if added:
+            self._name_candidates()
             self.save_local_table()
             if not self.is_local:
                 self.write_table(self.rows[before:])
+            self._save_candidates()
+            self._description_edits.add("extensions")
         self.save_config()
         self.publish_config()
         return added
@@ -1374,22 +1980,27 @@ class TrainingSet:
         training = self._config.training
         if training.segment_all:
             return 0
-        spec = self._split_spec()
-        needs_wells = spec.split_unit == "well" or bool(spec.stratify_by)
-        # Well planning needs the plate and well of the images in the set too; listing
-        # the images fills in what _image_info knows about them.
+        spec = split_spec(self._config)
+        # Planning needs the plate and well of the images in the set too, also to keep
+        # a well on one side of the split; listing the images fills in what
+        # _image_info knows about them.
+        needs_wells = (
+            spec.split_unit == "well"
+            or bool(spec.stratify_by)
+            or any(row.well for row in self.rows)
+        )
         pool: list[str] | None = self.get_image_uris() if needs_wells else None
-        short: dict[str, int] = {}
+        left_out: dict[str, ImageMeta] = {}
 
         def available() -> list[ImageInfo]:
             nonlocal pool
             if pool is None:
                 pool = self.get_image_uris()
-            return [self._image_info(uri) for uri in pool if uri not in short]
+            return [self._image_info(uri) for uri in pool if uri not in left_out]
 
         added = 0
-        # Picks lacking a channel the set reads are left out and replaced by
-        # planning again over the images left.
+        # Picks the set cannot use are left out and replaced by planning again over
+        # the images left.
         while True:
             existing = self.rows
             plan = plan_extension(
@@ -1404,26 +2015,34 @@ class TrainingSet:
                 available,
                 rng_for(self._seed, "extend", len(existing)),
             )
-            left_out = 0
+            if not any(plan.picks.values()):
+                break
+            before = len(existing)
+            listed = [uri for uri in pool or () if uri not in left_out]
+            chosen: list[Any] = []
+            missing = 0
             for category, picked in plan.picks.items():
                 images = self.get_images_by_ids(list(picked))
-                found = self._too_few_channels(images)
-                short.update(found)
-                left_out += len(found)
+                found = self._unusable(images)
+                left_out.update(found)
+                missing += len(found)
                 for image in images:
                     if self.image_source.metadata(image).image_uri in found:
                         continue
                     self.rows.extend(self._units_for_image(image, category))
+                    chosen.append(image)
                     added += 1
-            if not left_out:
+            self._record_choice(listed, chosen, left_out, before)
+            if not missing:
                 break
-        if short:
-            logger.warning(self._channel_shortage_message(short))
+        if left_out:
+            logger.warning(self._left_out_message(left_out))
         for message in plan.warnings():
             logger.warning(message)
             warnings.warn(message, UserWarning, stacklevel=3)
         return added
 
+    @_in_turn
     def add_units(
         self,
         images: Sequence[int | str],
@@ -1486,7 +2105,7 @@ class TrainingSet:
         if short:
             raise SelectionError(self._channel_shortage_message(short))
         coverage = dataclasses.replace(
-            self._coverage(),
+            coverage_spec(self._config),
             timepoint_mode="specific",
             timepoints=wanted,
             n_timepoints=None,
@@ -1529,23 +2148,27 @@ class TrainingSet:
         self.save_local_table()
         if not self.is_local:
             self.write_table(new_rows)
-        extensions = copy.deepcopy(self._config.extensions)
-        own = extensions.setdefault("omero_annotate_ai", {})
-        own.setdefault("added_units", []).append(
-            {
-                "added": datetime.now().isoformat(timespec="seconds"),
-                "images": sorted({row.image_uri for row in new_rows}),
-                "timepoints": sorted({row.timepoint for row in new_rows}),
-                "region": "whole plane" if whole_plane else "as sampling",
-                "n_units": len(new_rows),
-                "reason": reason,
-            }
-        )
-        self._config.extensions = extensions
+        added_units = self._config.own_extension().get("added_units", ())
+        added = {
+            "added": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "images": sorted({row.image_uri for row in new_rows}),
+            "timepoints": sorted({row.timepoint for row in new_rows}),
+            "region": "whole plane" if whole_plane else "as sampling",
+            "n_units": len(new_rows),
+            "reason": reason,
+        }
+        self._save_own(added_units=[*added_units, added])
+        return len(new_rows)
+
+    def _save_own(self, **values: Any) -> None:
+        """Set values of this package's own extension, and keep and share them."""
+        self._config.extensions = {
+            **self._config.extensions,
+            OWN_EXTENSION: {**self._config.own_extension(), **values},
+        }
         self._description_edits.add("extensions")
         self.save_config()
         self.publish_config()
-        return len(new_rows)
 
     def _row_info(self, row: Row) -> ImageInfo:
         """Split planning's view of an image in the set (its row's well if unlisted)."""
@@ -1563,11 +2186,17 @@ class TrainingSet:
         batch_size: int | None = None,
         review: bool = False,
         ids: Sequence[str] | None = None,
+        tool: str | None = None,
     ) -> AnnotationSession:
         """A new session over the pending units, or a review of annotated ones.
 
-        See :mod:`..session`; ``ids`` limits a session to those units.
+        See :mod:`..session`; ``ids`` limits a session to those units, ``tool`` is
+        the program that draws the outlines when it is not this one.
+
+        Raises:
+            NoWriteAccess: The set is :attr:`read_only`.
         """
+        self._writing()
         self.ensure_connected()
         if not self.rows:
             raise ValueError("The training set has no units")
@@ -1578,6 +2207,7 @@ class TrainingSet:
             cancel=self.cancel,
             review=review,
             ids=ids,
+            tool=tool,
         )
 
     def annotate(
@@ -1593,7 +2223,9 @@ class TrainingSet:
         ``annotator`` defaults to micro-SAM in napari. ``note`` is stored with the
         session (see :meth:`set_session_note` to add one afterwards).
         """
-        session = self.start_session(model=model, batch_size=batch_size)
+        session = self.start_session(
+            model=model or self._offered_model(annotator), batch_size=batch_size
+        )
         return self._run(session, annotator, note)
 
     def review(
@@ -1612,9 +2244,54 @@ class TrainingSet:
         alone. The session is recorded as a review, with ``note``.
         """
         session = self.start_session(
-            model=model, batch_size=batch_size, review=True, ids=ids
+            model=model or self._offered_model(annotator),
+            batch_size=batch_size,
+            review=True,
+            ids=ids,
         )
         return self._run(session, annotator, note)
+
+    def _offered_model(self, annotator: Annotator | None) -> str | None:
+        """The model a session with ``annotator`` works with: micro-SAM's, or none."""
+        if annotator is None or isinstance(annotator, MicroSamAnnotator):
+            return self._config.ai_model.pretrained_from
+        return None
+
+    def restore(self, annotation_id: str, digest: str) -> None:
+        """Make earlier outlines of a unit the current ones again, as a review session.
+
+        ``digest`` is the ``mask`` of one of its events (``history.of()``), or of
+        outlines this computer has and the unit never got (``history.unsaved()``).
+        What the unit has now is kept like after any correction.
+
+        Raises:
+            LookupError: Nobody kept those outlines, the unit is excluded, or a
+                colleague has it open.
+        """
+        labels = self.history.mask(annotation_id, digest)
+        if labels is None:
+            raise LookupError(f"These outlines of {annotation_id} were not kept")
+        events = (*self.history.of(annotation_id), *self.history.unsaved(annotation_id))
+        event = next((e for e in events if e.mask == digest), None)
+        made_with = None if event is None else event.made_with
+        session = self.start_session(review=True, ids=[annotation_id])
+        try:
+            batch = session.next_batch()
+            if batch is None:
+                raise LookupError(f"{annotation_id} is excluded or in use")
+            batch.mask_dir.mkdir(parents=True, exist_ok=True)
+            path = batch.mask_dir / f"{annotation_id}.tif"
+            tifffile.imwrite(path, labels, compression="zlib")
+            session.save(
+                batch,
+                annotation_id,
+                path,
+                segmented_with=None if made_with == BY_HAND else made_with or None,
+            )
+        finally:
+            session.finish(
+                f"Back to the outlines of {event.time}" if event is not None else None
+            )
 
     def _run(
         self,
@@ -1659,14 +2336,22 @@ class TrainingSet:
         merged = {s.id: s for s in self._config.sessions}
         for theirs in remote.sessions:
             mine = merged.get(theirs.id)
-            if mine is not None and mine is self._starting and theirs.host != host:
+            if (
+                mine is not None
+                and mine is self._starting
+                and (theirs.host, theirs.started) != (mine.host, mine.started)
+            ):
                 merged[theirs.id] = theirs
                 taken = [*merged, *(t.id for t in remote.sessions)]
                 taken += [r.session for r in self.rows]
                 mine.id = 1 + max(taken)
                 merged[mine.id] = mine
-            elif mine is None or mine.host not in (None, host):
-                merged[theirs.id] = theirs  # another computer's session: theirs wins
+            elif (
+                mine is None
+                or mine.host not in (None, host)
+                or (mine.status == "open" and theirs.status != "open")
+            ):  # another computer's session, or one that ended since
+                merged[theirs.id] = theirs
         for session_id, note in self._note_edits.items():
             if session_id in merged:
                 merged[session_id].note = note
@@ -1691,27 +2376,26 @@ class TrainingSet:
     ) -> int:
         """Record a new session in the config; returns its number.
 
-        Without ``tool`` the session ran in omero-annotate-ai and ``model`` defaults
-        to the config's model. With ``tool`` (masks made by another program) the
-        session records that tool and only the ``model`` given.
+        ``tool`` is the program that made the masks when it is not this one. ``model``
+        is recorded as given; without it, :meth:`end_session` records the models that
+        took part.
 
         For OMERO sets the number follows the sessions on OMERO and is published at
         once, then checked: if another computer published the same number at the
-        same time, this session takes the next free one. (Two computers publishing
-        within the same instant can still overwrite each other's new record; see
-        :mod:`omero_annotate_ai.claims`.)
+        same time, this session takes the next free one. The check comes as long
+        after as publishing took: by then the other computer has published too.
         """
         self._merge_remote_config()
         known = [s.id for s in self._config.sessions] + [r.session for r in self.rows]
         record = SessionRecord(
             id=1 + max([0, *known]),  # unannotated rows carry session -1
             kind=kind,
-            started=datetime.now(),
+            started=datetime.now().astimezone(),
             user=self._user(),
             host=claims.host_id(),
             software_version=_software_version(),
             tool=tool,
-            model=model if tool else model or self._config.ai_model.pretrained_from,
+            model=model,
             batch_size=batch_size,
         )
         self._config.sessions.append(record)
@@ -1722,17 +2406,14 @@ class TrainingSet:
         self._starting = record
         try:
             for _ in range(5):
+                began = time.monotonic()
                 self.publish_config()
+                time.sleep(time.monotonic() - began)
                 remote = self.omero_writes.read_config(self.conn, self.table_id)
-                owner = next(
-                    (
-                        s.host
-                        for s in (remote.sessions if remote else [])
-                        if s.id == record.id
-                    ),
-                    record.host,
-                )
-                if owner == record.host:
+                mine = (record.id, record.host, record.started)
+                if remote is None or mine in [
+                    (s.id, s.host, s.started) for s in remote.sessions
+                ]:
                     break
         finally:
             self._starting = None
@@ -1747,14 +2428,17 @@ class TrainingSet:
     ) -> None:
         """Close a session's record and publish the config."""
         record = self._session(session_id)
-        record.ended = datetime.now()
+        record.ended = datetime.now().astimezone()
         record.status = status
+        record.model = record.model or self.history.models(session_id)
         record.n_annotated = annotated
         if note is not None:
             record.note = note
         self.save_config()
         self.publish_config()
+        self.history.publish()
 
+    @_in_turn
     def set_session_note(self, session_id: int, note: str) -> None:
         """Set (or replace) a session's note, locally and on OMERO.
 
@@ -1773,6 +2457,7 @@ class TrainingSet:
         self.save_config()
         self.publish_config()
 
+    @_in_turn
     def describe(self, **fields: Any) -> None:
         """Change the set's description, locally and on OMERO.
 
@@ -1804,6 +2489,45 @@ class TrainingSet:
         self.save_config()
         self.publish_config()
 
+    def name_me(self, person: bas.Person | None) -> None:
+        """Be named, with your ORCID if you give it, in what is exported for others
+        ("annotator 1" otherwise); None takes it back for later exports."""
+        user = self._user()
+        fields = None if person is None else person.model_dump(exclude_none=True)
+        self._save_publish(
+            lambda publish: (
+                publish.setdefault("people", {}).update({user: fields})
+                if fields
+                else publish.get("people", {}).pop(user, None)
+            )
+        )
+
+    @property
+    def my_name(self) -> bas.Person | None:
+        """Who the exports say you are, if you chose to be named (:meth:`name_me`)."""
+        fields = named_people(self._config).get(self._user() or "")
+        return bas.Person.model_validate(fields) if fields else None
+
+    def share_notes(self, share: bool) -> None:
+        """Whether session notes are in what is exported for others. They are left out
+        until somebody chooses this: most are messages to colleagues."""
+        self._save_publish(lambda publish: publish.update(notes=share))
+
+    @_in_turn
+    def _save_publish(self, change: Callable[[dict[str, Any]], object]) -> None:
+        if not self.is_local:
+            self.ensure_connected()
+            self._merge_remote_config()
+        publish = copy.deepcopy(self._config.own_extension().get("publish", {}))
+        change(publish)
+        self._save_own(publish=publish)
+
+    def models(self) -> list[ModelInfo]:
+        """The models kept with the set, newest first."""
+        if self.table_id is None:
+            return local_models(self.bundle_dir / "models")
+        return self.omero_writes.list_models(self.conn, self.table_id)
+
     def _session(self, session_id: int) -> SessionRecord:
         for record in self._config.sessions:
             if record.id == session_id:
@@ -1820,6 +2544,7 @@ class TrainingSet:
         for record in self._config.sessions:
             if record.status == "open" and record.host in (None, host):
                 record.status = "interrupted"
+                record.model = record.model or self.history.models(record.id)
                 record.n_annotated = sum(
                     r.processed and not r.excluded and r.session == record.id
                     for r in self.rows
@@ -1827,6 +2552,7 @@ class TrainingSet:
                 changed = True
         if changed:
             self.save_config()
+            drop_old_embeddings(self.bundle_dir)
 
     def _release_own_claims(self) -> None:
         """Release the claims an earlier run of this user on this computer left."""
@@ -1865,58 +2591,78 @@ class TrainingSet:
 
     def reconcile(self, *, prune_duplicates: bool = False) -> bool:
         """Repair what an interrupted session left (see :mod:`..reconcile`)."""
-        self.ensure_connected()
-        if self.is_local:
-            return False
-        return reconcile(
-            self,
-            self.read_local_table(),
-            prune_duplicates=prune_duplicates,
-            cancel=self.cancel,
-        )
+        if not self.is_local:
+            self.ensure_connected()
+        with self._taken():
+            return reconcile(
+                self,
+                self.read_local_table(),
+                prune_duplicates=prune_duplicates,
+                cancel=self.cancel,
+            )
 
-    def write_ro_crate(self) -> Path:
-        """Describe the set's folder as an RO-Crate; returns the metadata file.
+    def shared_dir(self) -> Path:
+        """Where the copy of the set for others goes by default: a folder of its own
+        under ``<home>/exports/``."""
+        from .processing.training_functions import default_export_dir
 
-        Writes the Bioimage Annotation Schema documents (``annotation-set.yaml``,
+        ref = self.bundle_dir if self.table_id is None else self.table_id
+        folder = default_export_dir(ref, self.name, self.home)
+        return folder.with_name(f"{folder.name}_shared")
+
+    def write_ro_crate(self, folder: str | Path | None = None) -> Path:
+        """Write a copy of the set for others into ``folder`` (default
+        :meth:`shared_dir`) as an RO-Crate; returns the metadata file.
+
+        The folder gets the images and masks of the annotated units, the Bioimage
+        Annotation Schema documents (``annotation-set.yaml``,
         ``annotation-records.csv``) and ``ro-crate-metadata.json``: the files with
-        their digests, the source images, and the sessions with their notes (see
-        :mod:`omero_annotate_ai.schema_export`). Call it before sharing or archiving
-        the folder.
+        their digests, the source images, the sessions, and the models trained on the
+        set (see :mod:`omero_annotate_ai.schema_export`). It holds no login names, no
+        paths of this computer and, unless chosen, no names of annotators and no notes
+        (:meth:`name_me`, :meth:`share_notes`): give away this folder, not the set's.
+
+        Raises:
+            ConfigError: No licence was chosen (``describe(license=...)``).
         """
-        from .schema_export import write_ro_crate
+        from .schema_export import annotation_set, write_ro_crate
 
-        self.save_local_table()
-        self.save_config()
-        return write_ro_crate(self._config, self.rows, self.bundle_dir)
+        annotation_set(self._config)  # what is missing is said before files are copied
+        folder = Path(folder) if folder is not None else self.shared_dir()
+        models = write_shared_files(self, folder)
+        return write_ro_crate(self._config, self.rows, folder, models)
 
-    def write_croissant(self) -> Path:
-        """Describe the set's folder as a Croissant dataset; returns ``croissant.json``.
+    def write_croissant(self, folder: str | Path | None = None) -> Path:
+        """Write the copy of the set for others (see :meth:`write_ro_crate`), described
+        as a Croissant dataset; returns ``croissant.json``.
 
         Croissant (MLCommons) is the dataset format ML frameworks load from: the set,
         its masks and image regions, splits, classes and sessions. Needs the set's
         ``description``, ``authors`` and ``url``; raises ``CroissantNotReady``
         naming what is missing (see :mod:`omero_annotate_ai.schema_export`).
         """
-        from .schema_export import write_croissant
+        from .schema_export import annotation_set, write_croissant
 
-        self.save_local_table()
-        self.save_config()
-        return write_croissant(self._config, self.rows, self.bundle_dir)
+        annotation_set(self._config)
+        folder = Path(folder) if folder is not None else self.shared_dir()
+        write_shared_files(self, folder)
+        return write_croissant(self._config, self.rows, folder)
 
-    def write_bioimageio_dataset(self) -> Path:
-        """Describe the set as a bioimage.io dataset; returns ``rdf.yaml``.
+    def write_bioimageio_dataset(self, folder: str | Path | None = None) -> Path:
+        """Write the copy of the set for others (see :meth:`write_ro_crate`), described
+        as a bioimage.io dataset; returns ``rdf.yaml``.
 
         Needs the set's ``description``, ``authors``, ``keywords``, ``url`` and a
         publication with a DOI (``study.publications``); raises
         ``BioimageioNotReady`` naming what is missing (see
         :mod:`omero_annotate_ai.schema_export`).
         """
-        from .schema_export import write_bioimageio_dataset
+        from .schema_export import annotation_set, write_bioimageio_dataset
 
-        self.save_local_table()
-        self.save_config()
-        return write_bioimageio_dataset(self._config, self.rows, self.bundle_dir)
+        annotation_set(self._config)
+        folder = Path(folder) if folder is not None else self.shared_dir()
+        write_shared_files(self, folder)
+        return write_bioimageio_dataset(self._config, self.rows, folder)
 
     def next_batch_index(self) -> int:
         """Number of the next batch handed out (1, 2, ...)."""
@@ -1934,6 +2680,7 @@ class TrainingSet:
         ``annotation_output/`` only ever holds accepted masks, so drafts in
         ``external_output/`` are never uploaded by the repair on open.
         """
+        self._writing()
         self.ensure_connected()
         pending = [r for r in self.rows if not r.processed]
         self._save_images_for_external(pending)
@@ -1945,6 +2692,7 @@ class TrainingSet:
     def _save_images_for_external(self, rows: Sequence[Row]) -> None:
         folders = self._get_input_folders()
         for row in rows:
+            self.choose_slice(row)
             meta = self._meta_for(row)
             image_obj = self.image_source.get_image(row.image_uri)
             saved = self._save_training_image(
@@ -1958,7 +2706,8 @@ class TrainingSet:
                 folders["model_input"].mkdir(parents=True, exist_ok=True)
                 target = folders["model_input"] / f"{row.annotation_id}.tif"
                 axes = "ZYXC" if stacked.ndim == 4 else "YXC"
-                if not self._save_image_to_disk(stacked, target, axes=axes):
+                size = self.image_source.metadata(image_obj).pixel_size
+                if not self._save_image_to_disk(stacked, target, size, axes=axes):
                     logger.warning(
                         "Could not save the model image of %s", row.annotation_id
                     )
@@ -2001,10 +2750,19 @@ class TrainingSet:
             for f in files
             if f.stem.removesuffix("_mask") in by_id
             and not by_id[f.stem.removesuffix("_mask")].processed
+            # Somebody's outlines wait to be uploaded in the file it would get
+            and not (by_id[f.stem.removesuffix("_mask")].error or "").startswith(
+                NEEDS_REVIEW
+            )
         }
         if not todo:
             return 0
-        session_id = self.begin_session(model, None, tool=tool or EXTERNAL_TOOL)
+        with self._taken():
+            return self._collect(todo, tool or EXTERNAL_TOOL, model)
+
+    def _collect(self, todo: dict[str, Path], tool: str, model: str | None) -> int:
+        by_id = {r.annotation_id: r for r in self.rows}
+        session_id = self.begin_session(model, None, tool=tool)
         token = claims.token(session_id, self._user())
         if not self.is_local:  # like a session: claim first, skip units held elsewhere
             todo = {
@@ -2014,7 +2772,7 @@ class TrainingSet:
         failed: list[str] = []
         for annotation_id, path in todo.items():
             row = by_id[annotation_id]
-            if commit_unit(self, row, path, session_id):
+            if commit_unit(self, row, path, Accepted(session_id)):
                 committed.append(row)
             else:
                 failed.append(annotation_id)
@@ -2023,6 +2781,7 @@ class TrainingSet:
                 self.write_table(committed)
             if failed:
                 claims.release(self, token, failed)
+        self.history.note(committed, {})
         self.end_session(session_id, len(committed), None)
         logger.info("Saved %d annotations", len(committed))
         return len(committed)
@@ -2040,6 +2799,7 @@ class TrainingSet:
             "category": annotation.category,
             "channel": annotation.channel,
             "is_volumetric": annotation.is_volumetric,
+            "projection": annotation.projection,
         }
         if annotation.is_patch:
             meta.update(
@@ -2049,13 +2809,6 @@ class TrainingSet:
                 patch_height=annotation.patch_height,
             )
         return meta
-
-
-def _mode(selection: Any) -> Mode:
-    """The selection mode of a plane selection (``specific`` when not given)."""
-    mode = getattr(selection, "mode", None) or "specific"
-    mode = getattr(mode, "value", mode)  # an enum member, or its value
-    return cast(Mode, mode if mode in ("all", "random") else "specific")
 
 
 def _software_version() -> str | None:
@@ -2091,6 +2844,12 @@ class TrainingSetSummary:
     progress: dict[str, tuple[int, int]]
     sessions: tuple[SessionRecord, ...]
     excluded: dict[str, int] = dataclass_field(default_factory=dict[str, int])
+    unchecked: int = 0
+    """Outlined units no person has looked at (a model drew them)."""
+    noun: str = "image"
+    """What a unit is: an image, or a part of one (:func:`..rows.unit_noun`)."""
+    by_model: bool = False
+    """A set over all images, which a model of another set outlined."""
 
 
 def list_training_sets(
@@ -2152,7 +2911,10 @@ def read_set_config(ref: int | str | Path, conn: Any = None) -> AnnotationConfig
         if config is None:
             raise ConfigError(f"Training set {ref} has no config on OMERO")
         return config
-    return AnnotationConfig.from_yaml(Path(ref).expanduser() / "config.yaml")
+    config_file = Path(ref).expanduser() / "config.yaml"
+    if not config_file.exists():
+        raise ConfigError(f"No training set in {config_file.parent} (no config.yaml)")
+    return AnnotationConfig.from_yaml(config_file)
 
 
 def summarize(
@@ -2165,16 +2927,16 @@ def summarize(
     if conn is not None:
         ensure_connected(conn)
     config = read_set_config(ref, conn)
+    by_tool = any(s.tool is not None for s in config.sessions)
     if isinstance(ref, int):
+        events = OmeroWrites().read_history(conn, ref) if by_tool else []
+        events = from_records(events)
         rows = rows_from_frame(omero_functions.read_tracking_table(conn, ref))
     else:
         folder = Path(ref).expanduser()
+        events = read_file(folder) if by_tool else []
         csv = folder / "tracking_table.csv"
-        rows = (
-            rows_from_frame(pd.read_csv(csv, keep_default_na=False))
-            if csv.exists()
-            else []
-        )
+        rows = read_rows(csv) if csv.exists() else []
     progress = {
         category: (
             sum(r.processed for r in rows if r.category == category),
@@ -2193,4 +2955,7 @@ def summarize(
         progress=progress,
         sessions=tuple(config.sessions),
         excluded=excluded,
+        unchecked=len(unchecked(rows, config, checked(rows, events))),
+        noun=unit_noun(rows),
+        by_model=config.own_extension().get("outlined_in") is not None,
     )

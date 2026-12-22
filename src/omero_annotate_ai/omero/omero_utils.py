@@ -6,7 +6,8 @@ useful across different workflows and not specific to micro-SAM annotation.
 """
 
 import logging
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import dask.array as da
 import numpy as np
@@ -148,7 +149,10 @@ def validate_table_schema(
 def list_annotations_by_namespace(
     conn, object_type: str, object_id: int, namespace: str
 ) -> list[dict]:
-    """List annotations by namespace.
+    """The file annotations of a namespace on an object; none when it is gone.
+
+    A failure is raised: "nothing there" would mean uploading a second copy, or
+    replacing the config without what other computers put into it.
 
     Args:
         conn: OMERO connection
@@ -160,40 +164,24 @@ def list_annotations_by_namespace(
         List of annotation dictionaries
     """
     annotations = []
-
-    try:
-        # Pass namespace for server-side filtering
-        ann_ids = ezomero.get_file_annotation_ids(
-            conn, object_type, object_id, ns=namespace
+    if conn.getObject(object_type, object_id) is None:
+        return annotations
+    for ann_id in ezomero.get_file_annotation_ids(
+        conn, object_type, object_id, ns=namespace
+    ):
+        file_ann = conn.getObject("FileAnnotation", ann_id)
+        if file_ann is None:  # deleted since
+            continue
+        file = file_ann.getFile()
+        annotations.append(
+            {
+                "id": ann_id,
+                "namespace": file_ann.getNs(),
+                "description": file_ann.getDescription() or "",
+                "file_name": file.getName() if file else "",
+                "file_size": file.getSize() if file else 0,
+            }
         )
-
-        for ann_id in ann_ids:
-            try:
-                file_ann = conn.getObject("FileAnnotation", ann_id)
-                if file_ann:
-                    annotations.append(
-                        {
-                            "id": ann_id,
-                            "namespace": file_ann.getNs(),
-                            "description": file_ann.getDescription() or "",
-                            "file_name": file_ann.getFile().getName()
-                            if file_ann.getFile()
-                            else "",
-                            "file_size": file_ann.getFile().getSize()
-                            if file_ann.getFile()
-                            else 0,
-                        }
-                    )
-            except Exception:  # noqa: BLE001 - best effort: OMERO/Ice raise many unrelated types
-                continue
-
-        logger.info(
-            f"Found {len(annotations)} annotations with namespace '{namespace}'"
-        )
-
-    except Exception as e:  # noqa: BLE001 - best effort: OMERO/Ice raise many unrelated types
-        logger.error(f"Error listing annotations: {e}")
-
     return annotations
 
 
@@ -340,8 +328,8 @@ _SYSTEM_GROUPS = {"system", "user", "guest"}
 MIHCSME_WELL_NS = "MIHCSME/AssayConditions"
 
 
-def list_groups(conn) -> list[tuple[str, int]]:
-    """``(name, id)`` of the groups the user can browse, sorted by name.
+def browsable_groups(conn: Any) -> list[Any]:
+    """The groups the user can browse, sorted by name.
 
     An administrator sees every group, others the groups they are a member of.
     """
@@ -350,10 +338,64 @@ def list_groups(conn) -> list[tuple[str, int]]:
         if conn.isAdmin()
         else conn.getGroupsMemberOf()
     )
-    found = {
-        (g.getName(), g.getId()) for g in groups if g.getName() not in _SYSTEM_GROUPS
-    }
-    return sorted(found, key=lambda item: item[0].lower())
+    found = {g.getId(): g for g in groups if g.getName() not in _SYSTEM_GROUPS}
+    return sorted(found.values(), key=lambda g: g.getName().lower())
+
+
+def list_groups(conn) -> list[tuple[str, int]]:
+    """``(name, id)`` of the groups the user can browse, sorted by name."""
+    return [(g.getName(), g.getId()) for g in browsable_groups(conn)]
+
+
+Sharing = Literal["private", "look", "write"]
+"""What members of a group can do with each other's sets."""
+
+
+def group_sharing(group: Any) -> Sharing:
+    """What an OMERO group's permissions mean for working together on a set.
+
+    A set is worked on by updating its table, which only a read-write group allows:
+    in a read-annotate group members can add their own outlines to an image, but
+    not claim it or record it in the table.
+    """
+    permissions = group.getDetails().getPermissions()
+    if permissions.isGroupWrite():
+        return "write"
+    return "look" if permissions.isGroupRead() else "private"
+
+
+@dataclass(frozen=True, slots=True)
+class SetAccess:
+    """What the logged-in user, and the others in the group, can do with a set."""
+
+    write: bool
+    mine: bool
+    owner: str
+    group: str
+    sharing: Sharing
+
+
+def set_access(conn: Any, table_id: int, image_id: int | None = None) -> SetAccess:
+    """Who may outline in the set of a tracking table (read-only).
+
+    Writing takes the right to change the table and to annotate its images
+    (``image_id``: one of them). OMERO computes both for the logged-in user.
+
+    Raises:
+        ValueError: The table does not exist or is not visible to this user.
+    """
+    table = conn.getObject("FileAnnotation", int(table_id))
+    if table is None:
+        raise ValueError(f"Tracking table {table_id} not found (or not visible to you)")
+    image = None if image_id is None else conn.getObject("Image", int(image_id))
+    owner, group = table.getOwner(), table.getDetails().getGroup()
+    return SetAccess(
+        write=bool(table.canEdit() and (image is None or image.canAnnotate())),
+        mine=owner.getId() == conn.getUserId(),
+        owner=owner.getFullName() or owner.getName(),
+        group=group.getName(),
+        sharing=group_sharing(group),
+    )
 
 
 def list_group_members(conn, group_id: int) -> list[tuple[str, int]]:

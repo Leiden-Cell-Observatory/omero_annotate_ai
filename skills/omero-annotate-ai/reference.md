@@ -1,6 +1,6 @@
 # omero-annotate-ai reference
 
-Describes version 0.6.0 (config version 4, no keychain, session keys); the Versions
+Describes version 0.7.0 (config version 4, no keychain, session keys); the Versions
 table says how to recognise the older ones.
 
 ## Versions
@@ -10,7 +10,7 @@ table says how to recognise the older ones.
 | 0.3.x (PyPI 0.3.3) | `schema_version` 2, `spatial_coverage`, `workflow.read_only_mode`, `output.output_directory`, `annotations:` list in the YAML | `seg_00000.tif` in `<output>/annotations/`, `input/`/`output/` folders, table deleted and re-created each batch | `create_pipeline(...).run_full_micro_sam_workflow()`, `run_cp_workflow()` |
 | 0.4.0 | as 0.3 | `annotation_input/`, `annotation_output/`, `model_input/`; typed `Image`/`Roi` table columns | as 0.3; `config.save_bia_package` |
 | 0.5.0 - 0.5.2 (PyPI) | `schema_version: 3`; `spatial_coverage` (`channels`, `label_channel`, `training_channels`, `context_channels`, `use_patches`, `patch_size`, `patches_per_image`, `timepoint_mode`, `three_d`), `training.seed` / `split_unit` / `stratify_by`, `dataset`, `study`, `annotation_methodology`, `storage`, `identity`, `sessions` | `TrainingSet`; no `CONFIG_VERSION` in `core.annotation_config`; `save_password` and `keyring` still there | as `main`, except `describe`, `omero_server`, split report; BIA: `omero_annotate_ai.core.mifa_export.save_bia_package(..., funding_statement=)` |
-| 0.6.0 (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
+| 0.6, 0.7 (this file) | `config_version: 4`, Bioimage Annotation Schema sections | `CONFIG_VERSION = 4`; depends on `bioimage-annotation-schema` | `TrainingSet`, `schema_export.save_bia_package` |
 
 Tables written before 0.5.0 (no marker `omero-annotate-ai table v3` in the table's
 description) are refused (`UnsupportedTableError`); there is no migration. A 0.5.0-0.5.2
@@ -70,7 +70,8 @@ method you call picks the tool), `framework_version` null, `model_name` "",
 
 `display`: `label_colormap` `gray` (napari colormap of the annotated channel),
 `context_channels` [] (shown in napari only; must not include the label
-channel), `context_channel_names`, `context_channel_colormaps` (same length).
+channel), `context_channel_names`, `context_channel_colormaps` (same length), `blind`
+false (random order; the desktop app also hides condition, well and name in step 2).
 
 `workflow`: `batch_size` 0 (= all units in one window), `claim_hours` 6.
 
@@ -92,7 +93,7 @@ Schema sections (models from `bioimage_annotation_schema.datamodel`):
 
 Description sections (change later with `ts.describe(**fields)`; allowed names in
 `omero_annotate_ai.trainingset.DESCRIPTION_FIELDS`): `description`, `license`
-(`CC-BY-4.0` default, or `CC0-1.0`), `version`, `url`, `changes`, `previous_version`,
+(`CC-BY-4.0` or `CC0-1.0`, no default; exports for others need it), `version`, `url`, `changes`, `previous_version`,
 `authors` (`first_name`, `last_name`, `email`, `orcid`, `affiliations: [{name, ror}]`,
 `roles`), `keywords`, `links` (`url`, `description`), `ai_models_trained`, `study`
 (`title` required, `description`, `organism`, `imaging_method`, `funding_statement`,
@@ -153,7 +154,7 @@ workflow: {batch_size: 4}
 | call | does |
 |---|---|
 | `TrainingSet.create(config, conn=None, *, home=None, images=None, events=None)` | plan units from the seed, create table (OMERO) or local ID, write folder, publish config; `config` untouched |
-| `TrainingSet.open(table_id or folder, conn=None, *, home=None, prune_duplicates=False)` | rows from table (OMERO) or CSV (local), repair, close own open sessions |
+| `TrainingSet.open(table_id or folder, conn=None, *, home=None, prune_duplicates=False, read_only=False)` | rows from table (OMERO) or CSV (local), repair, close own open sessions; `WrongServer` if the folder's set is on another OMERO server than `conn`; `read_only=True` only reads, and refuses changes (`NoWriteAccess`) |
 | `ts.annotate(annotator=None, *, batch_size=None, model=None, note=None)` | pending units, batch by batch; default `MicroSamAnnotator()`; returns units saved |
 | `ts.review(annotator=None, *, ids=None, batch_size=None, model=None, note=None)` | annotated units with their saved mask (downloaded if missing); returns units changed |
 | `ts.extend(train_n=, validate_n=, test_n=)` | raise counts in split units (lower raises `ConfigError`), add images; new wells whole, wells in the set keep their split, `stratify_by` respected; unmet requests warn; returns images added |
@@ -161,8 +162,10 @@ workflow: {batch_size: 4}
 | `ts.set_session_note(session_id, note)`, `ts.describe(**fields)` | locally and on OMERO |
 | `ts.units()` | copies of the rows (`omero_annotate_ai.Row`) |
 | `ts.start_session(...)` -> `AnnotationSession` | step by step: `next_batch()`, `commit(batch, {id: mask_path})`, `exclude(batch, ids)`, `revise(id, mask)`, `release(batch)`, `finish(note)` |
-| `ts.reconcile(prune_duplicates=False)`, `ts.write_ro_crate()` | repair again; RO-Crate |
-| `ts.write_croissant()`, `ts.write_bioimageio_dataset()` | `croissant.json`, `rdf.yaml` in the set's folder |
+| `ts.reconcile(prune_duplicates=False)` | repair again |
+| `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()` (`folder=None`) | copy for others in `ts.shared_dir()` with `ro-crate-metadata.json`, `croissant.json`, `rdf.yaml`; returns that file |
+| `ts.name_me(person or None)`, `ts.share_notes(bool)` | be named in exports; include session notes |
+| `ts.candidates()`, `ts.check_choice()` | images the set was chosen from; `.same`, `.words` after choosing again (`omero_annotate_ai.candidates.check_folder(folder)` without OMERO) |
 | `ts.table_id`, `ts.bundle_dir`, `ts.name`, `ts.is_local`, `ts.config` (copy) | |
 
 Read-only helpers in `omero_annotate_ai.trainingset`: `summarize(ref, conn=None)`
@@ -175,20 +178,24 @@ returns `{annotation_id: mask file}`; micro-SAM writes `seg_{i:05}.tif` per batc
 ## Folder layout
 
 `<home>/<server-slug>/<table_id>_<name-slug>/` (OMERO) or `<home>/local/<8 hex>_<name>/`;
+copy for others: `<home>/exports/<name>_<id>_shared/`;
 server slug e.g. `omero.example.org-4064`, websocket hosts keep host and path.
 ```
 config.yaml                    config + identity + sessions; source for resume
 tracking_table.csv             rows, plus local-only column `error`
+history.csv, history/          one line per event (drawn, changed, checked, excluded, returned: who,
+                               when, with what, mask checksum); masks a correction replaced
 annotation.log                 per session: batches, saved units, failed uploads, reconnects (timed)
 annotation_input/{id}.tif      image as annotated (native dtype)
 model_input/{id}.tif           training channel(s), only if input_channels != label_channel
 annotation_output/{id}_mask.tif accepted masks only
-annotation_output/conflicts/{id}_session{n}.tif   masks that lost to another computer
+annotation_output/unsaved/{id}@{time}.tif     accepted corrections until they are saved
+annotation_output/conflicts/{id}@{time}.tif   masks that lost to somebody else's; *.damaged: unreadable
+.lock                          held by the program whose session goes on
 external_output/               masks from external tools, until collect_masks
 well_matching.csv              Zarr: wells seen, matched, metadata
 .scratch/s{session}-b{batch}/  one batch's micro-SAM masks and embeddings; removed after
-annotation-set.yaml, annotation-records.csv, split-report.yaml, ro-crate-metadata.json
-                               written by ts.write_ro_crate()
+candidates.csv                 every image the set was chosen from, why left out
 ```
 Unit ID: `{sha1(image_uri)[:8]}_{t}_{z}`, `_{t}_3d` for volumes, plus `_{patch}`.
 `image_uri` = `omero:image:<id>` or the normalised Zarr URL/absolute path. Files are
@@ -201,6 +208,7 @@ written atomically.
 | tracking table (title = `name`, ns bulk annotations, description marker `omero-annotate-ai table v3`) | primary container, linked to all `container_ids` | `create`; rows updated in place per batch / `extend` |
 | config `annotation_config_table_<id>.yaml`, ns `openmicroscopy.org/omero/annotate/config` | primary container | `create`, session start/end, `describe`, notes; newest replaces older |
 | label TIFF `<name>_<id>_mask.tif` (zlib), ns `openmicroscopy.org/omero/annotate/labels` | image | per unit at commit |
+| history table `history_table_<id>` and replaced label TIFFs | the tracking table's own annotation (not the images) | per save / correction; events are only appended |
 | polygon ROI `<name>_ROIs` (z/t/c, patch offset applied) | image | per unit, after the label |
 
 Label and ROI descriptions carry `omero-annotate-ai:<table_id>:<annotation_id>`.
@@ -221,21 +229,27 @@ Read with `omero_annotate_ai.omero.omero_functions.read_tracking_table(conn, tab
 `<home>/<server>/<table_id>_*` if present, else the config on OMERO. Then per unit
 (`src/omero_annotate_ai/reconcile.py`): adopt uploads carrying the unit's tag, upload what is missing, verify
 IDs only the CSV has, reset units marked done with no mask and no IDs, finish an
-interrupted review (keep the newer tagged upload). A local mask whose pixels differ from
-the upload gets `error: needs review: ...` and is skipped; delete the local mask (keep
-OMERO's) or the label file on OMERO (keep yours), then open again. Duplicate tagged
-uploads are reported; `prune_duplicates=True` deletes the later copies. Idempotent.
-Local sets have no repair step. Before 0.5 resume meant reloading the auto-saved YAML;
+interrupted review (keep the newer tagged upload). Masks accepted here say in their TIFF
+description which session accepted them, when, and the digest they replace: they are saved
+unless somebody else changed the unit since, then moved to `conflicts/` (event `kept`).
+`error: needs review: ...`: another person's mask waits here or on OMERO; sessions skip the
+unit, opening again resolves it. Duplicate tagged uploads are reported;
+`prune_duplicates=True` deletes the later copies. Idempotent. Local sets are repaired the
+same way, without OMERO. Before 0.5 resume meant reloading the auto-saved YAML;
 that no longer exists.
 
 ## Review and exclude
 
 `ts.review()` reopens annotated (not excluded) units with their masks; unchanged masks
 (also same labels in a wider dtype) keep their upload; a changed one is uploaded first,
-then the old label and ROI deleted. Exclude: napari plugin button, or
+then the old label moves to the set's table and the old ROI is deleted. Exclude: napari plugin button, or
 `session.exclude(batch, ids)` (not in review sessions). An excluded unit has
 `processed` true, `annotation_type: excluded`, no mask or uploads, is never shown again
 and is left out of all exports; committing a mask for it in the same session undoes it.
+
+Who did what: `ts.history.of(annotation_id)` lists its events (`time`, `who`, `session`,
+`action`, `mask`, `made_with`, `tool`); `ts.history.mask(annotation_id, event.mask)` gives
+earlier outlines and `ts.restore(annotation_id, event.mask)` makes them current again.
 
 ## External tools (Cellpose, Fiji, QuPath, scripts)
 
@@ -263,12 +277,20 @@ train_input/ train_label/ val_input/ val_label/ [test_input/ test_label/]
 normalization.json
 ```
 Image and label share `{annotation_id}.tif`; labels are instance masks. Returns a dict
-with the folders and `stats`. micro-SAM: `setup_training(result, model_name="",
+with the folders and `stats`. The layout is a documented format
+(`docs/training-data-format.md`); `load_training_data(folder)` validates it.
+Train: `train(result["base_dir"], "microsam2" | "microsam" | "cellpose" | "biapy", out_dir, **params)`
+returns a `TrainingResult` (`model_path`, `output_dir`, `params`, ...); from a shell,
+`omero-annotate-ai train EXPORT_DIR --trainer biapy --output DIR [--params p.yaml]
+[--set k=v ...]` (no OMERO needed; writes `training_result.json`). Extras
+`[microsam]`, `[cellpose]`, `[biapy]`. micro-SAM params: `model_name="",
 model_type="vit_b_lm", epochs=50, n_iterations=None, batch_size=2,
-patch_shape=(512, 512), n_objects_per_batch=25)` then `run_training(cfg,
-framework="microsam")`; checkpoints in `<output>/checkpoints/<model_name>/`, final
-`<output>/<model_name>_final.pt`; CUDA if available; `learning_rate` is accepted but not
-passed to micro-SAM. BiaPy: `DATA.TRAIN.PATH/GT_PATH` = `train_input/train_label`,
+patch_shape=(512, 512), n_objects_per_batch=25, learning_rate`; finetunes SAM1 via
+`micro_sam.v1.training`; checkpoints in `<output>/checkpoints/<model_name>/`, final
+`<output>/<model_name>_final.pt`; CUDA if available. `microsam2` trains the SAM2 models
+(`pretrained_model="hvit_t_cells", epochs=10, patches_per_epoch=100, patch_size=512`). `setup_training` /
+`run_training` are removed. Own BiaPy config instead of `train`:
+`DATA.TRAIN.PATH/GT_PATH` = `train_input/train_label`,
 `DATA.VAL.FROM_TRAIN: False` + `val_*`; `processing.normalization.biapy_normalization(
 config.normalization)` gives the matching block (or export with
 `apply_normalization=True`). See the `biapy` skill.
@@ -284,6 +306,7 @@ from omero_annotate_ai.schema_export import save_bia_package
 
 ts = TrainingSet.open(table_id, conn)
 ts.describe(
+    license="CC-BY-4.0",  # the person's choice
     version="1",
     keywords=["nuclei"],
     links=[{"url": "https://example.org"}],
@@ -299,7 +322,7 @@ Bundle: `metadata/Study_<acc>.yaml`, `Annotations_<acc>.yaml`, `Version_<acc>.ya
 `source_dataset.identifier` > set name. Only annotated units. A mask changed on OMERO
 raises `IntegrityError`. Exporting OMERO images needs `omero_server` in the config:
 open an older set once with a connection. `ts.write_ro_crate()` writes the schema
-documents and `ro-crate-metadata.json` into the set folder; `bas validate --mifa
+documents and `ro-crate-metadata.json` into the shared folder; `bas validate --mifa
 <folder>` (schema library CLI) checks it.
 
 ## Deleting a set
@@ -310,7 +333,7 @@ from omero_annotate_ai.omero.omero_functions import delete_training_set
 report = delete_training_set(conn, table_id)  # dry run: lists IDs
 delete_training_set(conn, table_id, dry_run=False)  # deletes, waits
 ```
-Finds ROIs, labels, annotation inputs and configs by row ID and by tag (never by name),
+Finds ROIs, labels, annotation inputs, configs and attached models by row ID and by tag (never by name),
 deletes the table last. Objects owned by others raise `PermissionError` unless
 `force_others=True`. The local folder is not touched. Notebook:
 `notebooks/jupyter/other/cleanup_annotations.ipynb`.

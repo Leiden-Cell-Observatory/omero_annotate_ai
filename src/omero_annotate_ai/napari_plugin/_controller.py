@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """Drives micro-SAM's 2D annotator inside the user's own napari viewer.
 
 micro-SAM's ``batch_annotator`` does not fit a plugin: it computes embeddings

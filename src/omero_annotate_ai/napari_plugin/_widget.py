@@ -1,5 +1,5 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-# (conda's PyQt5 ships no type stubs, so Qt classes are unknown to pyright.)
+# (conda's PyQt6 ships no type stubs, so Qt classes are unknown to pyright.)
 """The plugin's dock widget: connect, pick a training set, annotate, finish.
 
 Every call into the core (connect, list, open, next batch, commit, finish) runs on
@@ -146,9 +146,12 @@ def _describe(item: BatchItem) -> str:
     place = " / ".join(
         p for p in (identity.image_name, identity.well, identity.field) if p
     )
-    return (
-        f"{place} · t{unit.timepoint} c{unit.channel} z{unit.z_slice} [{unit.category}]"
+    z = (
+        f"z{unit.z_slice}"
+        if unit.z_slice >= 0
+        else f"z{unit.z_start}-{unit.z_end} {unit.projection}"
     )
+    return f"{place} · t{unit.timepoint} c{unit.channel} {z} [{unit.category}]"
 
 
 def _local_sets(home: Path) -> list[tuple[Ref, TrainingSetSummary]]:
@@ -846,8 +849,8 @@ class OMEROAnnotateDock(QWidget):
             self._start_batch(batch)
             if flagged:
                 self._notify(
-                    f"{flagged} image(s) need review: the local mask differs from the "
-                    "one on OMERO, so they are skipped (see Troubleshooting)."
+                    f"{flagged} image(s) are skipped: they have other outlines on this "
+                    "computer or on OMERO already (see Troubleshooting)."
                 )
 
         self._set_start_controls(False)

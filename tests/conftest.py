@@ -54,6 +54,13 @@ def isolated_cwd(tmp_path, monkeypatch):
         from omero_annotate_ai.omero import tokens
 
         monkeypatch.setattr(tokens, "tokens_file", lambda: tmp_path / "tokens.json")
+    # Nor are the certificates of servers.
+    with contextlib.suppress(ImportError):
+        from omero_annotate_ai.omero import certificates
+
+        monkeypatch.setattr(
+            certificates, "servers_file", lambda: tmp_path / "servers.json"
+        )
     # Nor is the connection history.
     with contextlib.suppress(ImportError):
         from omero_annotate_ai.omero.simple_connection import SimpleOMEROConnection
@@ -90,6 +97,33 @@ def temp_work_dir():
     """Temporary directory for test file operations."""
     with tempfile.TemporaryDirectory() as tmpdir:
         yield Path(tmpdir)
+
+
+# =============================================================================
+# The desktop app
+# =============================================================================
+
+
+@pytest.fixture
+def models():
+    """The models of the app: none is installed."""
+    from omero_annotate_ai.app.models import ModelWorkers
+
+    return ModelWorkers(prefix=lambda _: None)
+
+
+@pytest.fixture
+def panel(qtbot, tmp_path, models):
+    """The app's panel, with napari's viewer but not its window (which needs OpenGL);
+    closed at the end."""
+    from napari.components import ViewerModel
+
+    from omero_annotate_ai.app.panel import Panel
+
+    panel = Panel(ViewerModel(), home=tmp_path / "home", models=models)
+    qtbot.addWidget(panel)
+    yield panel
+    panel.shut_down()
 
 
 # =============================================================================

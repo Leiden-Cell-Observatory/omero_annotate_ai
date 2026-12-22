@@ -215,6 +215,12 @@ class TestROICreation:
             assert shape.t == 0
             assert "micro_sam" in shape.label
 
+    def test_a_plane_without_background_keeps_its_first_object(self):
+        full = np.ones((20, 20), dtype=np.int32)
+        full[:, 10:] = 2
+        shapes = process_label_plane(full, z_slice=0, channel=0, timepoint=0)
+        assert len(shapes) == 2
+
     def test_process_label_plane_with_offset(self):
         """
         Tests processing a label plane with a patch offset.
@@ -287,6 +293,15 @@ class TestROICreation:
         )
 
         assert len(shapes) == 1
+
+    def test_label_to_rois_without_z_shows_on_every_slice(self):
+        """A projection's ROI has no plane: theZ stays unset."""
+        label_img = np.zeros((100, 100), dtype=np.uint16)
+        label_img[25:75, 25:75] = 1
+        (shape,) = label_to_rois(
+            label_img=label_img, z_slice=None, channel=0, timepoint=0
+        )
+        assert shape.z is None
 
     def test_label_to_rois_empty(self):
         """

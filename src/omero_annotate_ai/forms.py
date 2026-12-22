@@ -44,6 +44,20 @@ _CONTEXT_COLORMAPS = ("blue", "magenta", "green", "yellow", "cyan")
 _UNIQUE_KEY_MIN_WELLS = 12
 
 
+def seed_number(text: str) -> int | None:
+    """The seed typed in a form; None when left empty.
+
+    Raises:
+        ValueError: It is not a whole number from 0.
+    """
+    text = text.strip()
+    if not text:
+        return None
+    if not text.isdecimal():  # isdigit() also takes superscripts, int() does not
+        raise ValueError(f"Seed must be a whole number, 0 or more, not {text!r}")
+    return int(text)
+
+
 # --- containers ---------------------------------------------------------------------
 
 
@@ -204,6 +218,11 @@ class NewSetForm:
     normalization: NormalizationConfig = field(default_factory=NormalizationConfig)
     well_filters: dict[str, list[str]] | None = None
     well_filter_mode: Literal["include", "exclude"] = "include"
+    projection: Literal["max", "min", "focus"] | None = None
+    stratify_by: list[str] = field(default_factory=list[str])
+    """Well keys to spread the images over; ``"well"`` spreads them over the wells."""
+    criteria: str = ""
+    blind: bool = False
 
     def to_config(self) -> AnnotationConfig:
         """The config for this form.
@@ -221,6 +240,7 @@ class NewSetForm:
         if self.container_type in WELL_CONTAINERS:
             config.omero.well_filters = self.well_filters or None
             config.omero.well_filter_mode = self.well_filter_mode
+            config.split.stratify_by = list(self.stratify_by) or None
         rows = self.channels or channel_rows(
             [f"Channel {i}" for i in range(self.label_channel + 1)], self.label_channel
         )
@@ -243,13 +263,13 @@ class NewSetForm:
         )
         for category, key in SPLITS:
             setattr(config.training, key, int(self.counts.get(category, 0)))
-        seed = self.seed.strip()
-        if seed and not seed.lstrip("-").isdigit():
-            raise ValueError(f"Seed must be a whole number, not {seed!r}")
-        config.split.seed = int(seed) if seed else None
+        config.split.seed = seed_number(self.seed)
         config.ai_model.pretrained_from = self.model
         config.workflow.batch_size = int(self.batch_size)
         config.storage = self.storage
         config.display = display_config(rows, self.label_channel)
+        config.display.blind = self.blind
         config.normalization = self.normalization
+        config.projection = self.projection
+        config.methodology.criteria = self.criteria.strip()
         return config

@@ -4,6 +4,8 @@ Both "computers" are the same OMERO user; they differ in their host ID, which
 the tests switch with :func:`on`.
 """
 
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -46,9 +48,13 @@ def two_computers(tmp_path, on, n_images=3, events_b=None):
     on("a")
     a = create_set(config, source, omero, tmp_path / "a")
     on("b")
-    b = reopen(a, source, omero, events_b)
-    b.home = tmp_path / "b"
+    b = reopen(a, source, omero, events_b, home=tmp_path / "b")
     return a, b, source, omero
+
+
+def make_one(tmp_path):
+    config, source, omero = omero_set(tmp_path, n_images=1)
+    return create_set(config, source, omero, tmp_path / "home"), source, omero
 
 
 def table(omero, ts):
@@ -189,7 +195,7 @@ class TestTwoComputers:
         omero.crash = {}
 
         on("b")  # another computer: the claims are live, the units skipped
-        b = reopen(a, source, omero, events_b)
+        b = reopen(a, source, omero, events_b, home=tmp_path / "b")
         held = next(e for e in events_b if isinstance(e, ClaimsHeld))
         assert held.units == 2 and held.holders == ("tester/a",)
         assert b.start_session().next_batch() is None
@@ -198,7 +204,8 @@ class TestTwoComputers:
         on("a")  # the same computer releases its leftovers when opening
         events_a = []
         a2 = reopen(a, source, omero, events_a)
-        assert any(isinstance(e, ClaimsReleased) and e.units == 2 for e in events_a)
+        assert any(isinstance(e, ClaimsReleased) and e.units == 1 for e in events_a)
+        assert table(omero, a)["processed"].sum() == 1  # the other one it saves
         assert (table(omero, a)["claimed_by"] == "").all()
         assert a2.config.sessions[0].status == "interrupted"
 
@@ -281,6 +288,41 @@ class TestConcurrentWrites:
         assert session_a.next_batch() is None
         assert table(omero, a).loc[unit, "claimed_by"] == "9@tester/b"
 
+    def test_another_image_when_a_colleague_was_a_moment_earlier(self, tmp_path, on):
+        a, b, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_claims():
+            on("b")
+            claims.claim(b, "9@tester/b", [first], 1)
+            on("a")
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        omero.hooks["slice"] = b_claims
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+
+    def test_of_two_claiming_at_once_one_gets_the_image(
+        self, tmp_path, on, monkeypatch
+    ):
+        a, _, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_writes_too(_seconds):  # it saw the image free before a wrote
+            frame = omero.tables[a.table_id]
+            frame.loc[frame["annotation_id"] == first, "claimed_by"] = "9@tester/b"
+            frame.loc[frame["annotation_id"] == first, "claimed_at"] = claims.now()
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        monkeypatch.setattr(claims.time, "sleep", b_writes_too)
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+        assert table(omero, a).loc[first, "claimed_by"] == "9@tester/b"
+
     def test_a_note_on_another_computers_session_is_kept(self, tmp_path, on):
         a, b, source, omero = two_computers(tmp_path, on)
         on("a")
@@ -310,6 +352,57 @@ class TestConcurrentWrites:
         assert sorted((s.id, s.host) for s in on_omero.sessions) == sorted(
             [(started["a"].session, "a"), (session_b.session, "b")]
         )
+
+    def test_a_number_published_over_ours_is_seen(self, tmp_path):
+        """anna reads the sessions, ben publishes his, anna's copy goes over it: he must
+        not take the number for his own because it was there a moment before."""
+        ts, source, omero = make_one(tmp_path)
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        real = omero.replace_config
+
+        def slow(*args):
+            time.sleep(0.3)
+            return real(*args)
+
+        omero.replace_config = slow
+        sessions = {}
+
+        def start(ts, after):
+            time.sleep(after)
+            sessions[ts.user] = ts.start_session().session
+
+        threads = [
+            threading.Thread(target=start, args=args)
+            for args in ((anna, 0.15), (ben, 0.0))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sessions["anna"] != sessions["ben"]
+        published = omero.read_config(None, ts.table_id).sessions
+        assert {s.user: s.id for s in published if s.user in sessions} == sessions
+
+    def test_an_image_gone_back_to_is_held_again(self, tmp_path, on):
+        a, b, _, omero = two_computers(tmp_path, on, n_images=1)
+        (unit,) = [r.annotation_id for r in a.rows]
+        on("a")
+        session = a.start_session()
+        batch = session.next_batch()
+        session.commit(batch, masks_for(batch))
+        assert not table(omero, a).loc[unit, "claimed_by"]
+        assert session.hold(unit)
+        on("b")
+        theirs = b.start_session(review=True)
+        assert theirs.next_batch() is None
+        on("a")
+        session.finish()
+        on("b")
+        assert theirs.next_batch() is not None
+        on("a")
+        assert not a.start_session(review=True).next_batch()
 
     def test_counts_raised_elsewhere_are_not_reverted(self, tmp_path, on):
         config, source, omero = omero_set(tmp_path, n_images=6)
@@ -440,6 +533,30 @@ class TestOwnClaimsNeverBlock:
         assert rows["processed"].all() and (rows["claimed_by"] == "").all()
         assert all(n == (1, 1) for n in omero.uploads_per_tag().values())
 
+    def test_nobody_gets_an_image_while_the_restart_uploads_it(self, tmp_path, on):
+        a, b, source, omero = two_computers(tmp_path, on, n_images=2)
+        on("a")
+        session = a.start_session()
+        batch = session.next_batch()
+        omero.crash = {"label": 1}  # accepted, and saved on computer a only
+        with pytest.raises(Crash):
+            session.commit(batch, masks_for(batch))
+        omero.crash = {}
+        upload, handed_out = omero.upload_label, []
+
+        def meanwhile(*args, **kwargs):
+            on("b")
+            handed_out.append(b.start_session(batch_size=1).next_batch())
+            on("a")
+            return upload(*args, **kwargs)
+
+        omero.upload_label = meanwhile
+        reopen(a, source, omero)
+
+        assert handed_out == [None]
+        rows = table(omero, a)
+        assert rows["processed"].sum() == 1 and (rows["claimed_by"] == "").all()
+
     def test_restart_releases_and_takes_own_claims(self, tmp_path, on):
         a, source, omero = self._dropped(tmp_path, on)
 
@@ -472,3 +589,65 @@ class TestOwnClaimsNeverBlock:
         a.start_session().next_batch()
         on("b")
         assert b.start_session().next_batch() is None
+
+
+@pytest.mark.unit
+class TestFree:
+    """Freeing images from the overview: expired claims and one's own."""
+
+    def held(self, tmp_path, on, claimant, hours_ago=0.0):
+        """A set of anna's, opened by ben, with image 1 claimed by ``claimant``."""
+        config, source, omero = omero_set(tmp_path)
+        on("a")
+        a = create_set(config, source, omero, tmp_path / "a")
+        on("b")
+        b = reopen(a, source, omero, user="ben", home=tmp_path / "b")
+        key = b.rows[0].annotation_id
+        stamp = datetime.now(UTC) - timedelta(hours=hours_ago)
+        cells = {"claimed_by": claimant, "claimed_at": stamp.isoformat()}
+        b.update_cells([key], lambda row: cells)
+        return b, key, omero
+
+    def test_somebody_elses_live_claim_stays(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a")
+        assert claims.free(b, [key]) == []
+        assert table(omero, b).loc[key, "claimed_by"] == "1@anna/a"
+
+    def test_an_expired_claim_is_freed(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a", hours_ago=7)
+        assert claims.free(b, [key]) == [key]
+        assert table(omero, b).loc[key, "claimed_by"] == ""
+        assert b.rows[0].claimed_by == ""
+
+    def test_my_own_claim_on_another_computer_is_freed(self, tmp_path, on):
+        b, key, _ = self.held(tmp_path, on, "4@ben/elsewhere")
+        assert claims.free(b, [key]) == [key]
+
+    def test_the_first_outline_counts_once_freed(self, tmp_path, on):
+        """The computer the images were freed from does not overwrite them."""
+        b, _, omero = self.held(tmp_path, on, "")
+        c = reopen(b, b.image_source, omero, user="ben", home=tmp_path / "c")
+        on("microscope")
+        session = c.start_session(batch_size=1)
+        batch = session.next_batch()
+        key = batch.items[0].annotation_id
+        on("b")
+        b.refresh()
+        assert claims.free(b, [key]) == [key]
+        assert annotate(b) == 3
+        first = table(omero, b).loc[key, "label_id"]
+        on("microscope")
+        report = session.commit(batch, masks_for(batch))
+        assert key not in report.committed
+        assert table(omero, b).loc[key, "label_id"] == first
+        assert max(n for n, _ in omero.uploads_per_tag().values()) == 1
+
+    def test_a_claim_renewed_meanwhile_stays(self, tmp_path, on):
+        b, key, omero = self.held(tmp_path, on, "1@anna/a", hours_ago=7)
+        frame = omero.tables[b.table_id]
+        frame.loc[frame["annotation_id"] == key, "claimed_at"] = claims.now()
+        assert claims.free(b, [key]) == []  # the copy here still said expired
+
+    def test_the_user_of_a_claim(self):
+        assert claims.user_of("") == ""
+        assert claims.user_of("5@maria@lab.org/ab12") == "maria@lab.org"

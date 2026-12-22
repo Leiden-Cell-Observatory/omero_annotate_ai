@@ -66555,14 +66555,23 @@ packages:
   - ezomero>=3.1.0
   - opencv-python-headless
   - tifffile
+  - scipy
+  - pillow
   - bioimage-annotation-schema>=0.1,<0.2
   - ipywidgets>=7.6.0 ; extra == 'notebooks'
   - ipykernel ; extra == 'notebooks'
   - pixi-kernel>=0.6.6,<0.7 ; extra == 'notebooks'
   - marimo>=0.19.2,<0.20 ; extra == 'notebooks'
   - micro-sam>=2.0 ; extra == 'microsam'
+  - cellpose>=4 ; extra == 'cellpose'
+  - biapy>=3.6 ; extra == 'biapy'
   - micro-sam>=2.0,<2.1 ; extra == 'napari'
   - qtpy>=2.4 ; extra == 'napari'
+  - napari[pyqt6]>=0.10,<0.11 ; extra == 'app'
+  - qtpy>=2.4 ; extra == 'app'
+  - appose>=0.12,<0.13 ; extra == 'app'
+  - psutil ; extra == 'app'
+  - scikit-image ; extra == 'app'
   - pytest>=6.0 ; extra == 'dev'
   - pytest-cov>=2.0 ; extra == 'dev'
   - ruff>=0.17 ; extra == 'dev'

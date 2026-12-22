@@ -13,6 +13,7 @@ from omero_annotate_ai.core.annotation_config import (
     load_config,
     load_config_from_yaml,
 )
+from omero_annotate_ai.errors import ConfigError
 
 
 @pytest.mark.unit
@@ -80,7 +81,6 @@ class TestAnnotationConfig:
             "config_version",
             "name",
             "created",
-            "license",
             "authors",
             "keywords",
             "links",
@@ -289,8 +289,6 @@ class TestConfigEdgeCases:
         )
 
     def test_other_config_versions_are_refused(self):
-        from omero_annotate_ai.errors import ConfigError
-
         with pytest.raises(ConfigError, match="config_version"):
             AnnotationConfig.from_dict({"name": "x", "config_version": 3})
 
@@ -309,6 +307,7 @@ class TestConfigEdgeCases:
         from omero_annotate_ai.core.annotation_config import SessionRecord
 
         config = create_default_config()
+        assert config.created.tzinfo is not None
         config.identity.table_id = 12
         config.sessions.append(
             SessionRecord(id=1, started=datetime(2026, 1, 1), note="nuclei only")
@@ -317,6 +316,8 @@ class TestConfigEdgeCases:
         assert again.identity.table_id == 12
         assert again.sessions[0].note == "nuclei only"
         assert again.sessions[0].status == "open"
+        assert again.sessions[0].started.tzinfo is None  # as older versions wrote it
+        assert again.created == config.created and again.created.tzinfo is not None
 
 
 @pytest.mark.unit
@@ -737,6 +738,7 @@ class TestDisplayConfig:
             {"name": "x", "display": {"context_channels": [1, 2]}}
         )
         assert config.display.specs() == [(1, "ch1", "blue"), (2, "ch2", "magenta")]
+        assert not config.display.blind
 
     def test_custom_names(self):
         config = AnnotationConfig.from_dict(
@@ -746,6 +748,20 @@ class TestDisplayConfig:
             }
         )
         assert config.display.specs() == [(1, "DAPI", "blue")]
+
+    def test_channels_of_the_same_name_stay_apart(self):
+        """Pixels and colours are kept by name: one of the two channels was missing."""
+        config = AnnotationConfig.from_dict(
+            {
+                "name": "x",
+                "display": {
+                    "context_channels": [1, 2, 3],
+                    "context_channel_names": ["Fluo", "Fluo", "Fluo (2)"],
+                },
+            }
+        )
+        names = [name for _, name, _ in config.display.specs()]
+        assert names == ["Fluo", "Fluo (3)", "Fluo (2)"]
 
     def test_overlap_with_label_channel_is_rejected(self):
         with pytest.raises(ValueError, match="overlap"):
@@ -764,3 +780,70 @@ class TestDisplayConfig:
                     },
                 }
             )
+
+
+@pytest.mark.unit
+class TestProjection:
+    def test_projection_is_stored_and_read_back(self):
+        config = AnnotationConfig.from_dict({"name": "x", "projection": "focus"})
+        again = AnnotationConfig.from_yaml(config.to_yaml())
+        assert again.projection == "focus"
+
+    def test_projection_and_volumes_do_not_go_together(self):
+        with pytest.raises(ValueError, match="projection"):
+            AnnotationConfig.from_dict(
+                {"name": "x", "projection": "max", "sampling": {"volumetric": True}}
+            )
+
+
+class TestYamlFromSomebodyElse:
+    """A config on OMERO is read when the sets of a group are listed."""
+
+    BOMB = "a: &a [x, x]\nb: &b [*a, *a]\nc: [*b, *b]\n"
+
+    def test_aliases_are_refused_and_never_written(self):
+        with pytest.raises(ConfigError, match="aliases"):
+            AnnotationConfig.from_yaml(self.BOMB)
+        same = ["x", "y"]
+        config = AnnotationConfig(name="n", extensions={"a": same, "b": same})
+        assert AnnotationConfig.from_yaml(config.to_yaml()) == config
+
+    def test_a_very_long_one_is_refused(self):
+        with pytest.raises(ConfigError, match="longer than"):
+            AnnotationConfig.from_yaml("name: x\n" + "#" * 2**20)
+
+    @pytest.mark.parametrize("name", ["../../x", "/tmp/x", "a\\b", ""])
+    def test_a_local_id_is_no_path(self, name):
+        with pytest.raises(ValueError, match="local_uuid"):
+            AnnotationConfig(name="n", identity={"local_uuid": name})
+
+
+class TestLicense:
+    """A licence is there when a person chose one, and only then."""
+
+    def test_nobody_chose_one(self):
+        config = create_default_config()
+        assert config.license is None
+        assert "license" not in config.to_yaml()
+        template = yaml.safe_load(get_config_template())
+        assert "license" not in template
+
+    def test_a_chosen_one_survives_in_a_set(self):
+        config = create_default_config()
+        config.identity.table_id = 5
+        config.license = "CC-BY-4.0"
+        assert AnnotationConfig.from_yaml(config.to_yaml()).license == "CC-BY-4.0"
+
+    def test_the_default_of_0_6_counts_as_none(self):
+        config = create_default_config()
+        data = {**config.to_dict(), "identity": {"table_id": 5}, "license": "CC-BY-4.0"}
+        assert AnnotationConfig.from_dict(data).license is None
+
+    def test_one_taken_back_stays_away_after_0_6_saved_the_set(self):
+        config = create_default_config()
+        config.identity.table_id = 5
+        config.license = "CC-BY-4.0"
+        config = AnnotationConfig.from_yaml(config.to_yaml())
+        config.license = None
+        saved_by_0_6 = {**config.to_dict(), "license": "CC-BY-4.0"}
+        assert AnnotationConfig.from_dict(saved_by_0_6).license is None
