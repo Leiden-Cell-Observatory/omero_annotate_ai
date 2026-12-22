@@ -1,0 +1,28 @@
+# Temporary: micro-SAM on a Mac's GPU. Removed afterwards.
+name: Mac GPU probe
+
+on:
+  push:
+    paths: [".github/probe/**", ".github/workflows/mac-probe.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx install uv
+      - run: |
+          mkdir -p bundle/installer
+          uv build --wheel --out-dir bundle . && rm -f bundle/.gitignore
+          cp installer/install.py installer/check.py installer/pyproject.toml installer/uv.lock bundle/installer/
+          cp install.sh bundle/
+          sh bundle/install.sh --target "$PWD/t" --models microsam
+      - run: env -u GITHUB_ACTIONS t/envs/microsam/bin/python -I .github/probe/mac_sam.py
