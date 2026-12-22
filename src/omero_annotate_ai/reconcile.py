@@ -391,12 +391,13 @@ class _Reconciler:
                 ),
             )
 
-    def tidy(self, unit: Row, left: str) -> None:
-        """Take what this computer could not take off the image before (``left``)."""
+    def tidy(self, unit: Row, left: str, session: int | None = None) -> None:
+        """Take what this computer could not take off the image before (``left``), and
+        what else ``session`` uploaded."""
         lost = all_beside(self.training_set.bundle_dir, "conflicts")
         ours = {file_digest(p) for p in lost.get(unit.annotation_id, ())}
         try:
-            delete_attempts(self.training_set, unit, ours)
+            delete_attempts(self.training_set, unit, ours, session)
         except Exception:  # noqa: BLE001 - tried again at the next open
             logger.warning("Uploads are left on the image", exc_info=True)
             unit.error = left
@@ -477,7 +478,7 @@ class _Reconciler:
         unit.label_id = local.label_id
         if local.roi_id in rois:
             unit.roi_id = local.roi_id
-        else:  # the ROI may be posted but never recorded
+        elif len(labels) == 1:  # the ROI may be posted but never recorded
             unit.roi_id = self._keep_first(unit, "Roi", rois)
         unit.session = local.session
         unit.segmented_with = local.segmented_with or unit.segmented_with
@@ -486,6 +487,8 @@ class _Reconciler:
         unit.annotation_created_at = local.annotation_created_at
         unit.annotation_updated_at = local.annotation_updated_at
         self._accept(unit, mask, "adopted", f"label {unit.label_id}", accepted)
+        if len(labels) > 1 and unit.processed:  # what the session uploaded before
+            self.tidy(unit, "an upload may be left on the image", unit.session)
 
     def find_tagged(self, unit: Row, mask: Path, accepted: Accepted | None) -> None:
         """Adopt uploads carrying the unit's tag; upload what is missing."""
@@ -499,7 +502,10 @@ class _Reconciler:
         pixels = self.training_set.download_mask(unit, label_id) if label_id else None
         if pixels is None and not mask.exists():
             return  # nothing annotated, nothing uploaded
-        if pixels is not None and self._delete_replaced(unit, mask, pixels):
+        said = writes.label_accepted(conn, label_id) if label_id else None
+        same = said and accepted and said.session == accepted.session
+        session = accepted.session if accepted and same else None
+        if pixels is not None and self._delete_replaced(unit, mask, pixels, session):
             pixels = roi_id = None
         if pixels is None:
             unit.roi_id = roi_id
@@ -510,8 +516,7 @@ class _Reconciler:
             self._matches(mask, pixels)  # theirs is the mask now
             accepted = None
         if accepted is None:
-            assert label_id is not None
-            accepted = writes.label_accepted(conn, label_id)
+            accepted = said
             if accepted is None:  # does not say: who had claimed it uploaded it
                 unit.session = session_of(unit.claimed_by)
             else:
@@ -531,10 +536,13 @@ class _Reconciler:
                 self.event(unit.annotation_id, "duplicate", f"{kind} {ids[1:]}")
         return ids[0] if ids else None
 
-    def _delete_replaced(self, unit: Row, mask: Path, pixels: np.ndarray) -> bool:
+    def _delete_replaced(
+        self, unit: Row, mask: Path, pixels: np.ndarray, session: int | None
+    ) -> bool:
         """Delete an upload this computer made and the annotator then replaced with
         ``mask``, which could not be uploaded any more (see
-        :meth:`~omero_annotate_ai.session.AnnotationSession.keep`)."""
+        :meth:`~omero_annotate_ai.session.AnnotationSession.keep`) or only in part:
+        both were then accepted in ``session``."""
         digest = pixel_digest(pixels)
         if not mask.exists() or file_digest(mask) == digest:
             return False
@@ -543,9 +551,9 @@ class _Reconciler:
             for path in self.unsaved.get(unit.annotation_id, ())
             if path.exists() and file_digest(path) == digest
         ]
-        if not ours:
+        if not ours and session is None:
             return False
-        delete_attempts(self.training_set, unit, {digest})
+        delete_attempts(self.training_set, unit, {digest}, session)
         for path in ours:
             path.unlink()
         self.event(unit.annotation_id, "pruned", "an upload replaced since")

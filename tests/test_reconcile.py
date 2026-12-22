@@ -202,6 +202,7 @@ class TestRepairs:
             i for i, u in omero.labels.items() if u.tag.endswith(unit.annotation_id)
         )
         omero.labels[label_id].pixels = np.zeros((16, 16), np.uint16)
+        omero.labels[label_id].accepted = None
         events = []
 
         resume(first, source, omero, events)
@@ -741,21 +742,26 @@ class TestAcceptedHere:
         again = reopen(ts, source, omero)
         assert not path.exists() and again.saved_mask(again.rows[0]) is not None
 
-    def test_so_does_one_that_never_got_into_the_table(self, tmp_path):
+    @pytest.mark.parametrize("review", [True, False])
+    def test_so_does_one_that_never_got_into_the_table(self, tmp_path, review):
         """Its table row failed, and the program ends while the next correction of the
         same session is uploaded: its ROI cannot be told from the first one's."""
-        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        if review:
+            ts, source, omero = annotated_set(tmp_path, n_images=1)
+        else:
+            config, source, omero = omero_set(tmp_path, n_images=1)
+            ts = create_set(config, source, omero, tmp_path / "home")
         unit = ts.rows[0].annotation_id
-        session = ts.start_session(review=True)
+        session = ts.start_session(review=review)
         batch = session.next_batch()
         path = tmp_path / "accepted.tif"
         tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
-        omero.fail = {"table": omero.calls["table"] + 1}
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
         with pytest.raises(TableWriteError):
             session.save(batch, unit, path)
         path = beside(ts.bundle_dir, "unsaved", unit, about := session.accepted(unit))
         write_mask(path, np.full((16, 16), 8, np.uint32), about)
-        omero.crash = {"roi_after": omero.calls["roi_after"] + 1}
+        omero.crash = {"roi_after": omero.calls.get("roi_after", 0) + 1}
         with pytest.raises(Crash):
             session.save(batch, unit, path)
         omero.crash = {}
@@ -766,6 +772,26 @@ class TestAcceptedHere:
         assert (again.saved_mask(row) == 8).all()
         assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
         assert (omero.rois[row.roi_id].pixels == 8).all()
+
+    def test_the_roi_another_computer_added_goes(self, tmp_path):
+        """It opened the set when only the label file was there, and the claim old."""
+        config, source, omero = omero_set(tmp_path, n_images=1)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        unit = ts.rows[0].annotation_id
+        session = ts.start_session()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+
+        def opened_meanwhile(*args, **kwargs):
+            del omero.upload_roi
+            omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""
+            reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+            return omero.upload_roi(*args, **kwargs)
+
+        omero.upload_roi = opened_meanwhile
+        assert session.save(session.next_batch(), unit, path) == "revised"
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert omero.tables[ts.table_id]["roi_id"].iloc[0] in omero.rois
 
     @pytest.mark.parametrize("recorded", [True, False])
     def test_half_an_upload_of_a_correction_changed_since_goes(

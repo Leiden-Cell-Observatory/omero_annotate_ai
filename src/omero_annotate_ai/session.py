@@ -147,7 +147,8 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
                 training_set.conn, annotation.image_id, common["tag"]
             )
             if annotation.label_id is not None:
-                annotation.roi_id = rois[0] if rois else None
+                if len(labels) == 1:  # else it may belong to another label file
+                    annotation.roi_id = rois[0] if rois else None
             elif labels:
                 pixels = training_set.download_mask(annotation, labels[0])
                 if pixels is None or pixel_digest(pixels) != pixel_digest(label_img):
@@ -742,6 +743,10 @@ class AnnotationSession:
                 self._unwritten.discard(row.annotation_id)
                 self._counted.discard(row.annotation_id)
                 lost.append(row.annotation_id)
+            elif theirs.label_id == row.label_id and theirs.roi_id != row.roi_id:
+                # A computer that opened the set meanwhile added the missing ROI.
+                other = theirs.model_copy(update={"label_id": None})
+                replace_uploads(self._set, row, other)
         if self._unwritten:
             self._set.write_table([self._row(i) for i in self._unwritten])
             self._note(self._unwritten)
