@@ -45,6 +45,8 @@ dependencies = [
     "ezomero>=3.1.0",
     "opencv-python-headless",  # no Qt plugins: the full wheel breaks napari on Linux
     "tifffile",
+    "scipy",
+    "pillow",
     "bioimage-annotation-schema>=0.1,<0.2",  # a 0.x minor may change fields
 ]
 
@@ -77,6 +79,7 @@ app = [
     "qtpy>=2.4",
     "appose>=0.12,<0.13",
     "psutil",
+    "scikit-image",
 ]
 # The optional Pre-segment dock (napari-multi-segmenter) is not an extra: PyPI refuses
 # dependencies given by URL. Install it from git next to this package; see the docs.

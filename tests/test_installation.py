@@ -111,3 +111,55 @@ def test_optional_dependencies():
 
         with pytest.raises(ImportError, match="ezomero is required"):
             upload_rois_and_labels(None, 123, "test.tif")
+
+
+def test_every_import_is_a_declared_dependency():
+    """The development environment has more than a user's: a package that is only
+    there by chance breaks ``pip install omero-annotate-ai``."""
+    import ast
+    import re
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]
+    extras = project["optional-dependencies"]
+
+    def names(requirements):
+        found = (re.match(r"[\w.-]+", r) for r in requirements)
+        return {m.group().lower().replace("-", "_") for m in found if m}
+
+    # Import names that differ from the package's, or come with another package.
+    package = {
+        "PIL": "pillow",
+        "cv2": "opencv_python_headless",
+        "dotenv": "python_dotenv",
+        "yaml": "pyyaml",
+        "skimage": "scikit_image",
+        "omero": "ezomero",
+        "Ice": "ezomero",
+        "vispy": "napari",
+        "IPython": "ipywidgets",
+    }
+    extra_of = {"app": "app", "widgets": "notebooks", "napari_plugin": "napari"}
+    source = root / "src" / "omero_annotate_ai"
+    missing = set()
+    for path in source.rglob("*.py"):
+        part = path.relative_to(source).parts[0]
+        declared = names(project["dependencies"] + extras.get(extra_of.get(part), []))
+        if part == "napari_plugin":
+            declared.add("napari")  # brought by micro-SAM
+        # Only the top level: what is imported inside a function may be optional.
+        for node in ast.parse(path.read_text("utf-8")).body:
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                modules = [node.module]
+            else:
+                continue
+            for module in (m.split(".")[0] for m in modules):
+                name = package.get(module, module)
+                own = module in sys.stdlib_module_names or module == source.name
+                if not own and name not in declared:
+                    missing.add((name, part))
+    assert not missing

@@ -66555,6 +66555,8 @@ packages:
   - ezomero>=3.1.0
   - opencv-python-headless
   - tifffile
+  - scipy
+  - pillow
   - bioimage-annotation-schema>=0.1,<0.2
   - ipywidgets>=7.6.0 ; extra == 'notebooks'
   - ipykernel ; extra == 'notebooks'
@@ -66569,6 +66571,7 @@ packages:
   - qtpy>=2.4 ; extra == 'app'
   - appose>=0.12,<0.13 ; extra == 'app'
   - psutil ; extra == 'app'
+  - scikit-image ; extra == 'app'
   - pytest>=6.0 ; extra == 'dev'
   - pytest-cov>=2.0 ; extra == 'dev'
   - ruff>=0.17 ; extra == 'dev'

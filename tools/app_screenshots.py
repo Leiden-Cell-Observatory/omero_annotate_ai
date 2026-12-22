@@ -748,7 +748,7 @@ def run_marked(window: MainWindow) -> QWidget:
     run_done(window, weak=True)
     page: Any = window.page
     target = page.plan.target
-    open_ = unchecked(target.rows, target.config)
+    open_ = unchecked(target.rows, target.config, target.history.checked())
     run_model.keep_marked(target, [r.annotation_id for r in open_[:2]])
     page._show()  # noqa: SLF001
     return window
@@ -779,7 +779,7 @@ def run_judged(window: MainWindow) -> QWidget:
     run_done(window)
     page: Any = window.page
     target = page.plan.target
-    sample = run_model.random_sample(target.units(), target.config)
+    sample = run_model.random_sample(target)
     assert sample is not None
     target._config.sessions.append(  # noqa: SLF001 - a person's corrections
         SessionRecord(id=99, user="maria", kind="review", started=datetime.now())

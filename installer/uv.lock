@@ -2943,9 +2943,11 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
     { name = "opencv-python-headless" },
     { name = "pandas" },
+    { name = "pillow" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "scipy" },
     { name = "tifffile", version = "2026.12.12", source = { registry = "https://pypi.org/simple" } },
     { name = "typing-extensions" },
 ]
@@ -2956,6 +2958,7 @@ app = [
     { name = "napari", extra = ["pyqt6"], marker = "(extra == 'extra-24-omero-annotate-installer-cpu' and extra == 'extra-24-omero-annotate-installer-cu126') or (extra == 'extra-24-omero-annotate-installer-cpu' and extra == 'extra-24-omero-annotate-installer-cu130') or (extra == 'extra-24-omero-annotate-installer-cpu' and extra == 'extra-24-omero-annotate-installer-rocm72') or (extra == 'extra-24-omero-annotate-installer-cu126' and extra == 'extra-24-omero-annotate-installer-cu130') or (extra == 'extra-24-omero-annotate-installer-cu126' and extra == 'extra-24-omero-annotate-installer-rocm72') or (extra == 'extra-24-omero-annotate-installer-cu130' and extra == 'extra-24-omero-annotate-installer-rocm72') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-app') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-cellpose4') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-microsam') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-microsam') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-microsam' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-microsam' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-rocm72' and extra == 'group-24-omero-annotate-installer-stardist' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-app') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-cellpose4') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-microsam') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose3' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-microsam') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-cellpose4' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-microsam' and extra == 'group-24-omero-annotate-installer-stardist') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-microsam' and extra == 'group-24-omero-annotate-installer-stardist-cuda') or (extra != 'extra-24-omero-annotate-installer-cpu' and extra != 'extra-24-omero-annotate-installer-cu126' and extra != 'extra-24-omero-annotate-installer-cu130' and extra == 'group-24-omero-annotate-installer-stardist' and extra == 'group-24-omero-annotate-installer-stardist-cuda')" },
     { name = "psutil" },
     { name = "qtpy" },
+    { name = "scikit-image" },
 ]
 
 [package.metadata]
@@ -2982,6 +2985,7 @@ requires-dist = [
     { name = "omero-annotate-ai", extras = ["notebooks", "microsam", "zarr", "provenance"], marker = "extra == 'all'" },
     { name = "opencv-python-headless" },
     { name = "pandas", specifier = ">=1.3.0" },
+    { name = "pillow" },
     { name = "pixi-kernel", marker = "extra == 'notebooks'", specifier = ">=0.6.6,<0.7" },
     { name = "psutil", marker = "extra == 'app'" },
     { name = "pydantic", specifier = ">=2.0.0" },
@@ -2993,6 +2997,8 @@ requires-dist = [
     { name = "qtpy", marker = "extra == 'app'", specifier = ">=2.4" },
     { name = "qtpy", marker = "extra == 'napari'", specifier = ">=2.4" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.17" },
+    { name = "scikit-image", marker = "extra == 'app'" },
+    { name = "scipy" },
     { name = "tifffile" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
     { name = "zensical", marker = "extra == 'docs'", specifier = ">=0.0.73" },

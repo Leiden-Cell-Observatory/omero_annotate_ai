@@ -46,6 +46,9 @@ jobs:
     - name: Pyright
       run: pixi run -e dev typecheck
 
+    - name: The installer's lock file belongs to this pyproject.toml
+      run: pipx run uv==0.11.32 lock --check --project installer
+
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
