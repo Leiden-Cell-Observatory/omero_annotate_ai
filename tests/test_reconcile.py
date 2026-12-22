@@ -742,6 +742,35 @@ class TestAcceptedHere:
         again = reopen(ts, source, omero)
         assert not path.exists() and again.saved_mask(again.rows[0]) is not None
 
+    def test_two_computers_repairing_at_once_leave_one_upload(self, tmp_path):
+        """Both died before the table row of their correction; anna opens the set again
+        and ben does so too, faster: his upload stays at the image."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        homes = {"ben": tmp_path / "b", "anna": tmp_path / "a"}
+        for value, (who, home) in enumerate(homes.items(), start=7):
+            session = reopen(ts, source, omero, user=who, home=home).start_session(
+                review=True
+            )
+            path = tmp_path / f"{who}.tif"
+            tifffile.imwrite(path, np.full((16, 16), value, np.uint32))
+            omero.crash = {"roi_after": omero.calls["roi_after"] + 1}
+            with pytest.raises(Crash):
+                session.save(session.next_batch(), unit, path)
+            omero.crash = {}
+            omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""
+
+        def opened_meanwhile(*args):
+            del omero.read_history
+            reopen(ts, source, omero, user="ben", home=homes["ben"])
+            return omero.read_history(*args)
+
+        omero.read_history = opened_meanwhile
+        anna = reopen(ts, source, omero, user="anna", home=homes["anna"])
+        assert (anna.saved_mask(anna.rows[0]) == 7).all()
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert len(anna.history.unsaved(unit)) == 1
+
     def test_outlines_put_back_and_replaced_wait_no_more(self, tmp_path):
         """Their upload failed; anna put them back herself and corrected them again."""
         ts, source, omero = annotated_set(tmp_path, n_images=1)

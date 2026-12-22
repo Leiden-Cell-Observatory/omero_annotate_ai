@@ -187,6 +187,11 @@ class _Reconciler:
     repaired: set[str] = field(default_factory=set[str])
     left: dict[str, str] = field(default_factory=dict[str, str])
     """Units that somebody else changed first, perhaps while this computer uploaded."""
+    attempts: dict[str, tuple[int, set[str]]] = field(
+        default_factory=dict[str, "tuple[int, set[str]]"]
+    )
+    """Units repaired here: whose session, and which outlines, may have other uploads.
+    These go when it is known that nobody else saved the unit meanwhile."""
     made: dict[str, str | None] = field(default_factory=dict[str, "str | None"])
     """The models that took part in what is saved now, for the history."""
 
@@ -293,9 +298,9 @@ class _Reconciler:
                 put_mask(path, mask, last.accepted)
                 self._supersede(unit, local, mask, label_id, last.accepted)
             else:
-                lost = {w.digest for w in older}
-                delete_attempts(ts, unit, lost, last.accepted.session)
                 if review_unit(ts, unit, path, last.accepted) == "revised":
+                    lost = {w.digest for w in older}
+                    self.attempts[unit.annotation_id] = last.accepted.session, lost
                     self.changed = True
                     self.repaired.add(unit.annotation_id)
                     self.event(unit.annotation_id, "uploaded", "a correction")
@@ -394,11 +399,12 @@ class _Reconciler:
                 ),
             )
 
-    def tidy(self, unit: Row, left: str, session: int | None = None) -> None:
-        """Take what this computer could not take off the image before (``left``), and
-        what else ``session`` uploaded."""
+    def tidy(self, unit: Row, left: str) -> None:
+        """Take what this computer could not take off the image before (``left``), or
+        what a session uploaded before its last outlines."""
         lost = all_beside(self.training_set.bundle_dir, "conflicts")
-        ours = {file_digest(p) for p in lost.get(unit.annotation_id, ())}
+        session, ours = self.attempts.get(unit.annotation_id, (None, set[str]()))
+        ours |= {file_digest(p) for p in lost.get(unit.annotation_id, ())}
         try:
             delete_attempts(self.training_set, unit, ours, session)
         except Exception:  # noqa: BLE001 - tried again at the next open
@@ -435,7 +441,7 @@ class _Reconciler:
         if known is not None and writes.object_exists(conn, "Roi", known):
             unit.roi_id = known
         replace_uploads(self.training_set, unit, before)
-        delete_attempts(self.training_set, unit, (), accepted.session)
+        self.attempts[unit.annotation_id] = accepted.session, set()
         self.event(unit.annotation_id, "pruned", f"replaced label {before.label_id}")
         left = unit.error
         self._accept(unit, mask, "adopted", f"reviewed label {label_id}", accepted)
@@ -490,8 +496,8 @@ class _Reconciler:
         unit.annotation_created_at = local.annotation_created_at
         unit.annotation_updated_at = local.annotation_updated_at
         self._accept(unit, mask, "adopted", f"label {unit.label_id}", accepted)
-        if len(labels) > 1 and unit.processed:  # what the session uploaded before
-            self.tidy(unit, "an upload may be left on the image", unit.session)
+        if len(labels) > 1:  # what the session uploaded before
+            self.attempts[unit.annotation_id] = local.session, set()
 
     def find_tagged(self, unit: Row, mask: Path, accepted: Accepted | None) -> None:
         """Adopt uploads carrying the unit's tag; upload what is missing."""
@@ -694,6 +700,9 @@ def reconcile(
 
     if fixer.repaired and not training_set.is_local:
         fixer.give_way(remote_flags)
+        for unit in rows:
+            if unit.annotation_id in fixer.repaired & fixer.attempts.keys():
+                fixer.tidy(unit, "an upload may be left on the image")
     training_set.save_local_table()
     changed = [r for r in rows if r.annotation_id in fixer.repaired]
     changed += [r for r in rows if r.annotation_id not in remote_ids]
