@@ -949,6 +949,54 @@ class TestGlance:
         assert page.tiles[1].isChecked() and page.tiles[1].hasFocus()
 
 
+class TestSample:
+    def test_the_same_images_whatever_was_checked_before(self, lab, workers):
+        target = outlined_set(lab(n=60), workers)
+        before = run_model.random_sample(target.units(), target.config)
+        assert len(before.ids) == len(before.unchecked) == 20
+        drawn = run_model.drawn_by_model(target.units(), target.config)
+        assert set(before.ids) < {r.annotation_id for r in drawn}
+
+        target.mark_checked(before.ids[:5])
+        target.review(
+            ScriptedAnnotator(
+                np.zeros_like, review_fn=lambda p, m: np.eye(*m.shape, dtype=m.dtype)
+            ),
+            ids=before.ids[5:8],
+        )
+        after = run_model.random_sample(target.units(), target.config)
+        assert after.ids == before.ids
+        assert len(after.unchecked) == 12 and after.corrected == 3
+
+    def test_no_sample_of_a_few_images(self, lab, workers):
+        target = outlined_set(lab(n=30), workers)
+        assert run_model.random_sample(target.units(), target.config) is None
+
+    @pytest.mark.parametrize(
+        ("corrected", "limits"), [(0, (0, 17)), (3, (5, 37)), (20, (83, 100))]
+    )
+    def test_between_how_many_of_100(self, corrected, limits):
+        ids = tuple(str(i) for i in range(20))
+        assert run_model.Sample(ids, (), corrected).of_100() == limits
+
+    def test_the_page_says_it_once_all_are_checked(self, qtbot, window, lab, workers):
+        target = outlined_set(lab(n=60), workers)
+        window.run_model(target)
+        page = window.page
+        qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
+        assert table(page.groups)[-1][:3] == [
+            "Drawn at random, to judge the whole run by",
+            "20 images",
+            "20 not checked",
+        ]
+        assert page.sampled.isHidden()
+        sample = run_model.random_sample(target.units(), target.config)
+        target.mark_checked(sample.ids)
+        page._show()
+        assert "a person corrected none" in page.sampled.text()
+        assert "between 0 and 17" in page.sampled.text()
+
+
 class TestSaveForCellprofiler:
     def test_saves_and_offers_the_folder(
         self, qtbot, window, lab, tmp_path, monkeypatch

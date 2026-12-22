@@ -51,7 +51,7 @@ from .overview import (
     condition_keys,
     count,
 )
-from .run_model import TRY_FIRST, Cover, Item, Run
+from .run_model import TRY_FIRST, Cover, Item, Run, Sample
 from .save_cellprofiler import gigabytes
 
 if TYPE_CHECKING:
@@ -469,6 +469,7 @@ class RunPage(QWidget):
         first.addLayout(_heading("Look at first"))
         self.groups = _Table(stretch=(3, 1, 1, 0))
         first.addWidget(self.groups)
+        self.sampled = _words()
 
         self.key = QComboBox()
         self.key.setAccessibleName("Condition")
@@ -499,6 +500,7 @@ class RunPage(QWidget):
         column.addSpacing(8)
         column.addWidget(self.pictures)
         column.addWidget(self.first)
+        column.addWidget(self.sampled)
         column.addWidget(self.split)
         column.addStretch(1)
         scroll = QScrollArea()
@@ -1058,7 +1060,13 @@ class RunPage(QWidget):
                 plan.weak if plan is not None else None,
             )
         )
-        self.first.setVisible(bool(groups))
+        sample = (
+            None
+            if planned or self.job is not None
+            else run_model.random_sample(target.units(), target.config)
+        )
+        self.first.setVisible(bool(groups) or sample is not None)
+        self.sampled.say(_sample_words(sample), muted=False)
         self.groups.clear()
         open_ = {r.annotation_id for r in unchecked(target.rows, target.config)}
         for group in groups:
@@ -1074,6 +1082,21 @@ class RunPage(QWidget):
                 _muted(f"{len(left)} not checked" if left else "all checked"),
                 button,
             )
+        if sample is not None:
+            self._show_sample(sample, may=not target.read_only)
+
+    def _show_sample(self, sample: Sample, *, may: bool) -> None:
+        """How good the outlines are on the whole, from images drawn at random."""
+        why, left = "Drawn at random, to judge the whole run by", sample.unchecked
+        button = _button("Check", lambda: self._glance(left, why))
+        button.setAccessibleName(f"Check: {why}")
+        button.setVisible(bool(left) and may)
+        self.groups.add(
+            _strong(why),
+            QLabel(count(len(sample.ids), "image")),
+            _muted(f"{len(left)} not checked" if left else "all checked"),
+            button,
+        )
 
     def _show_failures(self, rows: Sequence[Row], job: RunJob | None) -> None:
         failed = job.run.failed if job is not None else self._failed_images
@@ -1179,6 +1202,17 @@ TRYING = ("the first", "the second", "the third")
 
 def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def _sample_words(sample: Sample | None) -> str:
+    if sample is None or sample.unchecked:
+        return ""
+    low, high = sample.of_100()
+    return (
+        f"Of {len(sample.ids)} images drawn at random, a person corrected "
+        f"{sample.corrected or 'none'}. Of every 100 images the model outlined, "
+        f"between {low} and {high} are likely to need correcting (95% confidence)."
+    )
 
 
 def _in_order(name: str) -> list[tuple[int, str]]:

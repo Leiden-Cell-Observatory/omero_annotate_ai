@@ -15,6 +15,7 @@ run that stopped, for whatever reason, goes on with the images that are still op
 
 from __future__ import annotations
 
+import hashlib
 import io
 import logging
 import math
@@ -31,6 +32,7 @@ from typing import Any
 import numpy as np
 import tifffile
 from PIL import Image
+from scipy.stats import binomtest
 
 from ..annotators import Batch
 from ..bundle import atomic_write, input_path, pixel_digest
@@ -44,7 +46,7 @@ from ..omero import model_files
 from ..planning import rng_for
 from ..processing.cellprofiler import outlined
 from ..processing.model_record import ModelInfo
-from ..rows import EXTERNAL_TOOL, Row, checked_by_person, condition
+from ..rows import EXTERNAL_TOOL, Row, checked_by_person, condition, unchecked
 from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
@@ -721,6 +723,56 @@ def far_more(rows: Sequence[Row], key: str) -> list[str]:
     return found
 
 
+def drawn_by_model(rows: Sequence[Row], config: AnnotationConfig) -> list[Row]:
+    """The images the model outlined, also when a person corrected them since."""
+    tools = {s.id for s in config.sessions if s.tool not in (None, EXTERNAL_TOOL)}
+    corrected = {s.id for s in config.sessions if s.tool is None}
+    return [
+        r
+        for r in rows
+        if r.processed
+        and not r.excluded
+        and (r.session in tools or (r.session in corrected and r.segmented_with))
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    """Images drawn at random, and what a person made of them."""
+
+    ids: tuple[str, ...]
+    unchecked: tuple[str, ...]
+    corrected: int
+
+    def of_100(self) -> tuple[int, int]:
+        """Between how many of 100 images need correcting, with 95% confidence
+        (Wilson's interval)."""
+        result: Any = binomtest(self.corrected, len(self.ids))
+        low, high = result.proportion_ci(method="wilson")
+        return math.floor(100 * low), math.ceil(100 * high)
+
+
+SAMPLE = 20
+"""Images drawn at random to judge a run by."""
+
+
+def random_sample(rows: Sequence[Row], config: AnnotationConfig) -> Sample | None:
+    """The same images on every computer, whatever was checked before: a sample of only
+    what is left would leave out the ones that looked worst. None if the model outlined
+    too few images for a sample to save work."""
+    drawn = drawn_by_model(rows, config)
+    if len(drawn) < 2 * SAMPLE:
+        return None
+    drawn.sort(key=lambda r: hashlib.sha256(r.annotation_id.encode()).digest())
+    chosen = drawn[:SAMPLE]
+    people = {s.id for s in config.sessions if s.tool is None}
+    return Sample(
+        tuple(r.annotation_id for r in chosen),
+        tuple(r.annotation_id for r in unchecked(chosen, config)),
+        sum(r.session in people for r in chosen),
+    )
+
+
 def look_first(
     rows: Sequence[Row],
     config: AnnotationConfig,
@@ -729,15 +781,7 @@ def look_first(
 ) -> list[Group]:
     """The images whose outlines a model drew that need a human eye most, checked or
     not: an image can be in several groups."""
-    tools = {s.id for s in config.sessions if s.tool not in (None, EXTERNAL_TOOL)}
-    corrected = {s.id for s in config.sessions if s.tool is None}
-    drawn = [
-        r
-        for r in rows
-        if r.processed
-        and not r.excluded
-        and (r.session in tools or (r.session in corrected and r.segmented_with))
-    ]
+    drawn = drawn_by_model(rows, config)
     groups = [
         Group(
             "No objects found",

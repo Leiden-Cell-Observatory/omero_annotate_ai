@@ -415,6 +415,28 @@ def run_done(window: MainWindow) -> QWidget:
     return window
 
 
+def run_judged(window: MainWindow) -> QWidget:
+    from datetime import datetime
+
+    from omero_annotate_ai.app import run_model
+    from omero_annotate_ai.core.annotation_config import SessionRecord
+
+    run_done(window)
+    page: Any = window.page
+    target = page.plan.target
+    sample = run_model.random_sample(target.units(), target.config)
+    assert sample is not None
+    target._config.sessions.append(  # noqa: SLF001 - a person's corrections
+        SessionRecord(id=99, user="maria", kind="review", started=datetime.now())
+    )
+    for row in target.rows:
+        if row.annotation_id in sample.ids[:2]:
+            row.session, row.segmented_with = 99, "Cellpose"
+    target.mark_checked(sample.ids)
+    page._show()  # noqa: SLF001
+    return window
+
+
 def run_glance(window: MainWindow) -> QWidget:
     run_done(window)
     page: Any = window.page
@@ -461,6 +483,7 @@ SHOTS: dict[str, Shot] = {
     "run-elsewhere": run_elsewhere,
     "run-stopped": run_stopped,
     "run-done": run_done,
+    "run-judged": run_judged,
     "run-glance": run_glance,
     "run-glance-large": run_glance_large,
     "run-no-model": run_no_model,
