@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
 
 from . import envs, parts
 from .labels import plain, wrapped
-from .training import MODEL
+from .training import TRAINERS
 
 if TYPE_CHECKING:
     from .panel import Panel
@@ -38,9 +38,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PURPOSE = {
-    "microsam": "Labels the object you click on.",
-    "cellpose4": "Finds cells, nuclei and organoids, and can be trained on your labels.",
-    "cellpose3": "Finds cells and nuclei. Faster than Cellpose 4 without a graphics card.",
+    "microsam": "Labels the object you click on or draw a box around, or all of them. Can "
+    "be trained.",
+    "cellpose4": "Finds cells, nuclei and organoids. Can be trained.",
+    "cellpose3": "Finds cells and nuclei. Faster than Cellpose 4 without a graphics card. "
+    "Can be trained.",
     "stardist": "Finds round nuclei.",
 }
 
@@ -246,7 +248,7 @@ class ModelsDialog(QDialog):
     def _sure_to_remove(self, row: ModelRow, name: str) -> bool:
         without = (
             " Until then, models you trained do not run here; they are not deleted."
-            if row.model == MODEL
+            if row.model in TRAINERS
             else ""
         )
         answer = QMessageBox.question(

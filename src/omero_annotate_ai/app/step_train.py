@@ -1,6 +1,10 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""Step 3, Train: Cellpose learns from the labels, and is tested on images it has not
-seen. What each part of that does is in :mod:`.training`; here is when it happens."""
+"""Step 3, Train: a model learns from the labels, and is tested on images it has not
+seen. What each part of that does is in :mod:`.training`; here is when it happens.
+
+There are three views: what to train on which images, the training that runs, and the
+models there are, to compare them and use one in step 2 or 4.
+"""
 
 from __future__ import annotations
 
@@ -12,24 +16,53 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 from qtpy.QtCore import QTimer, Signal
-from qtpy.QtWidgets import QMessageBox, QTreeWidget, QTreeWidgetItem
+from qtpy.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QHeaderView,
+    QMessageBox,
+    QSpinBox,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QWidget,
+)
 
 from ..bundle import pixel_digest
 from ..trainingset import needs_omero
 from ..words import count
 from . import envs, parts, training
 from .background import Awake, duration, ready_at
+from .curve import Curve
 from .jobs import Job
-from .labels import plain, wrapped
+from .labels import plain, tip, wrapped
+from .model_choice import ModelChoice, keep, remember
+from .models import PARAMS
 from .models_dialog import show_models
 from .step import Others, Step
-from .training import Facts, Mistakes, Model
+from .trained import Trained, fetch
+from .training import Facts, Mistakes, Model, Recipe
 
 if TYPE_CHECKING:
     from ..processing.model_record import ModelInfo
     from .panel import Panel
 
 FOUND, MISSED, EXTRA = "Found", "Missed", "Extra"
+
+HELP = (
+    "1. The model learns from your labels.\n"
+    "2. It is tested on images it has not seen.\n"
+    "3. Use it in step 2 to label faster, or in step 4 on all images."
+)
+USED_FOR = {
+    "training": "learning",
+    "validation": "checking",
+    "test": "testing",
+}
+WHAT_FOR = (
+    "Learning: the model learns from these. Checking: used during the training, to keep "
+    "the best round. Testing: only used afterwards, to count what the model finds."
+)
+KEY = 256  # Qt.UserRole
 
 MORE = 6
 """Images added to a training set in which all are labelled."""
@@ -51,48 +84,91 @@ class TrainStep(Step):
         self._stop = threading.Event()
         self._folder = training.folder_here(self.ts)
         self._since = self._read_at = 0.0
+        self._another = False  # the user wants to train another model
         self.told.connect(self._show_part)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self._show_how_far)
 
         self.about = wrapped("Reading the training set")
+        self.recipe = self._make_recipe()
+        self.images = _table(["Image", "Used for", "Labels"], WHAT_FOR)
+        self.images.currentItemChanged.connect(lambda item, _: self._look(item))
         self.note = wrapped()
         self.label = parts.button("", self._label_first)
         self.train_button = parts.button("Train", self.train)
-        self.install = parts.button("Add Cellpose 4", self._add_cellpose)
+        self.install = parts.button("", self._add_model)
+        self.back = parts.button(
+            "Back to the models", lambda: self._start_another(False)
+        )
         self.stage = wrapped()
         self.bar = parts.progress_bar()
         self.how_far = wrapped(role="muted")
+        self.curve = Curve()
         self.stop = parts.button("Stop", self._ask_to_stop)
-        self.mistakes = QTreeWidget()
-        self.mistakes.setHeaderLabels(["Test image", "Mistakes"])
-        self.mistakes.setRootIsDecorated(False)
+        self.models = _table(
+            ["Model", "Found", "Extra"],
+            "Found: of the objects you labelled in the test images. Extra: what the model "
+            "labelled there and you did not.",
+        )
+        self.models.setMaximumHeight(130)
+        self.models.currentItemChanged.connect(lambda *_: self._show_result())
+        self.said = wrapped()
+        self.mistakes = _table(["Test image", "Mistakes"])
         self.mistakes.currentItemChanged.connect(lambda item, _: self._look(item))
         self.legend = plain("Green: found. Red: missed. Yellow: extra.", "muted")
         self.attach = parts.button("Save the model on OMERO", self._attach)
+        self.more = parts.button("", self._label_more)
         self.run_all = parts.button(
             "Go on: run on all images", lambda: panel.go_to("run")
         )
-        self.more = parts.button("Label more images", self._label_more)
-        widgets = (
-            self.note,
-            self.label,
-            self.install,
-            self.stage,
-            self.bar,
-            self.how_far,
-            self.stop,
+        self.other = parts.button("Train another model", self._start_another)
+        self._before = (self.recipe, self.images, self.note)
+        self._during = (self.stage, self.bar, self.how_far, self.curve, self.stop)
+        self._after = (
+            self.models,
+            self.said,
             self.mistakes,
             self.legend,
             self.attach,
-            self.run_all,
             self.more,
-            self.train_button,
+            self.run_all,
+            self.other,
         )
-        self.add(self.about, *widgets, grows=self.mistakes)
-        for widget in widgets:
+        buttons = (self.label, self.install, self.train_button, self.back)
+        self.column.addWidget(self.about)
+        for widget in (*self._before, *buttons, *self._during, *self._after):
+            grows = widget in (self.images, self.mistakes)
+            self.column.addWidget(widget, 100 if grows else 0)
             widget.hide()
+        self.column.addStretch(1)
+
+    def _make_recipe(self) -> QWidget:
+        """Which model, from which version of it, and for how long."""
+        self.family, self.start_from = QComboBox(), QComboBox()
+        self.rounds = QSpinBox()
+        self.rounds.setRange(1, 5000)
+        self.rounds.setToolTip(
+            "How often the model goes over your images. More takes longer, and helps up "
+            "to a point: the lower line of the curve stops going down."
+        )
+        self.start_from.setToolTip(
+            "The model that is trained further: one that came with it, or one of yours"
+        )
+        for family in training.TRAINERS:
+            self.family.addItem(envs.NAMES[family], family)
+        self.family.currentIndexChanged.connect(lambda _: self._chose_family())
+        box = QWidget()
+        form = QFormLayout(box)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Model", self.family)
+        form.addRow("Start from", self.start_from)
+        form.addRow("Rounds", self.rounds)
+        for combo in (self.family, self.start_from):
+            combo.setSizeAdjustPolicy(
+                QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+            )
+        return box
 
     # --- what there is -------------------------------------------------------------------
 
@@ -102,65 +178,90 @@ class TrainStep(Step):
         def done(facts: Facts) -> None:
             if not self.closed:
                 self.facts = facts
-                self._show()
+                self._list_images(facts)
+                self._list_models(facts)
+                self._chose_family()
 
         self.panel.run_io(lambda: training.read(self.ts), done, "read the training set")
 
     @property
     def model(self) -> Model | None:
-        """The newest one."""
-        return self.facts.models[0] if self.facts and self.facts.models else None
+        """The one that is chosen in the list; the newest one at first."""
+        at = self.models.indexOfTopLevelItem(self.models.currentItem())
+        return self.facts.models[at] if self.facts and at >= 0 else None
+
+    def _list_images(self, facts: Facts) -> None:
+        self.images.clear()
+        for row in facts.rows:
+            if row.processed and not row.excluded and row.category in USED_FOR:
+                number = "" if row.n_objects is None else f"{row.n_objects:,}"
+                words = [row.well or row.image_name, USED_FOR[row.category], number]
+                _add(self.images, words, row.annotation_id, row.image_name)
+
+    def _list_models(self, facts: Facts) -> None:
+        self.models.blockSignals(True)
+        self.models.clear()
+        for model in facts.models:
+            score = model.info.score
+            found = f"{score['matched']:,} of {score['truth']:,}"
+            words = [model.info.name, found, f"{score['extra']:,}"]
+            _add(self.models, words, "", training.about(model.info))
+        self.models.setCurrentItem(self.models.topLevelItem(0))
+        self.models.blockSignals(False)
+
+    def _trained(self, model: Model) -> Trained | None:
+        family = training.family_of(model.info)
+        path = training.folder_of_models(self.ts) / model.info.file_name
+        return Trained(model.info, family, path) if family else None
+
+    def _chose_family(self) -> None:
+        """Another model to train: from which version, and how long, is up to it."""
+        family = str(self.family.currentData())
+        self.start_from.clear()
+        for variant in PARAMS[family]["variant"]:
+            self.start_from.addItem(variant, variant)
+        for model in self.facts.models if self.facts else ():
+            mine = self._trained(model)
+            if mine is not None and mine.family == family:
+                self.start_from.addItem(model.info.name, str(mine.path))
+        self.rounds.setValue(training.ROUNDS[family])
+        self._show()
+
+    def _start_another(self, another: bool = True) -> None:
+        self._another = another
+        self._show()
 
     def _show(self) -> None:
-        facts, busy, model = self.facts, bool(self.busy), self.model
-        for widget in (self.stage, self.bar, self.how_far, self.stop):
-            widget.setVisible(busy)
-        idle = not busy and facts is not None
-        for widget in (self.note, self.label, self.install, self.train_button):
-            widget.setVisible(idle)
-        shown = model if idle else None
-        for widget in (
-            self.mistakes,
-            self.legend,
-            self.attach,
-            self.run_all,
-            self.more,
+        """One of the three views."""
+        facts, busy = self.facts, bool(self.busy)
+        after = facts is not None and bool(facts.models) and not self._another
+        before = facts is not None and not after
+        for widgets, on in (
+            (self._during, busy),
+            (self._before, before and not busy),
+            (self._after, after and not busy),
         ):
-            widget.setVisible(shown is not None)
-        self.about.setVisible(not busy)
+            for widget in widgets:
+                widget.setVisible(on)
+        for widget in (self.label, self.install, self.train_button):
+            widget.setVisible(before and not busy)
+        self.back.setVisible(self._another and not busy)
+        self.about.setVisible(before and not busy)
         if busy or facts is None:
             return
-        if shown is None:
-            self._show_before(facts)
+        if after:
+            self._show_result()
         else:
-            self._show_result(shown, facts)
-        self.label.setText(f"Label {count(len(facts.label), 'image')}")
-        self.label.setVisible(bool(facts.label) and shown is None)
-        ready = not facts.problem and facts.installed
-        self.install.setVisible(not facts.installed)
-        self.train_button.setVisible(ready or shown is None)
-        self.train_button.setEnabled(ready)
-        self.train_button.setText(
-            "Test the trained model"
-            if training.finished(self._folder)
-            else "Train again"
-            if shown is not None
-            else "Train"
-        )
-        go_on = shown is not None and self.run_all.isEnabled()
-        parts.fill(self.run_all, go_on)
-        parts.fill(self.train_button, ready and not go_on)
-        parts.fill(self.label, bool(facts.problem))
+            self._show_before(facts)
 
     def _show_before(self, facts: Facts) -> None:
-        labelled = count(facts.learn + facts.check, "labelled image")
-        self.about.setText(
-            f"Cellpose 4 is trained with {labelled}, and then tested on {facts.test} "
-            "that it has not seen."
-        )
+        family = str(self.family.currentData())
+        name = envs.NAMES[family]
+        self.about.setText(HELP)
+        installed = family in facts.installed
         said = [facts.problem or facts.warning]
-        if not facts.installed:
-            said.append("Cellpose 4 is not on this computer yet.")
+        if not installed:
+            said.append(f"{name} is not on this computer yet.")
         elif facts.no_gpu and not facts.problem:
             said.append(
                 f"{facts.no_gpu} Training works, but takes hours."
@@ -171,49 +272,73 @@ class TrainStep(Step):
                     "one, and train there."
                 )
             )
+            if family == "microsam":
+                said.append("Only a part of micro-SAM is trained then, to save memory.")
         self.note.setText(" ".join(s for s in said if s))
         self.note.setVisible(bool(self.note.text()))
+        self.images.setVisible(bool(self.images.topLevelItemCount()))
+        self.label.setText(f"Label {count(len(facts.label), 'image')}")
+        self.label.setVisible(bool(facts.label))
+        ready = not facts.problem and installed
+        self.install.setText(f"Add {name}")
+        self.install.setVisible(not installed)
+        waiting = training.finished(self._folder)
+        self.train_button.setText("Test the trained model" if waiting else "Train")
+        self.train_button.setEnabled(ready)
+        parts.fill(self.train_button, ready)
+        parts.fill(self.label, bool(facts.problem))
+        _select_first(self.images)
 
-    def _show_result(self, model: Model, facts: Facts) -> None:
+    def _show_result(self) -> None:
+        model, facts = self.model, self.facts
+        if model is None or facts is None:
+            return
         info, advice = model.info, training.advice(model.info, facts.rows)
-        self.about.setText(training.sentence(info))
-        said = [advice.words, model.outdated]
+        said = [training.sentence(info), advice.words, model.outdated]
         lost = not model.on_omero and not self.ts.is_local
         if lost:
             said.append("This model is only on this computer, not on OMERO yet.")
-        self.note.setText("\n\n".join(s for s in said if s))
-        self.note.setVisible(bool(self.note.text()))
+        self.said.setText("\n\n".join(s for s in said if s))
         self.attach.setVisible(lost and self.ts.may_write)
         self.run_all.setEnabled(advice.usable)
         self.more.setVisible(self.ts.may_write)
+        self.more.setText(
+            "Label more images with this model"
+            if self._helps(model, advice)
+            else "Label more images"
+        )
+        self.other.setVisible(self.ts.may_write)
+        parts.fill(self.run_all, advice.usable)
         self._more = advice.label
         rows = {r.annotation_id: r for r in facts.rows}
-        wrong = {m.annotation_id: m for m in training.mistakes_of(info)}
+        self._wrong = {m.annotation_id: m for m in training.mistakes_of(info)}
         self.mistakes.clear()
-        self._wrong = wrong
         for image in info.record["images"]:
             row = rows.get(image["annotation_id"])
             if image["split"] != "test" or row is None:
                 continue
-            mistakes = wrong.get(row.annotation_id)
-            item = QTreeWidgetItem(
-                [row.well or row.image_name, mistakes.words if mistakes else "none"]
-            )
-            item.setToolTip(0, row.image_name)
-            item.setData(0, 256, row.annotation_id)  # Qt.UserRole
-            self.mistakes.addTopLevelItem(item)
-        self.mistakes.resizeColumnToContents(0)
+            mistakes = self._wrong.get(row.annotation_id)
+            words = [row.well or row.image_name, mistakes.words if mistakes else "none"]
+            _add(self.mistakes, words, row.annotation_id, row.image_name)
         tested = bool(self.mistakes.topLevelItemCount())
         self.mistakes.setVisible(tested)
         self.legend.setVisible(tested)
-        self.mistakes.setCurrentItem(self.mistakes.topLevelItem(0))
+        _select_first(self.mistakes)
+
+    def _helps(self, model: Model, advice: training.Advice) -> bool:
+        """Whether step 2 can label with it."""
+        family = training.family_of(model.info)
+        return advice.usable and self.panel.models.available(family)
 
     def _look(self, item: QTreeWidgetItem | None) -> None:
-        """A test image with your labels and what the model did wrong."""
+        """An image with your labels, and what the model did wrong in a test image."""
         if item is None or self.facts is None:
             return
-        key = str(item.data(0, 256))
+        key = str(item.data(0, KEY))
         row = next(r for r in self.facts.rows if r.annotation_id == key)
+        if item.treeWidget() is self.images:
+            self.look_at(self.ts, row)
+            return
         mistakes = self._wrong.get(key)
         self.look_at(self.ts, row, lambda labels: draw(mistakes, labels))
 
@@ -222,8 +347,17 @@ class TrainStep(Step):
             self.panel.label(self.facts.label, back="train")
 
     def _label_more(self) -> None:
-        """Images that are not labelled yet; after the last one, more of the same
-        plates or datasets."""
+        """Images that are not labelled yet, with this model chosen in step 2; after the
+        last one, more of the same plates or datasets."""
+        model = self.model
+        if model is not None and self.facts is not None:
+            mine = self._trained(model)
+            if mine and self._helps(
+                model, training.advice(model.info, self.facts.rows)
+            ):
+                remember(self.ts, ModelChoice(mine.family, mine.params))
+                if mine.family == "microsam":
+                    keep(self.ts, "sam", str(mine.path))
         if self._more:
             self.panel.label(self._more, back="train")
             return
@@ -255,7 +389,7 @@ class TrainStep(Step):
             failed,
         )
 
-    def _add_cellpose(self) -> None:
+    def _add_model(self) -> None:
         dialog = show_models(self.panel)
         dialog.finished.connect(lambda _: None if self.closed else self.refresh())
 
@@ -272,20 +406,26 @@ class TrainStep(Step):
             return
         used = len(self.facts.models) if self.facts else 0
         name = f"{self.ts.name} {used + 1}"[-60:]
+        recipe = Recipe(
+            str(self.family.currentData()),
+            str(self.start_from.currentData()),
+            self.rounds.value(),
+        )
 
         def make() -> int:
             training.remove(folder)  # left by a training that did not end well
-            return training.make_folder(self.ts, folder, name)
+            fetch(self.ts, recipe.start, self._tell)
+            return training.make_folder(self.ts, folder, name, recipe)
 
         self._part("Getting the labelled images", make, self._made, "get the images")
 
     def _made(self, images: int) -> None:
         # The models the app keeps for clicking take memory the training needs.
         self._part(
-            "Starting Cellpose",
+            "Starting the training",
             self.panel.models.release,
             lambda _: self._start(images),
-            "start Cellpose",
+            "start the training",
             compute=True,
         )
 
@@ -293,7 +433,7 @@ class TrainStep(Step):
         self.stage.setText(f"Training on {count(images, 'image')}")
         self.reading = training.Reading()
         self.training = job = Job(
-            training.MODEL,
+            training.recipe_of(self._folder).family,
             training.arguments(self._folder),
             self.ts.bundle_dir / "training.log",
             prefix=envs.prefix,
@@ -310,6 +450,7 @@ class TrainStep(Step):
         self.reading.line(text)
         self.bar.setMaximum(self.reading.rounds or 1)
         self.bar.setValue(self.reading.done)
+        self.curve.show_errors(self.reading.errors)
         if text:
             self._read_at = time.monotonic()
         self._show_how_far()
@@ -372,7 +513,7 @@ class TrainStep(Step):
         self._since = time.monotonic()
         self.awake.start()
         self.clock.start()
-        self.viewer.clear()
+        self.curve.show_errors(())
         self._show()
 
     def _part(
@@ -460,7 +601,7 @@ class TrainStep(Step):
         self.refresh()
 
     def _quiet(self) -> None:
-        self.busy, self.training = "", None
+        self.busy, self.training, self._another = "", None, False
         self.clock.stop()
         self.awake.stop()
 
@@ -486,6 +627,32 @@ class TrainStep(Step):
         if self.training is not None:
             self.training.cancel()
         self._quiet()
+
+
+def _table(columns: list[str], tip: str = "") -> QTreeWidget:
+    table = QTreeWidget()
+    table.setHeaderLabels(columns)
+    table.setRootIsDecorated(False)
+    table.setToolTip(tip)
+    header = table.header()
+    header.setStretchLastSection(False)
+    for column in range(1, len(columns)):
+        header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    return table
+
+
+def _add(table: QTreeWidget, words: list[str], key: str, tooltip: str) -> None:
+    item = QTreeWidgetItem(words)
+    item.setToolTip(0, tip(tooltip))
+    item.setData(0, KEY, key)
+    table.addTopLevelItem(item)
+
+
+def _select_first(table: QTreeWidget) -> None:
+    """Show an image right away, not a black window."""
+    if table.currentItem() is None:
+        table.setCurrentItem(table.topLevelItem(0))
 
 
 def _ignore(_: Any) -> None:

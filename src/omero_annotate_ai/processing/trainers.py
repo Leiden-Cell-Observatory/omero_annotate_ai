@@ -253,8 +253,123 @@ class Trainer(Protocol):
     ) -> TrainingResult: ...
 
 
+class MicroSam2Trainer:
+    """Fine-tune one of micro-SAM's SAM2 models (``hvit_*``): what comes out labels
+    whole images, and answers clicks and boxes."""
+
+    name = "microsam2"
+
+    def train(
+        self,
+        data: TrainingData,
+        output_dir: Path,
+        *,
+        model_name: str = "",
+        pretrained_model: str = "hvit_t_cells",
+        epochs: int = 10,
+        learning_rate: float = 1e-5,
+        batch_size: int = 1,
+        patches_per_epoch: int = 100,
+        patch_size: int = 512,
+        max_objects: int = 20,
+        whole_model: bool | None = None,
+    ) -> TrainingResult:
+        """Train with ``micro_sam.v2.training.train_joint_sam2``.
+
+        ``pretrained_model`` is a name of micro-SAM's or the file of an own model.
+        ``whole_model=False`` keeps the image encoder as it is, which takes a fraction
+        of the memory and time; None does that without an NVIDIA GPU. The model file
+        holds weights only, so it can be read without running code.
+
+        Raises:
+            InvalidTrainingData: ``data`` is not flat images of one channel.
+            ImportError: micro-SAM is not installed.
+        """
+        if data.n_channels > 1 or data.axes != "YX":
+            raise InvalidTrainingData(
+                "This trains on flat images of one channel, and the data has the axes "
+                f"{data.axes} and {data.n_channels} channel(s)"
+            )
+        try:
+            import micro_sam
+            import torch
+            from micro_sam.v2.training import default_sam2_loader, train_joint_sam2
+        except ImportError as e:
+            raise ImportError(
+                "micro-SAM is not installed. Install with: "
+                "pip install omero-annotate-ai[microsam]"
+            ) from e
+
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if not model_name.strip():
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            model_name = f"micro_sam2_{stamp}"
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        whole = device == "cuda" if whole_model is None else whole_model
+        own = Path(pretrained_model).is_file()
+        if own:  # it may come from anybody, and micro-SAM would run code in it
+            torch.load(pretrained_model, map_location="cpu", weights_only=True)
+
+        def loader(split: str, n_samples: int) -> Any:
+            pairs = data.pairs(split)
+            return default_sam2_loader(
+                [str(image) for image, _ in pairs],
+                None,
+                [str(label) for _, label in pairs],
+                None,
+                patch_shape=(patch_size, patch_size),
+                mode="joint",
+                batch_size=batch_size,
+                num_workers=4 if sys.platform == "linux" and device == "cuda" else 0,
+                is_train=split == "train",
+                n_samples=n_samples,
+            )
+
+        train_joint_sam2(
+            model_name,
+            "hvit_t" if own else pretrained_model,
+            train_loader=loader("train", patches_per_epoch),
+            val_loader=loader("val", max(5, len(data.pairs("val")))),
+            checkpoint_path=pretrained_model if own else None,
+            n_epochs=epochs,
+            max_num_objects=max_objects,
+            lr=learning_rate,
+            freeze=None if whole else ["image_encoder"],
+            device=device,
+            save_root=str(output_dir),
+        )
+        best = output_dir / "checkpoints" / model_name / "best.pt"
+        trained = torch.load(best, map_location="cpu", weights_only=False)
+        model_path = output_dir / f"{model_name}.pt"
+        torch.save(
+            {key: dict(trained[key]) for key in ("model_state", "decoder_state")},
+            model_path,
+        )
+        return TrainingResult(
+            trainer=self.name,
+            package_version=micro_sam.__version__,
+            model_path=model_path,
+            output_dir=output_dir,
+            params={
+                "model_name": model_name,
+                "pretrained_model": pretrained_model,
+                "epochs": epochs,
+                "learning_rate": learning_rate,
+                "batch_size": batch_size,
+                "patches_per_epoch": patches_per_epoch,
+                "patch_size": patch_size,
+                "max_objects": max_objects,
+                "whole_model": whole,
+            },
+            data_root=data.root,
+            extras={"device": device},
+        )
+
+
 class MicroSamTrainer:
-    """Fine-tune micro-SAM (``pip install omero-annotate-ai[microsam]``)."""
+    """Fine-tune micro-SAM's SAM1 models (``pip install omero-annotate-ai[microsam]``);
+    :class:`MicroSam2Trainer` trains the SAM2 ones."""
 
     name = "microsam"
 
@@ -407,7 +522,7 @@ class CellposeTrainer:
         model_name: str = "",
         pretrained_model: str = "cpsam_v2",
         epochs: int = 100,
-        learning_rate: float = 1e-5,
+        learning_rate: float | None = None,
         batch_size: int = 1,
         weight_decay: float = 0.1,
         min_train_masks: int = 1,
@@ -426,6 +541,10 @@ class CellposeTrainer:
         per epoch, so trainings on fewer images can be compared after as many steps.
         ``seed`` fixes the layers dropped at random; Cellpose seeds its
         augmentation itself.
+
+        ``pretrained_model`` is a name of Cellpose's (3: ``cyto3``, ``nuclei``; 4:
+        ``cpsam_v2``, ``cpsam``) or the file of an own model. Without a
+        ``learning_rate`` it is the one that version of Cellpose trains with.
 
         Raises:
             InvalidTrainingData: ``data`` has more than 3 channels, or no training
@@ -493,8 +612,13 @@ class CellposeTrainer:
             "gpu" if use_gpu else "cpu",
             len(train_images),
         )
+        old = _package_version(cellpose).startswith("3.")
+        if learning_rate is None:
+            learning_rate = 0.005 if old else 1e-5
+        named = old and not Path(pretrained_model).is_file()
         model = cellpose.models.CellposeModel(
-            gpu=use_gpu, pretrained_model=pretrained_model
+            gpu=use_gpu,
+            **{"model_type" if named else "pretrained_model": pretrained_model},
         )
         with Path(model.pretrained_model).open("rb") as weights:
             pretrained_digest = hashlib.file_digest(weights, "sha256").hexdigest()
@@ -515,6 +639,7 @@ class CellposeTrainer:
                 normalize=normalize,
                 save_path=str(output_dir),
                 model_name=model_name,
+                **({"channels": [0, 0]} if old else {}),
             )
         except Exception:
             logger.exception("Cellpose training failed")
@@ -688,6 +813,7 @@ def _package_version(module: Any) -> str:
 # Concrete trainers take typed keyword parameters, so they are not typed as the Protocol.
 TRAINERS: dict[str, type[Any]] = {
     "microsam": MicroSamTrainer,
+    "microsam2": MicroSam2Trainer,
     "cellpose": CellposeTrainer,
     "biapy": BiaPyTrainer,
 }

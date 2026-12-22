@@ -1,6 +1,6 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""Which model proposes objects, with which settings: a small panel. What is chosen on
-the annotate screen is remembered per set (:func:`recall`, :func:`keep`)."""
+"""Which model labels whole images, with which settings: a drop-down list and a small
+panel. What is chosen in step 2 is remembered per set (:func:`recall`, :func:`keep`)."""
 
 from __future__ import annotations
 
@@ -31,10 +31,11 @@ from .settings import settings
 
 if TYPE_CHECKING:
     from ..trainingset import TrainingSet
+    from .trained import Trained
 
 LABELS = {
     "variant": "Version",
-    "own_model": "Own model",
+    "own_model": "Model file",
     "diameter": "Diameter in pixels",
     "flow_threshold": "Flow threshold",
     "cellprob_threshold": "Cell probability threshold",
@@ -51,11 +52,6 @@ AUTOMATIC = ("diameter", "prob_thresh", "nms_thresh")
 class ModelChoice:
     model: str
     params: dict[str, Any] = field(default_factory=dict[str, Any])
-
-    @property
-    def name(self) -> str:
-        """'Cellpose' for all its versions: the button names the method."""
-        return envs.NAMES[self.model].split()[0]
 
     @property
     def all_params(self) -> dict[str, Any]:
@@ -96,17 +92,32 @@ def remember(ts: TrainingSet, choice: ModelChoice) -> None:
 
 
 class ModelPanel(QFrame):
-    """Which model finds objects by itself, and its settings."""
+    """Which model labels all objects, and its settings behind a small button."""
 
     def __init__(
         self, choice: ModelChoice, available: Sequence[str], parent: QWidget
     ) -> None:
         super().__init__(parent)
+        self._first = choice
         self.model = QComboBox()
         self.model.setAccessibleName("Model")
+        self.model.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
         for model in available:
-            self.model.addItem(envs.NAMES[model], model)
-        defaults_button = parts.link("Defaults", lambda: self._fill({}))
+            self.model.addItem(envs.NAMES[model], ModelChoice(model))
+        self.gear = parts.button(
+            "⚙", lambda: self.opened.setVisible(self.gear.isChecked())
+        )
+        self.gear.setCheckable(True)
+        self.gear.setFixedWidth(32)
+        self.gear.setToolTip("Settings of this model")
+        self.gear.setAccessibleName("Settings of this model")
+        self.opened = QWidget()
+        self.opened.hide()
+        defaults_button = parts.link(
+            "Defaults", lambda: self._fill(self.model.currentData().params)
+        )
         self._rows = QWidget()
         self._rows.setProperty("role", "")
         self._form = QFormLayout(self._rows)
@@ -116,19 +127,40 @@ class ModelPanel(QFrame):
 
         head = QHBoxLayout()
         head.addWidget(self.model, 1)
-        head.addWidget(defaults_button)
+        head.addWidget(self.gear)
+        self.settings = QVBoxLayout(self.opened)
+        self.settings.setContentsMargins(0, 0, 0, 0)
+        self.settings.addWidget(self._rows)
+        self.settings.addWidget(defaults_button, 0, Qt.AlignmentFlag.AlignLeft)
         column = QVBoxLayout(self)
-        column.setContentsMargins(0, 4, 0, 4)
-        column.setSpacing(10)
+        column.setContentsMargins(0, 0, 0, 0)
         column.addLayout(head)
-        column.addWidget(self._rows)
-        self.model.setCurrentIndex(self.model.findData(choice.model))
-        self.model.currentIndexChanged.connect(lambda _: self._fill({}))
+        column.addWidget(self.opened)
+        self.model.setCurrentIndex(
+            next(i for i, c in enumerate(self.choices()) if c.model == choice.model)
+        )
+        self.model.currentIndexChanged.connect(
+            lambda _: self._fill(self.model.currentData().params)
+        )
         self._fill(choice.params)
+
+    def choices(self) -> list[ModelChoice]:
+        """All that can be chosen, with the settings each starts from."""
+        return [self.model.itemData(i) for i in range(self.model.count())]
+
+    def add_trained(self, trained: Sequence[Trained]) -> None:
+        """List the models of this training set too; one chosen before is chosen."""
+        for model in trained:
+            self.model.addItem(model.info.name, ModelChoice(model.family, model.params))
+            if model.params["own_model"] == self._first.params.get("own_model"):
+                self.model.setCurrentIndex(self.model.count() - 1)
+
+    def choose(self, title: str) -> None:
+        self.model.setCurrentIndex(self.model.findText(title))
 
     def choice(self) -> ModelChoice:
         """What the panel says, holding only settings that are not the default."""
-        model = str(self.model.currentData())
+        model = self.model.currentData().model
         usual = defaults(model)
         params = {k: read() for k, read in self._read.items()}
         return ModelChoice(
@@ -140,7 +172,7 @@ class ModelPanel(QFrame):
         while self._form.rowCount():
             self._form.removeRow(0)
         self._read.clear()
-        model = str(self.model.currentData())
+        model = self.model.currentData().model
         for key, kind in PARAMS[model].items():
             value = params.get(key, defaults(model)[key])
             self._form.addRow(QLabel(LABELS[key]), self._field(key, kind, value))

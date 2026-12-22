@@ -1,10 +1,11 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
 """Step 2, Label: the images of the training set one by one, or the one clicked on.
 
-The labels are drawn in napari, with napari's tools. This step adds the two things napari
-does not have: micro-SAM labels the object that is clicked on, and Cellpose or StarDist
-label a whole image. Both change napari's Labels layer, so ``Ctrl+Z`` undoes them as it
-undoes the brush. What becomes of the labels after *Save and next* is up to
+The labels are drawn in napari, with napari's tools. This step adds what napari does not
+have: micro-SAM labels the object that is clicked on or has a box drawn around it, and a
+model labels a whole image, or several do to be compared (:mod:`.compare`). All of them
+change napari's Labels layer, so ``Ctrl+Z`` undoes them as it undoes the brush. What
+becomes of the labels after *Save and next* is up to
 :class:`~omero_annotate_ai.app.loop.AnnotateLoop`.
 """
 
@@ -12,21 +13,37 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Generator, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from qtpy.QtWidgets import QHBoxLayout, QMessageBox
+from qtpy.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QFormLayout,
+    QHBoxLayout,
+    QMessageBox,
+)
 
 from ..words import are, count
-from . import envs, parts, viewer
+from . import parts, viewer
 from .asking import Asking
+from .compare import Compare
 from .image_list import ImageList
 from .labels import plain, wrapped
 from .loop import LOGIN_ENDED, AnnotateLoop, Shown
-from .model_choice import ModelPanel, remember, remembered
+from .model_choice import (
+    ModelChoice,
+    ModelPanel,
+    keep,
+    recall,
+    remember,
+    remembered,
+)
 from .models import DEFAULT_SAM, PARAMS, Prompt
 from .models_dialog import show_models
 from .step import Step
+from .trained import Trained, fetch, trained
 
 if TYPE_CHECKING:
     from .panel import Panel
@@ -34,6 +51,14 @@ if TYPE_CHECKING:
 STILL = 4
 """A press that moves less than this many screen pixels is a click, else it moves the
 image."""
+CLICK, BOX, DRAW = "click", "box", "draw"
+"""The tools: micro-SAM at a click or in a box, and napari's own."""
+SAM = {
+    "hvit_t_cells": "micro-SAM, smallest (fast)",
+    "hvit_s_cells": "micro-SAM, small",
+    "hvit_b_cells": "micro-SAM, larger",
+    "hvit_l_cells": "micro-SAM, largest (slow)",
+}
 SAVE, REMOVE = "Enter", "Delete"
 """Keys of this step, in napari's viewer; all others are napari's own."""
 
@@ -54,11 +79,15 @@ class LabelStep(Step):
         super().__init__(panel)
         self.ts = panel.ts if ts is None else ts
         self._ids, self._review, self._back = ids, review, back
-        self._finding = False
+        self._finding = ""  # the model that looks for objects
         self._warned = ""  # what Save asked about, before it does it anyway
         self._start = np.zeros((1, 1), np.uint32)  # the labels as they were shown
         self._one = bool(back) and ids is not None and len(ids) == 1
         self._picked = False  # the user clicked on the label that is selected
+        self.tool = DRAW
+        self._shown: dict[int, Prompt] = {}  # per label, what micro-SAM was shown of it
+        self.compare: Compare | None = None
+        self._trained: dict[str, Trained] = {}  # by the path of the file
         self._last = ""  # the image saved last
         self._told = ""  # what the note says about micro-SAM
         self._made: dict[
@@ -74,11 +103,11 @@ class LabelStep(Step):
         models = [m for m in PARAMS if panel.models.available(m)]
         self.choice = remembered(self.ts, models)
         pretrained = self.ts.config.ai_model.pretrained_from or ""
-        self.asking = Asking(
-            panel,
-            pretrained if pretrained.startswith("hvit_") else DEFAULT_SAM,
-            self.viewer.view,
-        )
+        usual = pretrained if pretrained.startswith("hvit_") else DEFAULT_SAM
+        self._sam = str(recall(self.ts, "sam", usual))
+        # One of this training set may have to be downloaded: see _show_trained.
+        first = usual if Path(self._sam).is_absolute() else self._sam
+        self.asking = Asking(panel, first, self.viewer.view)
         self.asking.changed.connect(self._tell)
         self.asking.problem.connect(panel.problem)
         self._build(models)
@@ -86,25 +115,31 @@ class LabelStep(Step):
 
     def _build(self, models: list[str]) -> None:
         self.hint = wrapped()
-        self.click = parts.button("Click to label", self._toggle_click)
-        self.click.setCheckable(True)
-        self.click.setToolTip(
-            "Click on an object in the image, and micro-SAM labels it"
-        )
+        self.click = parts.button("Click", lambda: self.use_tool(CLICK))
+        self.click.setToolTip("Click on an object, and micro-SAM labels it")
+        self.box = parts.button("Box", lambda: self.use_tool(BOX))
+        self.box.setToolTip("Draw a box around an object, and micro-SAM labels it")
+        self.draw = parts.button("Draw", lambda: self.use_tool(DRAW))
+        self.draw.setToolTip("napari's brush, eraser and polygon")
+        self.tools = QButtonGroup(self)
         self.install = parts.button("Add micro-SAM", self._add_model)
         self.install.setToolTip("Then you can label an object with one click")
-        self.find = parts.button("", self.find_objects)
-        self.settings = parts.button("⚙", self._toggle_settings)
-        self.settings.setCheckable(True)
-        self.settings.setFixedWidth(32)
-        self.settings.setToolTip("Which model, and its settings")
-        self.settings.setAccessibleName("Settings of the model that finds objects")
         tools = QHBoxLayout()
-        tools.addWidget(self.click, 1)
+        for button in (self.click, self.box, self.draw):
+            button.setCheckable(True)
+            self.tools.addButton(button)
+            tools.addWidget(button, 1)
         tools.addWidget(self.install, 1)
-        tools.addWidget(self.find, 1)
-        tools.addWidget(self.settings)
+        self.find = parts.button("Label all objects", self.find_objects)
+        self.find.setToolTip("Labels the objects that have no label yet")
+        self.compare_button = parts.button("Compare models", self.open_compare)
+        self.compare_button.setToolTip("Try several models on this image")
+        whole = QHBoxLayout()
+        whole.addWidget(self.find, 1)
+        whole.addWidget(self.compare_button, 1)
         self.model_panel: ModelPanel | None = None
+        self.sam = QComboBox()
+        self.sam.setAccessibleName("Model for Click and Box")
         self.list = ImageList()
         self.list.chosen.connect(self.open_image)
         self.note = wrapped()
@@ -132,10 +167,17 @@ class LabelStep(Step):
         column.addLayout(tools)
         if self.choice is not None:
             self.model_panel = ModelPanel(self.choice, models, self)
-            self.model_panel.hide()
-            self.model_panel.model.currentIndexChanged.connect(self._name_model)
+            self.model_panel.gear.clicked.connect(self._make_room)
             column.addWidget(self.model_panel)
-            self._name_model()
+            column.addLayout(whole)
+            if self.asking.can_click:
+                for name, words in SAM.items():
+                    self.sam.addItem(words, name)
+                self.sam.setCurrentIndex(max(self.sam.findData(self.asking.model), 0))
+                self.sam.activated.connect(lambda _: self._choose_sam())
+                form = QFormLayout()
+                form.addRow("Click and Box", self.sam)
+                self.model_panel.settings.addLayout(form)
         self.progress = plain(role="muted")
         column.addWidget(self.list, 100)
         column.addStretch(1)
@@ -145,10 +187,11 @@ class LabelStep(Step):
         column.addWidget(self.next_step)
         column.addLayout(buttons)
         column.addWidget(self.save_button)
-        self.click.setVisible(self.asking.can_click)
+        for button in (self.click, self.box):
+            button.setVisible(self.asking.can_click)
         self.install.setVisible(not self.asking.can_click and not self._back)
-        self.find.setVisible(self.choice is not None)
-        self.settings.setVisible(self.choice is not None)
+        for button in (self.find, self.compare_button):
+            button.setVisible(self.choice is not None)
         self._enable(False)
 
     # --- going through the images ----------------------------------------------------
@@ -162,12 +205,49 @@ class LabelStep(Step):
             self.hint.setText(
                 "You can look at these labels, but not change them. Click on an image."
             )
-            for widget in (self.click, self.install, self.find, self.settings):
+            for widget in (*self._tools(), self.install):
                 widget.hide()
             for widget in (*self._moves, self.save_button):
                 widget.hide()
             return
         self._go_through(self._ids, self._review)
+        if self.model_panel is not None:
+            self.panel.run_io(
+                lambda: trained(self.ts),
+                self._show_trained,
+                "read the models of this training set",
+            )
+
+    def _tools(self) -> list[Any]:
+        """What only makes sense with an image that can be labelled."""
+        tools = [self.click, self.box, self.draw, self.find, self.compare_button]
+        return [*tools, self.model_panel] if self.model_panel is not None else tools
+
+    def _show_trained(self, models: Sequence[Trained]) -> None:
+        if self.closed or self.model_panel is None:
+            return
+        usable = [m for m in models if self.panel.models.available(m.family)]
+        self._trained = {str(m.path): m for m in usable}
+        self.model_panel.add_trained(usable)
+        for model in usable:
+            if model.family == "microsam" and self.asking.can_click:
+                self.sam.addItem(model.info.name, str(model.path))
+        if self._sam in self._trained:
+            self.sam.setCurrentIndex(self.sam.findData(self._sam))
+            self._choose_sam()
+
+    def _choose_sam(self) -> None:
+        """Another micro-SAM for clicks and boxes, downloaded first if it has to be."""
+        self._sam = model = str(self.sam.currentData())
+        keep(self.ts, "sam", model)
+
+        def there(_: Any) -> None:
+            if not self.closed and self._sam == model:
+                self.asking.use(model)
+
+        self.panel.run_io(
+            lambda: fetch(self.ts, model, lambda *_: None), there, "get the model"
+        )
 
     def _go_through(self, ids: Sequence[str] | None, review: bool) -> None:
         """Begin with the open images, or with chosen ones; ends what went on."""
@@ -233,6 +313,9 @@ class LabelStep(Step):
         layer.selected_label = int(self._start.max()) + 1
         layer.events.mode.connect(self._on_mode)
         self._warned, self._picked = "", False
+        self._shown.clear()
+        if self.compare is not None:
+            self.compare.new_image()
         key = image.annotation_id
         if key not in self._made and image.made_with:
             numbers = np.unique(self._start[self._start > 0]).tolist()
@@ -241,11 +324,12 @@ class LabelStep(Step):
         self.next_step.hide()
         self.save_button.show()
         self.note.setText("")
-        if self.asking.can_click:
-            if layer.mode == "pan_zoom":
-                self._set_click(True)
-        elif layer.mode == "pan_zoom":
-            layer.mode = "paint"
+        if layer.mode != "pan_zoom":
+            self.use_tool(DRAW)
+        elif self.tool == DRAW:
+            self.use_tool(CLICK if self.asking.can_click else DRAW)
+        else:
+            self.use_tool(self.tool)
         assert self.loop is not None
         self.asking.next_up = self.loop.next_up()
         self.asking.show(image)
@@ -268,10 +352,12 @@ class LabelStep(Step):
 
     def _no_image(self, why: str) -> None:
         self.image = None
-        self._finding = False
+        self._finding = ""
         self.asking.show(None)
         self.viewer.clear()
         self._enable(False)
+        if self.compare is not None:
+            self.compare.new_image()
         self.note.setText(why)
 
     def _offer(self, text: str, name: str, do: Callable[[], Any]) -> None:
@@ -283,7 +369,7 @@ class LabelStep(Step):
         self.save_button.hide()  # one main button
 
     def _enable(self, on: bool) -> None:
-        for button in (self.click, self.find, *self._moves[1:], self.save_button):
+        for button in (*self._tools(), *self._moves[1:], self.save_button):
             button.setEnabled(on)
         self.exclude.setEnabled(on and not self.reviewing)
 
@@ -360,17 +446,20 @@ class LabelStep(Step):
         """How to label with the tool that is chosen."""
         criteria = self.ts.config.methodology.criteria
         what = f"Label every object: {criteria}." if criteria else "Label every object."
-        if self.click.isChecked():
+        if self.tool != DRAW:
             how = (
-                "Click on one and micro-SAM labels it. To correct a label, click on it "
-                "and take the brush or the eraser on the left. To remove it, click on it "
-                "and press Delete."
+                "Click on one and micro-SAM labels it."
+                if self.tool == CLICK
+                else "Draw a box around one and micro-SAM labels it."
+            ) + (
+                " Not right? Shift-click on what is missing, Ctrl-click on what is too "
+                "much. Delete removes the label you clicked on."
             )
         else:
             how = (
-                "Use napari's tools on the left: the brush, the eraser, or the polygon "
-                "(double-click to finish it). Press M before you draw the next object. "
-                "To remove a label, click on it with the pipette and press Delete."
+                "Use the brush, the eraser or the polygon on the left (double-click "
+                "ends it). Press M before the next object. To remove a label, click on "
+                "it with the pipette and press Delete."
             )
         self.hint.setText(f"{what} {how}")
 
@@ -380,98 +469,176 @@ class LabelStep(Step):
             return
         words = self.asking.words()
         if self._finding and self.choice is not None:
-            words = f"{self._model_name()} is looking for objects"
+            words = f"{self._finding} is looking for objects"
         if words or self.note.text() == self._told:  # what else it says stays
             self._told = f"{words}." if words else ""
             self.note.setText(self._told)
 
     # --- labelling -------------------------------------------------------------------
 
-    def _toggle_click(self) -> None:
-        self._set_click(self.click.isChecked())
-
-    def _set_click(self, on: bool) -> None:
-        """While micro-SAM labels what is clicked on, napari only moves the image."""
+    def use_tool(self, tool: str) -> None:
+        """While micro-SAM labels, napari only moves the image, and not even that while
+        boxes are drawn."""
+        self.tool = tool
         layer = self.viewer.labels
-        if on and layer is not None:
-            layer.mode = "pan_zoom"
-        self.click.setChecked(on)
+        if layer is not None:
+            if tool != DRAW:
+                layer.mode = "pan_zoom"
+                layer.mouse_pan = tool == CLICK
+            elif layer.mode == "pan_zoom":
+                layer.mode = "paint"
+        {CLICK: self.click, BOX: self.box, DRAW: self.draw}[tool].setChecked(True)
+        if tool == DRAW:
+            self.viewer.show_prompt()
         self._show_hint()
 
     def _on_mode(self, _: Any = None) -> None:
         """A tool of napari was chosen."""
         layer = self.viewer.labels
-        if layer is not None and layer.mode != "pan_zoom" and self.click.isChecked():
-            self._set_click(False)
+        if layer is not None and layer.mode != "pan_zoom" and self.tool != DRAW:
+            self.use_tool(DRAW)
             if not self._picked:  # not more of the label a click made
                 viewer.new_label(layer)
         self._show_hint()
 
     def _on_press(self, _viewer: Any, event: Any) -> Generator[None, None, None]:
-        if not self.click.isChecked() or self.image is None or event.button != 1:
+        layer, tool = self.viewer.labels, self.tool
+        if tool == DRAW or self.image is None or event.button != 1 or layer is None:
             return
-        began = event.pos
+        began, first = event.pos, layer.world_to_data(event.position)
+        held = set(event.modifiers)
         moved = 0.0
         yield
         while event.type == "mouse_move":
             moved = max(moved, math.hypot(*(event.pos - began)))
+            if tool == BOX and moved >= STILL and layer is self.viewer.labels:
+                last = layer.world_to_data(event.position)
+                self.viewer.show_prompt(box=self._corners(first, last))
             yield
-        layer = self.viewer.labels
-        if moved < STILL and layer is not None:
-            y, x = (math.floor(v + 0.5) for v in layer.world_to_data(event.position))
-            height, width = self._start.shape
-            if 0 <= y < height and 0 <= x < width:
-                self.click_on((y, x))
+        if layer is not self.viewer.labels or self.image is None:
+            return
+        last = layer.world_to_data(event.position)
+        if moved >= STILL:
+            if tool == BOX:
+                self.box_around(self._corners(first, last))
+            return
+        y, x = (math.floor(v + 0.5) for v in last)
+        height, width = self._start.shape
+        if not (0 <= y < height and 0 <= x < width):
+            return
+        if "Shift" in held or "Control" in held:
+            self.refine((y, x), belongs="Shift" in held)
+        else:
+            self.click_on((y, x))
+
+    def _corners(self, one: Any, other: Any) -> tuple[float, float, float, float]:
+        """The box between two places, as far as it is on the image."""
+        (y0, y1), (x0, x1) = (
+            sorted(min(max(float(v), 0), side) for v in pair)
+            for pair, side in zip(
+                zip(one, other, strict=True), self._start.shape, strict=True
+            )
+        )
+        return y0, x0, y1, x1
 
     def click_on(self, at: tuple[int, int]) -> None:
-        """A click on the image with micro-SAM on: select the label there, or make one."""
-        layer, image = self.viewer.labels, self.image
-        if layer is None or image is None:
+        """A click on the image: select the label there, or have one made."""
+        layer = self.viewer.labels
+        if layer is None or self.image is None:
+            return
+        if number := int(np.asarray(layer.data)[at]):
+            self._warned = ""
+            self.note.setText("")
+            layer.selected_label, self._picked = number, True
+            self._show_shown(number)
+        elif self.tool != BOX:
+            self._ask(Prompt(points=((float(at[0]), float(at[1]), True),)), at)
+
+    def box_around(self, box: tuple[float, float, float, float]) -> None:
+        """Have the object in the box labelled."""
+        self._ask(Prompt(box=box))
+
+    def _ask(self, prompt: Prompt, at: tuple[int, int] | None = None) -> None:
+        """A new label from micro-SAM."""
+        layer = self.viewer.labels
+        if layer is None or self.image is None:
             return
         self._warned = ""
         self.note.setText("")
-        if number := int(np.asarray(layer.data)[at]):
-            layer.selected_label, self._picked = number, True
-            return
         viewer.new_label(layer)  # Delete does not remove what is not clicked on
         self._picked = False
+        self.viewer.show_prompt(prompt.points, prompt.box)
 
         def add(mask: np.ndarray) -> None:
-            if int(np.asarray(layer.data)[at]):  # clicked twice: the first one made it
-                return
+            if at is not None and int(np.asarray(layer.data)[at]):
+                return  # clicked twice: the first one made it
             number = viewer.add_object(layer, mask, at)
             if number:
                 self._made_by(self.asking.made_with, [number])
+                self._shown[number] = prompt
             else:
                 self.note.setText(
                     "micro-SAM finds no object there. Draw it with the brush."
                 )
 
-        self.asking.promise(Prompt(points=((float(at[0]), float(at[1]), True),)), add)
+        self.asking.promise(prompt, add)
+
+    def refine(self, at: tuple[int, int], *, belongs: bool) -> None:
+        """One more point for the label that is selected: this belongs to it, or not."""
+        layer = self.viewer.labels
+        if layer is None or self.image is None:
+            return
+        number = int(layer.selected_label)
+        own = np.nonzero(np.asarray(layer.data) == number)
+        if not own[0].size:
+            self.note.setText("Click on the label you want to correct first.")
+            return
+        known = self._shown.get(number)
+        if known is None:  # not made by a click: micro-SAM is shown where it is
+            ys, xs = own
+            box = ys.min(), xs.min(), ys.max() + 1, xs.max() + 1
+            known = Prompt(
+                box=(float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            )
+        point = (float(at[0]), float(at[1]), belongs)
+        prompt = Prompt(points=(*known.points, point), box=known.box)
+        self._shown[number] = prompt
+        self._show_shown(number)
+
+        def change(mask: np.ndarray) -> None:
+            inside = [(int(y), int(x)) for y, x, good in prompt.points if good]
+            viewer.change_object(layer, number, mask, inside)
+            self._made_by(self.asking.made_with, [number])
+
+        self.asking.promise(prompt, change)
+
+    def _show_shown(self, number: int) -> None:
+        prompt = self._shown.get(number, Prompt())
+        self.viewer.show_prompt(prompt.points, prompt.box)
 
     def remove_selected(self) -> None:
         layer = self.viewer.labels
         if layer is not None and self.image is not None:
             viewer.remove_label(layer, layer.selected_label)
+            self._shown.pop(int(layer.selected_label), None)
+            self.viewer.show_prompt()
 
     def _made_by(self, words: str, numbers: Sequence[int]) -> None:
         assert self.image is not None
         made = self._made.setdefault(self.image.annotation_id, {})
         made.update(dict.fromkeys(numbers, words))
 
-    def _model_name(self) -> str:
-        assert self.model_panel is not None
-        return envs.NAMES[str(self.model_panel.model.currentData())]
-
-    def _name_model(self) -> None:
-        self.find.setText(f"Run {self._model_name()}")
-        self.find.setToolTip("Labels the objects that have no label yet")
-
-    def _toggle_settings(self) -> None:
-        if self.model_panel is not None:
-            self.model_panel.setVisible(self.settings.isChecked())
-            # In a low window there is no room for both.
-            self.list.setVisible(not self.settings.isChecked() and not self._one)
+    def _make_room(self) -> None:
+        """In a low window there is no room for the list next to anything else."""
+        panel = self.model_panel
+        settings = panel is not None and panel.gear.isChecked()
+        self.list.setVisible(not (self._one or settings or self.compare))
+        for widget in (self.find, self.compare_button, *self._moves, self.save_button):
+            widget.setVisible(self.compare is None)
+        for button in self._moves:
+            button.setVisible(self.compare is None and not self._one)
+        if panel is not None:
+            panel.setVisible(self.compare is None)
 
     def find_objects(self) -> None:
         """Let the chosen model label what has no label yet."""
@@ -480,32 +647,89 @@ class LabelStep(Step):
             return
         self.choice = choice = self.model_panel.choice()
         remember(self.ts, choice)
-        name, models = self._model_name(), self.panel.models
-        self._finding, self._warned = True, ""
+        name = self.model_panel.model.currentText()
+        self._finding, self._warned = name, ""
         self.find.setEnabled(False)
+
+        def ended() -> None:
+            self._finding = ""
+            self.find.setEnabled(True)
+
+        def done(result: tuple[np.ndarray, str]) -> None:
+            ended()
+            self._take(name, *result)
+
+        self.find_with(choice, done, ended)
+        self._tell()
+
+    def find_with(
+        self,
+        choice: ModelChoice,
+        done: Callable[[tuple[np.ndarray, str]], None],
+        failed: Callable[[], None],
+    ) -> None:
+        """What a model finds in the image on screen, and exactly which model that was."""
+        image, models = self.image, self.panel.models
+        assert image is not None
 
         def find() -> tuple[np.ndarray, str]:
             found = models.propose(choice.model, image.pixels, choice.params)
             return found, models.made_with(choice.model, choice.all_params)
 
-        def ended() -> None:
-            self._finding = False
-            self.find.setEnabled(True)
+        def there(_: Any) -> None:
+            if not self.closed and self.image is image:
+                self.asking.run(find, done, failed, "find objects")
 
-        def done(result: tuple[np.ndarray, str]) -> None:
-            ended()
-            found, words = result
-            numbers = viewer.add_found(layer, found)
-            self._made_by(words, numbers)
-            self.note.setText(
-                f"{name} added {count(len(numbers), 'label')}. Check them, and correct "
-                "what is wrong."
-                if numbers
-                else f"{name} found nothing that has no label yet."
-            )
+        self.panel.run_io(
+            lambda: fetch(
+                self.ts, str(choice.params.get("own_model", "")), lambda *_: None
+            ),
+            there,
+            "get the model",
+            lambda _: failed(),
+        )
 
-        self.asking.run(find, done, ended, "find objects")
-        self._tell()
+    def _take(self, name: str, found: np.ndarray, made_with: str) -> None:
+        """Add what a model found where there are no labels yet."""
+        layer = self.viewer.labels
+        if layer is None:
+            return
+        numbers = viewer.add_found(layer, found)
+        self._made_by(made_with, numbers)
+        self.note.setText(
+            f"{name} added {count(len(numbers), 'label')}. Check them, and correct "
+            "what is wrong."
+            if numbers
+            else f"{name} found nothing that has no label yet."
+        )
+
+    def open_compare(self) -> None:
+        if self.model_panel is None or self.compare is not None:
+            return
+        combo = self.model_panel.model
+        models = [
+            (str(combo.itemText(i)), choice)
+            for i, choice in enumerate(self.model_panel.choices())
+        ]
+        self.compare = compare = Compare(self, models)
+        compare.closed.connect(self.close_compare)
+        compare.taken.connect(self._take_compared)
+        self.column.insertWidget(self.column.indexOf(self.list), compare, 100)
+        self._make_room()
+
+    def _take_compared(self, name: str, found: np.ndarray, made_with: str) -> None:
+        assert self.model_panel is not None
+        self.model_panel.choose(name)  # the next images too, with one press
+        self.close_compare()
+        self._take(name, found, made_with)
+
+    def close_compare(self) -> None:
+        compare, self.compare = self.compare, None
+        if compare is not None:
+            self.viewer.clear_found()
+            compare.hide()
+            compare.deleteLater()
+            self._make_room()
 
     # --- on to the next image ----------------------------------------------------------
 

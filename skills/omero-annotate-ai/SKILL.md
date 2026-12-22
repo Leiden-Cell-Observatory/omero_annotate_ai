@@ -117,7 +117,7 @@ channels, `extend`, `restore` and the history, well filters, session notes.
    `ts.describe(version="1", study={...})`. Progress (read-only):
    `summarize(ref, conn).progress` from `omero_annotate_ai.trainingset`.
 6. Training data: `export_training_set(table_id or ts.bundle_dir, out_dir, conn)`, then
-   `train(result["base_dir"], "microsam" | "cellpose" | "biapy", out_dir, ...)` (or
+   `train(result["base_dir"], "microsam2" | "microsam" | "cellpose" | "biapy", out_dir, ...)` (or
    `omero-annotate-ai train EXPORT_DIR --trainer ...` in a shell); `setup_training` /
    `run_training` are removed.
 7. Share: `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()`

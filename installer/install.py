@@ -45,8 +45,8 @@ MODELS = {
     "stardist": "StarDist",
 }
 DEFAULT_MODELS = ("microsam", "cellpose4")
-WITH_PACKAGE = ("app", "cellpose4")
-"""Environments that hold omero-annotate-ai itself (Cellpose 4 is trained there)."""
+WITH_PACKAGE = ("app", "microsam", "cellpose4", "cellpose3")
+"""Environments that hold omero-annotate-ai itself (models are trained there)."""
 
 RECORD = "installed.json"
 """In every environment: what was installed, for which hardware, and how it did."""

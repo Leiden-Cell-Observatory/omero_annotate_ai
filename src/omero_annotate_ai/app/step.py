@@ -19,7 +19,24 @@ if TYPE_CHECKING:
 Others = Mapping[str, tuple[np.ndarray, str]]
 
 
-class Step(QWidget):
+class Part(QWidget):
+    """Widgets below each other."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.column = QVBoxLayout(self)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(8)
+
+    def add(self, *widgets: QWidget, grows: QWidget | None = None) -> None:
+        """Put the widgets below each other, from the top; ``grows`` takes the room that
+        is left, while it is shown."""
+        for widget in widgets:
+            self.column.addWidget(widget, 100 if widget is grows else 0)
+        self.column.addStretch(1)
+
+
+class Step(Part):
     """What is under the name of a step while it is open. The defaults are for a step
     to which it does not matter."""
 
@@ -33,16 +50,6 @@ class Step(QWidget):
         self.panel, self.viewer = panel, panel.viewer
         self.closed = False
         self._looked = ""
-        self.column = QVBoxLayout(self)
-        self.column.setContentsMargins(0, 0, 0, 0)
-        self.column.setSpacing(8)
-
-    def add(self, *widgets: QWidget, grows: QWidget | None = None) -> None:
-        """Put the widgets below each other, from the top; ``grows`` takes the room that
-        is left, while it is shown."""
-        for widget in widgets:
-            self.column.addWidget(widget, 100 if widget is grows else 0)
-        self.column.addStretch(1)
 
     def look_at(
         self,

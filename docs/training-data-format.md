@@ -131,6 +131,7 @@ output folder: the result above with the Python and package versions it ran with
 | Trainer | Install | Channels | 2D / 3D | Normalisation | Model |
 |---|---|---|---|---|---|
 | `microsam` | `omero-annotate-ai[microsam]` | 1 | 2D | Raw transform to [0, 255] when loading: from [0, 1] if applied at export, percentile bounds if `percentile`, none only accepts data already in [0, 255] | `<output>/<model_name>_final.pt`, checkpoints in `<output>/checkpoints/<model_name>/` |
+| `microsam2` | `omero-annotate-ai[microsam]` | 1 | 2D | micro-SAM normalises when loading | `<output>/<model_name>.pt`: weights only, for whole images, clicks and boxes |
 | `cellpose` | `omero-annotate-ai[cellpose]` | up to 3 | 2D; `ZYX` volumes are trained plane by plane | Cellpose normalises itself unless the export already did | Under `<output>/models/` (path in `result.model_path`) |
 | `biapy` | `omero-annotate-ai[biapy]` | any | 2D and 3D | Identity if applied at export or `none`; otherwise BiaPy clips at the percentiles and standardises per image | `<output>/<model_name>/checkpoints/<model_name>_1-checkpoint-best.pth`, logs in `<output>/<model_name>/logs/` |
 
@@ -139,8 +140,14 @@ Parameters (defaults in brackets):
 - **microsam**: `model_name`, `model_type` (`vit_b_lm`), `epochs` (50), `n_iterations`
   (overrides `epochs`), `batch_size` (2), `learning_rate` (1e-5), `patch_shape`
   (`(512, 512)`), `n_objects_per_batch` (25), `train_instance_segmentation` (`True`).
-- **cellpose**: `model_name`, `pretrained_model` (`cpsam_v2`), `epochs` (100),
-  `learning_rate` (1e-5), `batch_size` (1), `weight_decay` (0.1), `min_train_masks` (1: images
+- **microsam2**: trains micro-SAM's SAM2 models. `model_name`, `pretrained_model`
+  (`hvit_t_cells`; also `hvit_s_cells`, `hvit_b_cells`, `hvit_l_cells` or the file of an own
+  model), `epochs` (10), `patches_per_epoch` (100), `patch_size` (512), `batch_size` (1),
+  `max_objects` per patch (20), `learning_rate` (1e-5), `whole_model` (with an NVIDIA GPU;
+  otherwise the image encoder stays as it is, which needs less memory).
+- **cellpose**: version 3 or 4, whichever is installed. `model_name`, `pretrained_model`
+  (`cpsam_v2`; Cellpose 3: `cyto3` or `nuclei`), `epochs` (100),
+  `learning_rate` (1e-5; Cellpose 3: 0.005), `batch_size` (1), `weight_decay` (0.1), `min_train_masks` (1: images
   with fewer objects are left out and named in `extras["left_out"]`), `images_per_epoch` (every image
   once; more or fewer to compare trainings of equal length), `seed` (0).
 - **biapy**: `model_name`, `epochs` (100), `patch_size` (spatial only; `(256, 256)` in

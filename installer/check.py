@@ -63,6 +63,7 @@ def try_model(workers: Any, model: str) -> dict[str, Any]:
                 )
                 found.append(overlap(mask, labels[::-1] == number) >= 0.5)
             seconds = time.perf_counter() - started
+        workers.propose(model, image, {})  # gets the weights for whole images too
     else:
         for _ in range(2):  # the first time includes loading the model
             started = time.perf_counter()

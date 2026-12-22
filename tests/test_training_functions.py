@@ -1,6 +1,7 @@
 """Tests for training data preparation functions."""
 
 import hashlib
+import inspect
 import io
 import json
 import platform
@@ -1145,7 +1146,7 @@ def _stub_microsam(monkeypatch, calls):
 @pytest.mark.unit
 class TestTrain:
     def test_unknown_trainer_lists_names(self, tmp_path):
-        with pytest.raises(ValueError, match="microsam, cellpose, biapy"):
+        with pytest.raises(ValueError, match="microsam, microsam2, cellpose, biapy"):
             train(_export(tmp_path), "stardist", tmp_path / "out")
 
     def test_accepts_folder_or_training_data(self, tmp_path, monkeypatch):
@@ -1224,12 +1225,50 @@ class TestMicroSamTrainer:
         assert "train_sam" not in calls
 
 
+@pytest.mark.unit
+class TestMicroSam2Trainer:
+    def test_keeps_the_weights_and_nothing_that_runs_code(self, tmp_path, monkeypatch):
+        """On micro-SAM's own functions, so an upgrade that renames something fails."""
+        training = pytest.importorskip("micro_sam.v2.training")
+        torch = pytest.importorskip("torch")
+        calls = {}
+        bind = inspect.signature(training.train_joint_sam2).bind
+        loader = inspect.signature(training.default_sam2_loader).bind
+
+        def fit(*args, **kwargs):
+            calls.update(bind(*args, **kwargs).arguments)
+            best = Path(kwargs["save_root"]) / "checkpoints" / args[0] / "best.pt"
+            best.parent.mkdir(parents=True)
+            states = {k: {"w": torch.ones(2)} for k in ("model_state", "decoder_state")}
+            torch.save({**states, "init": {"path": tmp_path}}, best)
+
+        monkeypatch.setattr(training, "train_joint_sam2", fit)
+        monkeypatch.setattr(
+            training, "default_sam2_loader", lambda *a, **k: loader(*a, **k).arguments
+        )
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        root = _export(tmp_path)
+        r = train(root, "microsam2", tmp_path / "out", model_name="m", epochs=2)
+        assert calls["model_type"] == "hvit_t_cells" and calls["n_epochs"] == 2
+        assert calls["freeze"] == ["image_encoder"]  # without a graphics card
+        assert len(calls["train_loader"]["raw_paths"]) == 2
+        saved = torch.load(r.model_path, weights_only=True)
+        assert set(saved) == {"model_state", "decoder_state"}
+
+        train(root, "microsam2", tmp_path / "2", pretrained_model=str(r.model_path))
+        assert calls["checkpoint_path"] == str(r.model_path)
+        with pytest.raises(Exception, match="[Ww]eights"):  # the whole checkpoint
+            bad = tmp_path / "out" / "checkpoints" / "m" / "best.pt"
+            train(root, "microsam2", tmp_path / "3", pretrained_model=str(bad))
+
+
 def _stub_cellpose(monkeypatch, calls):
     """Install fake cellpose / cellpose.models / cellpose.train / torch modules."""
 
     class CellposeModel:
-        def __init__(self, gpu=False, pretrained_model=""):
+        def __init__(self, gpu=False, pretrained_model="", model_type=""):
             calls["model"] = {"gpu": gpu, "pretrained_model": pretrained_model}
+            pretrained_model = pretrained_model or model_type
             self.net = "net"
             weights = Path.cwd() / pretrained_model  # the file Cellpose downloaded
             weights.write_bytes(b"pretrained")
@@ -1277,6 +1316,15 @@ class TestCellposeTrainer:
         assert kw["n_epochs"] == 2 and kw["normalize"] is True
         assert kw["model_name"] == "cp"
         assert r.model_path.exists() and r.package_version == "4.0.5"
+
+    def test_cellpose_3_is_trained_its_own_way(self, tmp_path, monkeypatch):
+        calls = _stub_cellpose(monkeypatch, {})
+        monkeypatch.setattr(sys.modules["cellpose"], "version", "3.1.1.3")
+        root = _export(tmp_path)
+        r = train(root, "cellpose", tmp_path / "out", pretrained_model="cyto3")
+        assert calls["model"]["pretrained_model"] == ""  # a name is not a file there
+        assert calls["train_seg"]["channels"] == [0, 0]
+        assert calls["train_seg"]["learning_rate"] == r.params["learning_rate"] == 0.005
 
     def test_normalised_export_turns_cellpose_normalisation_off(
         self, tmp_path, monkeypatch

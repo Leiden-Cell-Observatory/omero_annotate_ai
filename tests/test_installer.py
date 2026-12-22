@@ -277,11 +277,11 @@ class TestInstall:
         assert uv.syncs() == ["app", "cellpose4+cpu", "cellpose3+cpu"]
 
     def test_the_package_itself_goes_where_it_is_needed(self, target, uv):
-        installer(target, uv).install(["microsam", "cellpose4"])
+        installer(target, uv).install(["microsam", "stardist"])
         wheels = [c for c in uv.commands if c[-1].endswith(".whl")]
         assert [Path(c[c.index("--python") + 1]).parts[-3] for c in wheels] == [
             ".app-new",
-            ".cellpose4-new",
+            ".microsam-new",
         ]
         assert all("--no-deps" in c for c in wheels)
 
@@ -343,7 +343,7 @@ class TestInstall:
         assert uv.commands[-1][-2:] == ["cache", "clean"]  # the old versions
 
     def test_other_code_of_the_app_leaves_the_models_without_it(self, target, uv):
-        installer(target, uv).install(["microsam", "cellpose4"])
+        installer(target, uv).install(["stardist", "cellpose4"])
         uv.commands.clear()
         package(target, "two")
         installer(target, uv).install([])

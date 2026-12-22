@@ -1,4 +1,4 @@
-"""Step 3, Train, with a stand-in for Cellpose that is started like the real one."""
+"""Step 3, Train, with a stand-in for the models that is started like the real ones."""
 
 import hashlib
 import json
@@ -38,9 +38,9 @@ from omero_annotate_ai.processing import trainers
 MODE = sys.argv[1]
 log = logging.getLogger("cellpose.train").info
 
-class StandIn(trainers.CellposeTrainer):
+def stand_in(trainer, version):
     def train(self, data, output_dir, **params):
-        inspect.signature(super().train).bind(data, output_dir, **params)
+        inspect.signature(trainer().train).bind(data, output_dir, **params)
         images = len(data.pairs("train"))
         logging.getLogger("trainers").info(
             "Cellpose training model from x on cpu, %d training planes", images)
@@ -53,12 +53,15 @@ class StandIn(trainers.CellposeTrainer):
             raise ValueError("No training image has 1 or more objects")
         model = output_dir / "models" / "model"
         model.parent.mkdir(parents=True)
-        model.write_text(f"trained on {images}")
+        model.write_text(f"{params['epochs']} rounds on {images}")
         return trainers.TrainingResult(
-            "cellpose", "4.2.1.1", model, output_dir, params, data.root,
+            trainer.name, version, model, output_dir, params, data.root,
             {"device": "cpu", "left_out": [], "pretrained_digest": "0" * 64})
 
-trainers.TRAINERS["cellpose"] = StandIn
+    return type("StandIn", (), {"train": train})
+
+trainers.TRAINERS["cellpose"] = stand_in(trainers.CellposeTrainer, "4.2.1.1")
+trainers.TRAINERS["microsam2"] = stand_in(trainers.MicroSam2Trainer, "2.0.2")
 sys.exit(cli.main(sys.argv[4:]))
 '''
 
@@ -70,9 +73,13 @@ class Models:
     def __init__(self):
         self.asked = []
         self.released = 0
+        self.starting = ""
 
     def available(self, model):
-        return False
+        return True
+
+    def embed(self, *_):
+        pass
 
     def propose(self, model, pixels, params):
         own = params["own_model"]
@@ -158,6 +165,7 @@ def opened(qtbot, panel):
         panel.go_to("train")
         step = panel.step
         qtbot.waitUntil(lambda: step.facts is not None, timeout=10000)
+        assert step.isVisibleTo(panel)
         return step
 
     return go
@@ -212,8 +220,13 @@ class TestReady:
     def test_what_the_images_are_for(self, tmp_path, opened, test, words):
         step = opened(make_set(tmp_path, test=test))
         assert step.about.text() == (
-            f"Cellpose 4 is trained with 7 labelled images, and then tested on {test} "
-            "that it has not seen."
+            "1. The model learns from your labels.\n"
+            "2. It is tested on images it has not seen.\n"
+            "3. Use it in step 2 to label faster, or in step 4 on all images."
+        )
+        items = [step.images.topLevelItem(i) for i in range(7 + test)]
+        assert sorted(i.text(1) for i in items) == sorted(
+            6 * ["learning"] + ["checking"] + test * ["testing"]
         )
         assert step.note.text() == words and step.train_button.isEnabled()
 
@@ -221,7 +234,7 @@ class TestReady:
         ("platform", "nvidia", "wrong", "words"),
         [
             ("linux", False, False, "This computer has no NVIDIA graphics card."),
-            ("darwin", False, False, "does not train on the graphics chip of a Mac"),
+            ("darwin", False, False, "does not use the graphics chip of a Mac"),
             ("win32", True, True, "gave wrong results on the graphics card"),
         ],
     )
@@ -267,14 +280,14 @@ class TestTraining:
         step.train_button.click()
         assert step.busy and not step.stop.isHidden() and step.train_button.isHidden()
         trained(qtbot, step)
-        assert step.about.text() == (
+        assert step.said.text().startswith(
             "On 3 test images the model found 3 of the 3 objects you labelled, and 0 "
             "that you did not label."
         )
         info = step.model.info
         assert (info.name, info.trained_on) == ("Organoids 1", 6)
         path = ts.bundle_dir / "models" / info.file_name
-        assert path.read_text() == "trained on 6"
+        assert path.read_text() == "100 rounds on 6"
         # nothing else stays, and the app's own models gave up their memory first
         assert not training.folder_here(ts).exists()
         assert panel.models.released == 2
@@ -287,15 +300,45 @@ class TestTraining:
         before = {"images": 3, "truth": 3, "matched": 0, "extra": 0}
         assert training.untrained(info) == before
         scoring = info.record["scoring"]
-        assert scoring["params"] == training.SETTINGS
+        assert scoring["params"] == training.Recipe("cellpose4").settings
         assert scoring["learned"]["images"] == 5
         assert scoring["model"] == "cellpose4:model version=4.2.1.1 device=cpu"
         # what "before training" means: the model the training started from
         params = info.record["training"]["params"]
-        assert params["pretrained_model"] == training.SETTINGS["variant"]
+        assert params["pretrained_model"] == scoring["params"]["variant"]
 
         step.run_all.click()
         assert panel.at == "run"
+
+    def test_another_model_from_there_and_then_in_step_2(
+        self, qtbot, panel, tmp_path, opened, trainer
+    ):
+        ts = make_set(tmp_path, extra=2)
+        step = opened(ts)
+        step.family.setCurrentIndex(step.family.findData("microsam"))
+        assert step.start_from.itemText(0) == "hvit_t_cells"
+        step.rounds.setValue(3)
+        step.train_button.click()
+        trained(qtbot, step)
+        params = step.model.info.record["training"]["params"]
+        assert (params["pretrained_model"], params["epochs"]) == ("hvit_t_cells", 3)
+        assert {model for model, _ in panel.models.asked} == {"microsam"}
+
+        step.other.click()  # train that one further
+        step.family.setCurrentIndex(step.family.findData("microsam"))
+        step.start_from.setCurrentIndex(step.start_from.findText("Organoids 1"))
+        step.train_button.click()
+        qtbot.waitUntil(lambda: step.models.topLevelItemCount() == 2, timeout=60000)
+        # before training, it was as good as the one it started from
+        info = step.model.info
+        assert info.name == "Organoids 2" and "no clear difference" in step.said.text()
+
+        step.more.click()
+        assert panel.at == "label"
+        wanted = str(ts.bundle_dir / "models" / info.file_name)
+        label = panel.step
+        qtbot.waitUntil(lambda: label.asking.model == wanted, timeout=5000)
+        assert label.model_panel.model.currentText() == "Organoids 2"
 
     def test_stop_says_what_is_lost_and_keeps_nothing(
         self, qtbot, tmp_path, opened, trainer, answer
@@ -400,7 +443,7 @@ class TestTraining:
         step = opened(ts)  # also after a restart of the app
         step.train_button.click()
         trained(qtbot, step)
-        assert "found 3 of the 3 objects" in step.about.text()
+        assert "found 3 of the 3 objects" in step.said.text()
         assert not training.folder_here(ts).exists()
 
     @pytest.mark.parametrize(
@@ -445,20 +488,27 @@ class TestTraining:
         monkeypatch.setattr(training, "make_folder", as_omero_set)
         step.train_button.click()
         trained(qtbot, step)
-        assert "found 3 of the 3 objects" in step.about.text()
+        assert "found 3 of the 3 objects" in step.said.text()
         assert "save the model on OMERO" in panel.message.text.text()
-        assert "only on this computer, not on OMERO yet" in step.note.text()
+        assert "only on this computer, not on OMERO yet" in step.said.text()
         works.append(True)
         step.attach.click()
         qtbot.waitUntil(lambda: step.model.on_omero, timeout=10000)
         assert step.attach.isHidden() and len(on_omero) == 1
 
 
+TRAINING = {"trainer": "cellpose", "version": "4.2.1.1", "params": {"epochs": 100}}
+
+
 def model(score, /, before=None, images=(), **changes) -> ModelInfo:
     def counts(s, n=5):
         return None if s is None else {"images": n, **asdict(Score(*s))}
 
-    record = {"images": list(images), "scoring": {"untrained": counts(before)}}
+    record = {
+        "images": list(images),
+        "scoring": {"untrained": counts(before)},
+        "training": TRAINING,
+    }
     created = "2026-12-21T10:00:00+00:00"
     info = ModelInfo("m", None, created, 20, counts(score), "0" * 64, record)
     return replace(info, **changes)
@@ -547,7 +597,7 @@ class TestReading:
             "LR=0.000001, time {}s"
         )
         assert read(download).words == "Downloading the model to start from: 12%"
-        assert read(flows).words == "Cellpose is starting"
+        assert read(flows).words == "The training is starting"
         assert read(start).words == "0% done"
         first = step.format(0, "8.25")
         assert read(start, first).words == "1% done"
@@ -557,6 +607,19 @@ class TestReading:
         assert read(*lines).left == pytest.approx(94 * 10)
         later = step.format(20, "508.25")  # it became slower
         assert read(*lines, later).left == pytest.approx(79 * 25)
+        assert read(*lines).errors == [(1, 0.9212, 0.8807), (6, 0.9212, 0.8807)]
+
+    def test_what_micro_sam_prints(self):
+        reading = training.Reading()
+        reading.line("Epoch 0:   4%|▍         | 12/300 [01:00<24:00,  5.00s/it]")
+        assert (reading.words, reading.left) == ("4% done", 24 * 60)
+        for steps in (100, 101):
+            reading.line(
+                "Epoch 1: average [s/it]: 5.1, current metric: 0.07, best metric: 0.07: "
+                f" 33%|███▎      | {steps}/300 [08:20<1:16:40,  5.00s/it]"
+            )
+        assert reading.left == 76 * 60 + 40
+        assert reading.errors == [(1, None, 0.07)]
 
 
 class TestModelsOfASet:
@@ -584,11 +647,15 @@ class TestModelsOfASet:
     def test_a_broken_model_cannot_run(self, tmp_path, opened):
         ts = make_set(tmp_path, extra=2)
         learned = {"images": 5, **asdict(Score(9, 0, 0))}
-        record = {"images": [], "scoring": {"learned": learned}}
+        scoring = {"learned": learned}
+        record = {"images": [], "scoring": scoring, "training": TRAINING}
         self.save(ts, record=record, score={"images": 2, **asdict(Score(9, 0, 0))})
         step = opened(ts)
-        assert "broken" in step.note.text()
-        assert not step.run_all.isEnabled() and step.train_button.isEnabled()
+        assert "broken" in step.said.text()
+        assert not step.run_all.isEnabled()
+        assert step.more.text() == "Label more images"  # not with this one
+        step.other.click()
+        assert step.train_button.isEnabled()
 
 
 class TestMistakes:
@@ -709,4 +776,4 @@ class TestOnOmero:
         theirs = step.model
         assert theirs.info == replace(mine.info, file_id=theirs.info.file_id)
         assert theirs.on_omero and not theirs.here
-        assert step.about.text().startswith("On 2 test images the model found ")
+        assert step.said.text().startswith("On 2 test images the model found ")

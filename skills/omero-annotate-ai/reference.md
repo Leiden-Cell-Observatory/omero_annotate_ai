@@ -278,7 +278,7 @@ normalization.json
 Image and label share `{annotation_id}.tif`; labels are instance masks. Returns a dict
 with the folders and `stats`. The layout is a documented format
 (`docs/training-data-format.md`); `load_training_data(folder)` validates it.
-Train: `train(result["base_dir"], "microsam" | "cellpose" | "biapy", out_dir, **params)`
+Train: `train(result["base_dir"], "microsam2" | "microsam" | "cellpose" | "biapy", out_dir, **params)`
 returns a `TrainingResult` (`model_path`, `output_dir`, `params`, ...); from a shell,
 `omero-annotate-ai train EXPORT_DIR --trainer biapy --output DIR [--params p.yaml]
 [--set k=v ...]` (no OMERO needed; writes `training_result.json`). Extras
@@ -286,7 +286,8 @@ returns a `TrainingResult` (`model_path`, `output_dir`, `params`, ...); from a s
 model_type="vit_b_lm", epochs=50, n_iterations=None, batch_size=2,
 patch_shape=(512, 512), n_objects_per_batch=25, learning_rate`; finetunes SAM1 via
 `micro_sam.v1.training`; checkpoints in `<output>/checkpoints/<model_name>/`, final
-`<output>/<model_name>_final.pt`; CUDA if available. `setup_training` /
+`<output>/<model_name>_final.pt`; CUDA if available. `microsam2` trains the SAM2 models
+(`pretrained_model="hvit_t_cells", epochs=10, patches_per_epoch=100, patch_size=512`). `setup_training` /
 `run_training` are removed. Own BiaPy config instead of `train`:
 `DATA.TRAIN.PATH/GT_PATH` = `train_input/train_label`,
 `DATA.VAL.FROM_TRAIN: False` + `val_*`; `processing.normalization.biapy_normalization(

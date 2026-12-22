@@ -55,7 +55,7 @@ from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs, training
-from .models import PARAMS, ModelError, ModelWorkers, defaults
+from .models import ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
@@ -228,11 +228,11 @@ def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
         ModelError: The app cannot run this model on these images.
     """
     trained = info.record["training"]
-    family = f"{trained['trainer']}{str(trained['version']).partition('.')[0]}"
-    if family not in PARAMS:
+    family = training.family_of(info)
+    if not family:
         raise ModelError(
             f"{info.name} was trained with {trained['trainer']} {trained['version']}, "
-            "which the app cannot run on images. Train a Cellpose model."
+            "which the app cannot run on images. Train a model in the app."
         )
     if trained["params"].get("normalize") is False:
         raise ModelError(

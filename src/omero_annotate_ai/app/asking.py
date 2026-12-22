@@ -21,6 +21,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -112,6 +113,13 @@ class Asking(QObject):
             self._rest.start()  # the first click comes soon: nothing long before it
         self.go_on()
 
+    def use(self, model: str) -> None:
+        """Another micro-SAM answers from now on: its name, or the file of an own one."""
+        if model != self.model:
+            self.model = model
+            self._read = {}  # an answer that comes still belongs to the old one
+            self.show(self._image)
+
     def close(self) -> None:
         self.show(None)
         self._closed = True
@@ -131,7 +139,8 @@ class Asking(QObject):
     def outline(self, image: Shown, prompt: Prompt) -> np.ndarray:
         """micro-SAM's outline, on the compute worker."""
         mask = self._models.outline(image.annotation_id, prompt)
-        self.made_with = self._models.made_with("microsam", {"variant": self.model})
+        key = "own_model" if Path(self.model).is_absolute() else "variant"
+        self.made_with = self._models.made_with("microsam", {key: self.model})
         return mask
 
     def promise(self, prompt: Prompt, use: Done) -> None:
@@ -238,19 +247,18 @@ class Asking(QObject):
         )
 
     def _read_tile(self, image: Shown, tile: Tile) -> None:
-        key = image.annotation_id
+        key, model, tiles = image.annotation_id, self.model, self._tiles(image)
         self._reading = key, tile.number
 
         def read() -> float:
             started = time.monotonic()
-            self._models.embed(
-                key, image.pixels, image.embedding, self.model, tile.number
-            )
+            folder = image.embedding / Path(model).name
+            self._models.embed(key, image.pixels, folder, model, tile.number)
             return time.monotonic() - started
 
         def done(seconds: float) -> None:
             self._last_tile = time.monotonic()
-            self._tiles(image).add(tile.number)
+            tiles.add(tile.number)
             rest = min(max(REST_MS, 500 * seconds), REST_MOST_MS)
             self._rest.setInterval(round(rest))
             ready, of = self.progress

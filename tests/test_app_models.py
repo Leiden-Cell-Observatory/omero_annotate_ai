@@ -482,6 +482,12 @@ class TestMicroSamScript:
         monkeypatch.setitem(
             sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
         )
+        whole = ModuleType("micro_sam.v2.automatic_segmentation")
+        whole.automatic_instance_segmentation = None
+        monkeypatch.setitem(sys.modules, whole.__name__, whole)
+        parts = ModuleType("micro_sam.v2.instance_segmentation")
+        parts.get_decoder = parts.get_instance_segmentation_generator = None
+        monkeypatch.setitem(sys.modules, parts.__name__, parts)
         task = SimpleNamespace(export=lambda **_: None, outputs={})
         scope = {"task": task, "gpu": True}
         exec(MICROSAM_LOAD, scope)
@@ -610,7 +616,11 @@ class TestMicroSamContract:
             if isinstance(call, ast.Call) and getattr(call.func, "id", "") in used:
                 named = {k.arg: None for k in call.keywords if k.arg}
                 if len(named) < len(call.keywords):  # **kwargs, filled by name
-                    named |= dict.fromkeys(("points", "labels", "boxes"))
+                    named |= dict.fromkeys(
+                        ("model_type", "checkpoint_path")
+                        if call.func.id == "get_sam2_model"
+                        else ("points", "labels", "boxes")
+                    )
                 signature = inspect.signature(used[call.func.id])
                 signature.bind(*call.args, **named)
 
@@ -654,6 +664,13 @@ class TestRealMicroSam:
             r"device=\w+ dtype=\w+",
             text,
         )
+
+    def test_all_discs_at_once(self, sam):
+        truth = disc((512, 512), (130, 130), 40) | disc((512, 512), (380, 350), 40)
+        rng = np.random.default_rng(0)
+        image = (rng.normal(1000, 5, truth.shape) + truth * 80).astype(np.uint16)
+        found = sam.propose("microsam", image, {})
+        assert found.max() == 2 and iou(found > 0, truth) > 0.8
 
     def test_click_on_a_disc_in_the_corner_of_a_large_image(self, sam, tmp_path):
         self._check(sam, tmp_path, (3000, 3000), (2800, 2750), 60)

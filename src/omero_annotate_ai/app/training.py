@@ -19,7 +19,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +45,29 @@ from .models import ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
-MODEL = "cellpose4"
-SETTINGS = defaults(MODEL)
-"""How every model is run on the test images. Its ``variant`` is also the model the
-training starts from, so that "before training" is what the app proposes with."""
+TRAINERS = {"cellpose4": "cellpose", "cellpose3": "cellpose", "microsam": "microsam2"}
+"""The models that can be trained, and what ``omero-annotate-ai train`` calls that."""
+ROUNDS = {"cellpose4": 100, "cellpose3": 100, "microsam": 10}
+"""How often a training goes over the images; a round of micro-SAM takes 100 cut-outs."""
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """What to train, and from which model."""
+
+    family: str
+    start: str = ""
+    """A version of the model, or the file of one trained on this training set."""
+    rounds: int = 0
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """How the model is run on the test images, before and after the training."""
+        usual = defaults(self.family)
+        if Path(self.start).is_absolute():
+            return {**usual, "own_model": self.start}
+        return {**usual, "variant": self.start or usual["variant"]}
+
 
 LEAST_TRAINING = 5
 LEARNED = 5
@@ -97,7 +116,8 @@ class Facts:
     """Images to label to solve the problem or the warning."""
     no_gpu: str
     """Why training here would be slow; empty with an NVIDIA GPU that computes well."""
-    installed: bool
+    installed: frozenset[str]
+    """The models that can be trained on this computer."""
     models: tuple[Model, ...]
 
 
@@ -123,20 +143,20 @@ def read(ts: Any) -> Facts:
         warning,
         label,
         _no_gpu(),
-        envs.prefix(MODEL) is not None,
-        tuple(_models(ts, rows)),
+        frozenset(family for family in TRAINERS if envs.prefix(family) is not None),
+        tuple(models(ts, rows)),
     )
 
 
 def _no_gpu() -> str:
-    """The trainer uses NVIDIA GPUs only. Cellpose could train on a Mac's GPU too (in
+    """The trainers use NVIDIA GPUs only. Cellpose could train on a Mac's GPU too (in
     32 bits, unlike its default for running), but nobody has checked what it learns."""
-    if envs.processor_only(MODEL):
-        return "Cellpose 4 gave wrong results on the graphics card of this computer."
+    if envs.processor_only("cellpose4"):
+        return "Models gave wrong results on the graphics card of this computer."
     if envs.has_nvidia():
         return ""
     if sys.platform == "darwin":
-        return "Cellpose 4 does not train on the graphics chip of a Mac here."
+        return "Training does not use the graphics chip of a Mac."
     return "This computer has no NVIDIA graphics card."
 
 
@@ -187,11 +207,24 @@ def _test_warning(rows: Sequence[Row], test: int) -> tuple[str, tuple[str, ...]]
     return text, ids
 
 
+def family_of(info: ModelInfo) -> str:
+    """Which model it is a trained version of, as the app calls them; "" for one the app
+    cannot run."""
+    trained = info.record["training"]
+    major = str(trained["version"]).partition(".")[0]
+    for family in TRAINERS:
+        if trained["trainer"] == TRAINERS[family] and (
+            family == "microsam" or family.endswith(major)
+        ):
+            return family
+    return ""
+
+
 def folder_of_models(ts: Any) -> Path:
     return ts.bundle_dir / "models"
 
 
-def _models(ts: Any, rows: Sequence[Row]) -> list[Model]:
+def models(ts: Any, rows: Sequence[Row]) -> list[Model]:
     """The set's models, newest first: those on OMERO and those only on this computer
     (trained here, and not attached because the connection was lost)."""
     here = {m.digest: m for m in model_files.local_models(folder_of_models(ts))}
@@ -205,6 +238,7 @@ def _models(ts: Any, rows: Sequence[Row]) -> list[Model]:
         try:
             changed = outdated(info, rows)
             advice(info, rows)  # reads what the page will show of it
+            about(info)
             mistakes_of(info)
         except (KeyError, TypeError, ValueError, AttributeError):
             logger.warning("The record of model %s is damaged", info.name)
@@ -222,7 +256,7 @@ def folder_here(ts: Any) -> Path:
     return default_export_dir(ref, ts.name, ts.home) / "training"
 
 
-def make_folder(ts: Any, folder: Path, name: str) -> int:
+def make_folder(ts: Any, folder: Path, name: str, recipe: Recipe) -> int:
     """Export the training set's labelled images into ``folder`` (new); how many the
     model learns from."""
     folder.mkdir(parents=True)
@@ -233,7 +267,7 @@ def make_folder(ts: Any, folder: Path, name: str) -> int:
         ts.bundle_dir if ts.is_local else ts.table_id,
         images,
         ts.conn,
-        apply_normalization=False,  # Cellpose does it, in training as in the app
+        apply_normalization=False,  # the models do it, in training as in the app
         home=ts.home,
     )
     # The export leaves its log file open, which on Windows stops the folder's removal.
@@ -241,7 +275,7 @@ def make_folder(ts: Any, folder: Path, name: str) -> int:
         handler.close()
     pairs = load_training_data(images).pairs("train")
     learn = sum(bool(np.any(imread(mask))) for _, mask in pairs)
-    manifest = {"name": name, "images": learn}
+    manifest = {"name": name, "images": learn, "recipe": asdict(recipe)}
     (folder / MANIFEST).write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     return learn
 
@@ -250,13 +284,20 @@ def _manifest(folder: Path) -> dict[str, Any]:
     return json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
 
 
+def recipe_of(folder: Path) -> Recipe:
+    return Recipe(**_manifest(folder)["recipe"])
+
+
 def arguments(folder: Path) -> list[str]:
     """For Python, to train on the images in ``folder``."""
+    recipe = recipe_of(folder)
+    start = recipe.settings["own_model"] or recipe.settings["variant"]
     return [
         *("-m", "omero_annotate_ai.cli", "train", str(folder / IMAGES)),
-        *("--trainer", "cellpose", "--output", str(folder / RESULT)),
+        *("--trainer", TRAINERS[recipe.family], "--output", str(folder / RESULT)),
         *("--set", "model_name=model"),
-        *("--set", f"pretrained_model={SETTINGS['variant']}"),
+        *("--set", f"pretrained_model={start}"),
+        *("--set", f"epochs={recipe.rounds or ROUNDS[recipe.family]}"),
     ]
 
 
@@ -303,9 +344,10 @@ def score(folder: Path, workers: ModelWorkers, told: Told) -> Tested:
     data = load_training_data(folder / IMAGES)
     tests = data.pairs("test")
     learned = [pair for pair in data.pairs("train") if np.any(imread(pair[1]))]
+    recipe = recipe_of(folder)
     path = str(result(folder)["model_path"])
     todo = [
-        ("untrained", "", tests),
+        ("untrained", recipe.settings["own_model"], tests),
         ("trained", path, tests),
         ("learned", path, learned[:LEARNED]),
     ]
@@ -315,11 +357,11 @@ def score(folder: Path, workers: ModelWorkers, told: Told) -> Tested:
     wrong: Wrong = {}
     kept: dict[str, np.ndarray] = {}
     for name, path, pairs in todo:
-        settings = {**SETTINGS, "own_model": path}
+        settings = {**recipe.settings, "own_model": path}
         scores[name] = {}
         for image, mask in pairs:
             told("Testing the model", done, total)
-            found = workers.propose(MODEL, imread(image), settings)
+            found = workers.propose(recipe.family, imread(image), settings)
             truth = imread(mask)
             scores[name][image.stem] = match_objects(truth, found)
             if name == "trained":
@@ -327,7 +369,7 @@ def score(folder: Path, workers: ModelWorkers, told: Told) -> Tested:
                 kept[image.stem] = found
             done += 1
         if name == "trained":
-            made_with = workers.made_with(MODEL, settings)
+            made_with = workers.made_with(recipe.family, settings)
     return Tested(scores, wrong, kept, made_with)
 
 
@@ -394,7 +436,7 @@ def keep(ts: Any, folder: Path, tested: Tested) -> ModelInfo:
         scores["trained"],
         scores_untrained=scores["untrained"],
         scores_learned=scores["learned"],
-        scored_with=SETTINGS,
+        scored_with={**recipe_of(folder).settings, "own_model": ""},
         scored_by=tested.made_with,
         found=tested.found,
         mistakes=tested.wrong,
@@ -426,6 +468,17 @@ def as_score(counts: Mapping[str, int]) -> Score:
 def untrained(info: ModelInfo) -> dict[str, int] | None:
     """The score of the model the training started from."""
     return info.record.get("scoring", {}).get("untrained")
+
+
+def about(info: ModelInfo) -> str:
+    """Of what a model was made, for its tooltip."""
+    made = info.record["training"]
+    start, rounds = (made["params"].get(k) for k in ("pretrained_model", "epochs"))
+    name = envs.NAMES.get(family_of(info), str(made["trainer"]))
+    return (
+        f"{name}, from {start}, trained for {rounds} rounds on "
+        f"{count(info.trained_on, 'image')}, {info.created[:10]}"
+    )
 
 
 def sentence(info: ModelInfo) -> str:
@@ -538,23 +591,23 @@ def lasting(seconds: float) -> str:
 
 
 class Reading:
-    """How far a training is, from the lines Cellpose prints.
+    """How far a training is, from the lines Cellpose or micro-SAM prints.
 
-    It goes over the images many times and reports only now and then. The first report
-    counts what it took to start, so the time left is known from the second one on.
-    ``after`` is how many trainings of as many steps follow this one.
+    Cellpose goes over the images many times and reports only now and then. The first
+    report counts what it took to start, so the time left is known from the second on.
     """
 
-    def __init__(self, after: int = 0) -> None:
+    def __init__(self) -> None:
         self.done = 0
         self.rounds = 0
-        self.words = "Cellpose is starting"
-        self.slow = False
-        """It runs on the processor, not on the graphics card."""
+        self.words = "The training is starting"
         self.left: float | None = None
-        """Seconds until the last training is done, counted from the last report."""
-        self._after = after
+        """Seconds until the training is done, counted from the last report."""
+        self.errors: list[tuple[int, float | None, float | None]] = []
+        """After how many rounds, how wrong the model is on the images it learns from,
+        and on those that check it; micro-SAM tells only the last."""
         self._first: tuple[int, float] | None = None
+        self._epoch = 0
 
     def line(self, text: str) -> None:
         if found := re.search(r"(\d+)%\|.*B/s", text):
@@ -566,11 +619,30 @@ class Reading:
             done, at = int(found[1]) + 1, float(found[2])
             self.done = done
             self.words = f"{100 * done // max(self.rounds, 1)}% done"
+            losses = [
+                float(v) for v in re.findall(r"(?:train|test)_loss=([\d.]+)", text)
+            ]
+            self.errors.append(
+                (done, losses[0], losses[1] if any(losses[1:]) else None)
+            )
             if self._first is None:
                 self._first = done, at
             elif done > self._first[0]:
                 pace = (at - self._first[1]) / (done - self._first[0])
-                rounds = self.rounds - done + self._after * self.rounds
-                self.left = pace * rounds
-        elif re.search(r"Cellpose training .* on cpu,", text):
-            self.slow = True
+                self.left = pace * (self.rounds - done)
+        elif text.startswith("Epoch "):
+            self._micro_sam(text)
+
+    def _micro_sam(self, text: str) -> None:
+        """Its progress bar: steps done of all, and the time that took and is left."""
+        if found := re.search(r"(\d+)/(\d+) \[[\d:]+<([\d:]+)", text):
+            self.done, self.rounds = int(found[1]), int(found[2])
+            self.words = f"{100 * self.done // max(self.rounds, 1)}% done"
+            seconds = 0
+            for part in found[3].split(":"):
+                seconds = 60 * seconds + int(part)
+            self.left = seconds
+        found = re.match(r"Epoch (\d+): .*current metric: ([\d.]+)", text)
+        if found and int(found[1]) > self._epoch:
+            self._epoch = int(found[1])
+            self.errors.append((self._epoch, None, float(found[2])))

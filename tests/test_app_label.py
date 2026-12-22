@@ -19,6 +19,7 @@ from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
 from omero_annotate_ai.bundle import Accepted, mask_path, write_mask  # noqa: E402
 from omero_annotate_ai.errors import SessionEnded  # noqa: E402
+from omero_annotate_ai.omero import model_files  # noqa: E402
 from tests.fakes import annotate, create_set, omero_set, reopen  # noqa: E402
 
 pytestmark = pytest.mark.napari
@@ -53,6 +54,7 @@ class Models:
         self.gates: dict[str, threading.Event] = {}  # a call waits for its gate
         self.fails: dict[str, list[Exception]] = {}  # raised by the next calls
         self.starting = ""
+        self.prompts: list = []
 
     def available(self, model: str) -> bool:
         return model in self.installed
@@ -70,9 +72,16 @@ class Models:
     def outline(self, key, prompt) -> np.ndarray:
         self._call("outline")
         labels = truth(self.images[key])
-        y, x, _ = prompt.points[0]
-        number = labels[int(y), int(x)]
-        return (labels == number) if number else np.zeros(SHAPE, bool)
+        self.prompts.append(prompt)
+        if prompt.box is not None:
+            y0, x0, y1, x1 = prompt.box
+            wanted = {labels[int(y0 + y1) // 2, int(x0 + x1) // 2]}
+        else:
+            wanted = set()
+        for y, x, belongs in prompt.points:
+            number = labels[int(y), int(x)]
+            wanted = wanted | {number} if belongs else wanted - {number}
+        return np.isin(labels, list(wanted - {0}))
 
     def propose(self, model, pixels, params) -> np.ndarray:
         self._call("propose")
@@ -161,8 +170,9 @@ class Somebody:
 
 
 @pytest.fixture
-def lab(tmp_path):
+def lab(tmp_path, monkeypatch):
     """Makes a training set: ``lab(n_images=4, local=False, context=False)``."""
+    monkeypatch.setattr(model_files, "list_models", lambda *_: [])
 
     def make(n_images=4, local=False, context=False):
         config, source, omero = omero_set(tmp_path, n_images=n_images)
@@ -547,8 +557,7 @@ class TestModels:
         ts = lab()
         me = start(ts)
         chosen = me.step.model_panel.model
-        chosen.setCurrentIndex(chosen.findData("stardist"))
-        assert me.step.find.text() == "Run StarDist"
+        chosen.setCurrentIndex(chosen.findText("StarDist"))
         me.step.find_objects()
         me.until(lambda: me.count == 12)
         me.panel.viewer.labels.undo()
@@ -633,6 +642,55 @@ class TestModels:
         assert not me.step.click.isChecked()
         me.step.click.click()
         assert me.panel.viewer.labels.mode == "pan_zoom"
+
+    def test_a_box_and_points_that_correct_it(self, start, lab, models):
+        me = start(lab())
+        me.step.box.click()
+        y, x = CENTRES[0]
+        me.step.box_around((y - 4, x - 4, y + 4, x + 4))
+        me.until(lambda: me.count == 1)
+        assert np.array_equal(me.labels > 0, me.truth == 1)
+        layers = me.panel.viewer.napari.layers
+        assert len(layers["Box"].data) == 1
+        me.step.refine(CENTRES[1], belongs=True)
+        me.until(lambda: np.array_equal(me.labels == 1, np.isin(me.truth, (1, 2))))
+        me.step.refine(CENTRES[1], belongs=False)
+        me.until(lambda: np.array_equal(me.labels > 0, me.truth == 1))
+        assert [p[2] for p in models.prompts[-1].points] == [True, False]
+        assert len(layers["Points"].data) == 2 and me.count == 1
+        me.panel.viewer.labels.undo()
+        assert np.array_equal(me.labels > 0, np.isin(me.truth, (1, 2)))
+
+    def test_a_drawn_label_can_be_corrected_with_a_click(self, start, lab, models):
+        me = start(lab())
+        me.step.refine(CENTRES[1], belongs=True)
+        assert "Click on the label" in me.says and not models.prompts
+        me.draw(1)
+        me.click(1)
+        me.step.refine(CENTRES[1], belongs=True)
+        me.until(lambda: np.array_equal(me.labels > 0, np.isin(me.truth, (1, 2))))
+        assert models.prompts[-1].box is not None
+
+    def test_models_are_compared_before_one_is_used(self, start, lab):
+        me = start(lab())
+        me.draw(1, 2)
+        me.step.compare_button.click()
+        compare = me.step.compare
+        assert me.step.list.isHidden() and me.step.find.isHidden()
+        items = [compare.list.topLevelItem(i) for i in range(3)]
+        compare.run.click()
+        me.until(lambda: all(i.text(1) == "12" for i in items))
+        assert [(i.text(2), i.text(3)) for i in items] == 3 * [("2 of 2", "10")]
+        assert me.count == 2  # only shown
+        compare.list.setCurrentItem(items[2])
+        layers = me.panel.viewer.napari.layers
+        shown = [x.name for x in layers if x.metadata.get("found") and x.visible]
+        assert shown == [items[2].text(0)]
+        compare.take.click()
+        assert me.count == 12 and me.step.compare is None
+        assert not [x for x in layers if x.metadata.get("found")]
+        assert me.step.model_panel.model.currentText() == shown[0]
+        assert not me.step.find.isHidden() and not me.step.list.isHidden()
 
 
 class TestOmeroGoesAway:

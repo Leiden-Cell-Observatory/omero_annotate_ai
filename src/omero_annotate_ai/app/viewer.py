@@ -8,11 +8,11 @@ does to the labels goes through the Labels layer, whose own undo takes it back.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
-from napari.layers import Image, Labels
+from napari.layers import Image, Labels, Points, Shapes
 from qtpy.QtCore import QTimer
 from skimage.measure import label as connected
 from skimage.measure import regionprops
@@ -22,6 +22,10 @@ from ..rows import Row
 from ..sources import read_unit
 
 IMAGE, LABELS = "Image", "Labels"
+POINTS, BOX = "Points", "Box"
+"""What micro-SAM was shown of the object that is selected."""
+FOUND = ("cyan", "yellow", "magenta", "orange", "lime", "red", "white")
+"""The outlines of the models that are compared."""
 SPECK = 0.1
 """A separate piece of a label smaller than this share of its largest piece is a slip of
 the brush, not another object."""
@@ -57,9 +61,11 @@ class Viewer:
         wanted = {channel[0]: pixels, **(context or {})}
         extra = others or {}
         mine = (LABELS,) if editable or labels is not None else ()
+        self.show_prompt()
+        self.clear_found()
         for layer in list(self.napari.layers):
             ours = layer.metadata.get("omero_annotate")
-            if ours and layer.name not in (*wanted, *extra, *mine):
+            if ours and layer.name not in (*wanted, *extra, *mine, POINTS, BOX):
                 self._remove(layer)
         for name, plane in reversed(wanted.items()):  # the labelled channel on top
             colormap = channel[1] if name == channel[0] else (colormaps or {}).get(name)
@@ -81,6 +87,67 @@ class Viewer:
                 self._remove(layer)
         self.labels = None
 
+    # --- what is shown on top, for a while --------------------------------------------
+
+    def show_prompt(
+        self,
+        points: Sequence[tuple[float, float, bool]] = (),
+        box: Sequence[float] | None = None,
+    ) -> None:
+        """The points (green: belongs to the object, red: does not) and the box
+        micro-SAM was given."""
+        rectangle = [] if box is None else [np.reshape(box, (2, 2))]
+        layer = self._ours(POINTS)
+        if layer is not None or points:
+            places = np.array([p[:2] for p in points], float).reshape(-1, 2)
+            if layer is None:
+                layer = self._add_on_top(Points(places, name=POINTS, size=6))
+            layer.data = places
+            layer.face_color = ["lime" if p[2] else "red" for p in points] or "lime"
+            layer.selected_data = set()
+        layer = self._ours(BOX)
+        if layer is not None or rectangle:
+            if layer is None:
+                layer = self._add_on_top(Shapes(ndim=2, name=BOX))
+            layer.data = []
+            if rectangle:
+                layer.add_rectangles(
+                    rectangle, edge_color="lime", face_color="transparent", edge_width=1
+                )
+
+    def show_found(self, name: str, labels: np.ndarray) -> None:
+        """The outlines a model found, on top of the labels."""
+        self._drop(name)
+        used = {x.metadata.get("found") for x in self.napari.layers}
+        colour = next((c for c in FOUND if c not in used), FOUND[0])
+        layer = Labels(labels, name=name, colormap={None: colour, 0: "transparent"})
+        layer.contour, layer.opacity, layer.editable = 2, 1, False
+        layer.metadata["found"] = colour
+        self._add_on_top(layer)
+
+    def only_found(self, name: str) -> None:
+        """Hide what the other models found."""
+        for layer in self.napari.layers:
+            if layer.metadata.get("found"):
+                layer.visible = layer.name == name
+
+    def clear_found(self) -> None:
+        for layer in [x for x in self.napari.layers if x.metadata.get("found")]:
+            self._remove(layer)
+
+    def _drop(self, name: str) -> None:
+        layer = self._ours(name)
+        if layer is not None:
+            self._remove(layer)
+
+    def _add_on_top(self, layer: Any) -> Any:
+        """The labels stay the layer the tools work on."""
+        layer.metadata["omero_annotate"] = True
+        self.napari.layers.append(layer)
+        if self.labels in self.napari.layers:
+            self.napari.layers.selection.active = self.labels
+        return layer
+
     def _remove(self, layer: Any) -> None:
         self._removing = True
         try:
@@ -93,6 +160,8 @@ class Viewer:
         layer that is not on screen would be saved all the same."""
         layer, index = event.value, event.index
         if self._removing or not layer.metadata.get("omero_annotate"):
+            return
+        if layer.name in (POINTS, BOX) or layer.metadata.get("found"):
             return
 
         def put_back() -> None:
@@ -159,19 +228,49 @@ class Viewer:
 # --- Labels -------------------------------------------------------------------------------
 
 
-def add_object(layer: Labels, mask: np.ndarray, at: tuple[int, int]) -> int:
-    """Add what a model outlined at pixel ``at`` as a new label, where there is none yet;
-    its number, or 0 when there is nothing. One piece: a model also leaves specks."""
+def add_object(
+    layer: Labels, mask: np.ndarray, at: tuple[int, int] | None = None
+) -> int:
+    """Add what a model outlined as a new label, where there is none yet; its number, or
+    0 when there is nothing. One piece, as a model also leaves specks: the one at pixel
+    ``at``, else the largest."""
     labels = np.asarray(layer.data)
-    free = mask.astype(bool) & (labels == 0)
-    if not free[at]:
+    pieces = np.asarray(connected(mask.astype(bool) & (labels == 0), connectivity=1))
+    chosen = int(pieces[at]) if at else _largest(pieces)
+    if not chosen:
         return 0
-    pieces = np.asarray(connected(free, connectivity=1))
-    index = np.nonzero(pieces == pieces[at[0], at[1]])
+    piece = pieces == chosen
     number = int(labels.max()) + 1
-    layer.data_setitem(index, number)
+    layer.data_setitem(np.nonzero(piece), number)
     layer.selected_label = number
     return number
+
+
+def change_object(
+    layer: Labels, number: int, mask: np.ndarray, inside: Sequence[tuple[int, int]]
+) -> None:
+    """Replace label ``number`` by a better outline, in one step for undo: the piece
+    that covers most of the label, and those at the pixels ``inside``. Other labels stay
+    as they are."""
+    labels = np.asarray(layer.data)
+    own = labels == number
+    pieces = np.asarray(
+        connected(mask.astype(bool) & (own | (labels == 0)), connectivity=1)
+    )
+    chosen = {int(pieces[at]) for at in inside} | {_largest(pieces[own])}
+    piece = np.isin(pieces, list(chosen - {0}))
+    if piece.any():
+        index = np.nonzero(own | piece)
+        layer.data_setitem(
+            index, np.where(piece[index], number, 0).astype(labels.dtype)
+        )
+
+
+def _largest(pieces: np.ndarray) -> int:
+    """The number of the largest piece; 0 for none."""
+    sizes = np.bincount(pieces.ravel(), minlength=1)
+    sizes[0] = 0
+    return int(sizes.argmax())
 
 
 def add_found(layer: Labels, found: np.ndarray) -> list[int]:

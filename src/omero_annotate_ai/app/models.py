@@ -1,4 +1,5 @@
-"""Model processes: micro-SAM for clicks, Cellpose and StarDist for proposals.
+"""Model processes: micro-SAM for clicks, boxes and whole images, Cellpose and StarDist
+for whole images.
 
 Each model family runs in its own process and Python environment (see
 :mod:`omero_annotate_ai.app.envs`) through Appose: they cannot share one environment,
@@ -75,6 +76,10 @@ PARAMS: dict[str, dict[str, Any]] = {
         "pmin": (1.0, 0.0, 100.0),
         "pmax": (99.8, 0.0, 100.0),
     },
+    "microsam": {
+        "variant": [DEFAULT_SAM, "hvit_s_cells", "hvit_b_cells", "hvit_l_cells"],
+        "own_model": "file",
+    },
 }
 
 
@@ -150,17 +155,51 @@ from micro_sam.v2.util import (
     get_sam2_model, get_sam2_image_predictor, precompute_image_embeddings,
     set_precomputed,
 )
+from micro_sam.v2.automatic_segmentation import automatic_instance_segmentation
+from micro_sam.v2.instance_segmentation import (
+    get_decoder, get_instance_segmentation_generator,
+)
 from micro_sam.v2.prompt_based_segmentation import promptable_segmentation_2d
 
 device = str(get_device()) if gpu else "cpu"
-predictors = {}
+loaded = OrderedDict()  # model -> [predictor, what finds all objects]
 embeddings = OrderedDict()  # key of a tile -> (model type, predictor, embedding)
 
-def predictor_for(model_type):
-    if model_type not in predictors:
-        model = get_sam2_model(model_type=model_type, device=device)
-        predictors[model_type] = get_sam2_image_predictor(model)
-    return predictors[model_type]
+def load(model):  # its name, or the file of a model somebody trained
+    if model in loaded:
+        loaded.move_to_end(model)
+        return loaded[model]
+    own = model if os.path.isfile(model) else None
+    if own:  # it may come from anybody, and micro-SAM would run code in it: refuse that
+        torch.load(own, map_location="cpu", weights_only=True)
+    sam = get_sam2_model(
+        **({"checkpoint_path": own} if own else {"model_type": model}), device=device
+    )
+    loaded[model] = [get_sam2_image_predictor(sam), None]
+    while len(loaded) > 2:
+        old, _ = loaded.popitem(last=False)
+        for key in [k for k, kept in embeddings.items() if kept[0] == old]:
+            del embeddings[key]
+    return loaded[model]
+
+def predictor_for(model):
+    return load(model)[0]
+
+def find_all(model, pixels):
+    entry = load(model)
+    sam = entry[0].model
+    if entry[1] is None:
+        decoder = get_decoder(
+            sam.model_type, checkpoint=model if os.path.isfile(model) else None,
+            device=device, encoder=sam.image_encoder,
+        )
+        entry[1] = get_instance_segmentation_generator(
+            model=sam, decoder=decoder, is_tiled=False, segmentation_mode="ais",
+            device=device,
+        )
+    return automatic_instance_segmentation(
+        entry[0], entry[1], pixels, ndim=2, verbose=False, device=device
+    )
 
 def embed(key, pixels, path, model_type, keep):
     if key in embeddings:
@@ -200,7 +239,7 @@ def outline(key, points, labels, box, out):
     mask = promptable_segmentation_2d(predictor, **kwargs)
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
 
-task.export(embed=embed, outline=outline)
+task.export(embed=embed, outline=outline, find_all=find_all)
 task.outputs["device"] = device
 """
 )
@@ -280,6 +319,11 @@ task.outputs["device"] = "cuda" if tf.config.get_visible_devices("GPU") else "cp
 }
 
 RUN = {
+    "microsam": """
+masks = find_all(own_model or variant, image.ndarray().copy())
+labels.ndarray()[:] = masks
+task.outputs["n"] = int(masks.max())
+""",
     "cellpose4": """
 masks = get(variant, own_model).eval(
     image.ndarray(), diameter=diameter or None,
@@ -314,7 +358,7 @@ import torch
 from importlib.metadata import version
 from micro_sam.v2.util import _get_registry_checkpoint, autocast_dtype
 task.outputs["version"] = version("micro_sam")
-task.outputs["weights"] = str(_get_registry_checkpoint(variant))
+task.outputs["weights"] = own_model or str(_get_registry_checkpoint(variant))
 task.outputs["dtype"] = str(autocast_dtype(device) or torch.float32)
 """,
     "cellpose4": """
@@ -361,8 +405,13 @@ class Scripts:
 SCRIPTS: dict[str, Scripts] = {
     "microsam": Scripts(
         MICROSAM_LOAD,
-        {"embed": MICROSAM_EMBED, "outline": MICROSAM_OUTLINE},
-        "numpy, micro_sam.v2.util, micro_sam.v2.prompt_based_segmentation",
+        {
+            "embed": MICROSAM_EMBED,
+            "outline": MICROSAM_OUTLINE,
+            "run": RUN["microsam"],
+        },
+        "numpy, micro_sam.v2.util, micro_sam.v2.automatic_segmentation, "
+        "micro_sam.v2.prompt_based_segmentation",
     ),
     **{
         model: Scripts(LOAD[model], {"run": RUN[model]}, f"numpy, {package}.models")
@@ -594,7 +643,8 @@ class ModelWorkers:
         tile: int = 0,
     ) -> None:
         """Have micro-SAM read one tile of 2D image ``key`` for clicks: compute its
-        embedding, or load it from the folder ``path``. A key stands for one image; its
+        embedding, or load it from the folder ``path``. ``model`` is a name of micro-SAM's
+        or the file of an own model. A key stands for one image; its
         folder is another one in another session, and that of an ended one is gone."""
         if pixels.ndim != 2:
             raise ModelError(f"micro-SAM needs one plane here, not {pixels.ndim}D data")
@@ -682,7 +732,7 @@ class ModelWorkers:
     def propose(
         self, model: str, pixels: np.ndarray, params: Mapping[str, Any]
     ) -> np.ndarray:
-        """Run a whole-image model (Cellpose, StarDist) on a 2D image; uint32 labels."""
+        """Let a model label all objects in a 2D image; uint32 labels."""
         import appose
 
         if pixels.ndim != 2:
