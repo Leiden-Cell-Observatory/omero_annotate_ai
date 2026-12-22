@@ -20,7 +20,7 @@ from qtpy.QtGui import QKeySequence
 from qtpy.QtWidgets import QMenu
 
 from .annotate_view import KEYS, AnnotateView
-from .asking import Asking, part_of
+from .asking import Asking
 from .canvas import Tool
 from .loop import Shown
 from .model_choice import ModelChoice, ModelPanel, keep, recall, remember, remembered
@@ -38,6 +38,8 @@ if TYPE_CHECKING:
 HOVER_MS = 40
 """micro-SAM is asked for the outline under the mouse at most this often."""
 HOW_TO_ADD = "To add {}, open Models on the start page."
+WHOLE = 0.8
+"""An outline of more than this share of an object is that object, not a part of it."""
 NO_SAM = f"Use the brush. {HOW_TO_ADD.format('outlines on a click')}"
 
 
@@ -179,8 +181,10 @@ class Outlining(AnnotateView):
         if self._accept_waits:
             clicks = "your click is" if owed == 1 else f"your {owed} clicks are"
             text = f"Accepted as soon as {clicks} answered"
-        elif self._asked or self._note:
-            text = self._asked or self._note
+        elif self._asked:
+            text = self._asked
+        elif self._note and not self.asking.starts_again:
+            text = self._note
         elif self._proposing and self.choice is not None:
             text = f"{self.choice.name} is looking for objects"
         else:
@@ -422,39 +426,30 @@ class Outlining(AnnotateView):
         )
 
     def _cut(self, object_id: int, at: tuple[int, int]) -> None:
-        image = self.image
-        assert image is not None
         if not self.asking.can_click:
             self._say(NO_SAM)
             return
-        one, asking = self.objects.labels == object_id, self.asking
 
-        def cut(part: np.ndarray | None) -> None:
-            if part is None:
+        def cut(mask: np.ndarray) -> None:
+            # Of two cells in one outline micro-SAM finds the one that was clicked. On
+            # a single cell it finds that cell: cutting would delete it.
+            whole = self.objects.labels == object_id
+            if np.count_nonzero(mask & whole) > WHOLE * np.count_nonzero(whole):
                 self._say("This looks like one object. The eraser takes a part off")
             else:
-                self.objects.cut(object_id, part)
+                self.objects.cut(object_id, mask)
                 self._changed()
 
-        self._promise(
-            _point(at),
-            cut,
-            lambda: part_of(one, at, lambda p: asking.outline(image, p)),
-        )
+        self._promise(_point(at), cut)
 
-    def _promise(
-        self,
-        prompt: Prompt,
-        use: Callable[[Any], None],
-        fn: Callable[[], Any] | None = None,
-    ) -> None:
-        def answered(value: Any) -> None:
-            use(value)
+    def _promise(self, prompt: Prompt, use: Callable[[np.ndarray], None]) -> None:
+        def answered(mask: np.ndarray) -> None:
+            use(mask)
             if self._accept_waits and not self.asking.owed:
                 self._accept_waits = False
                 self.accept()
 
-        self.asking.promise(prompt, answered, fn)
+        self.asking.promise(prompt, answered)
 
     def _keep(self, mask: np.ndarray | None) -> None:
         if mask is None:

@@ -26,7 +26,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-import cv2
 import numpy as np
 from qtpy.QtCore import QObject, QTimer, Signal
 
@@ -128,6 +127,8 @@ class Asking(QObject):
         self._newest = self.mouse = None
         self._failures, self._stopped = 0, False
         self._shown_at = time.monotonic()
+        if image is not None and self._tiles(image):
+            self._rest.start()  # the first click comes soon: nothing long before it
         self.go_on()
 
     def close(self) -> None:
@@ -165,16 +166,14 @@ class Asking(QObject):
         self._times.append(time.monotonic() - started)
         return mask
 
-    def promise(
-        self, prompt: Prompt, use: Done, fn: Callable[[], Any] | None = None
-    ) -> None:
-        """Hand the outline for ``prompt`` (or what ``fn`` makes of it) to ``use``,
-        whatever the mouse does meanwhile."""
+    def promise(self, prompt: Prompt, use: Done) -> None:
+        """Hand the outline for ``prompt`` to ``use``, whatever the mouse does
+        meanwhile."""
         image = self._image
         assert image is not None
-        fn = fn or (lambda: self.outline(image, prompt))
+        tile = prompt.tile(image.pixels.shape)
         self._newest = None
-        self._promises.append(_Question(fn, use, prompt.tile(image.pixels.shape)))
+        self._promises.append(_Question(lambda: self.outline(image, prompt), use, tile))
         self._asked()
 
     def look(self, prompt: Prompt, show: Done) -> None:
@@ -285,6 +284,7 @@ class Asking(QObject):
 
         def done(value: Any) -> None:
             if waits() and image is self._image:
+                self._be_quiet()  # the next click comes soon
                 question.done(value)
 
         def failed(exc: BaseException) -> None:
@@ -388,6 +388,11 @@ class Asking(QObject):
         read = self._tiles(self._image)
         return sum(tile.number in read for tile in seen), len(seen)
 
+    @property
+    def starts_again(self) -> bool:
+        """Whether micro-SAM's process ended and is on its way back."""
+        return self._models.starting == "microsam" and any(self._read.values())
+
     def words(self) -> str:
         """What the user should know about clicking right now, often nothing."""
         image = self._image
@@ -395,7 +400,7 @@ class Asking(QObject):
             return ""
         owed = self.owed
         what = "Your click is" if owed == 1 else f"Your {owed} clicks are"
-        if self._models.starting == "microsam" and any(self._read.values()):
+        if self.starts_again:
             text = "micro-SAM stopped and is starting again. Your outlines are kept"
             return f"{text}. {what} answered then" if owed else text
         ready, of = self.progress
@@ -416,24 +421,3 @@ class Asking(QObject):
         if owed and self._reading is not None:
             return f"micro-SAM is reading ahead. {what} answered right after"
         return ""
-
-
-def part_of(
-    one: np.ndarray, at: tuple[int, int], outline: Callable[[Prompt], np.ndarray]
-) -> np.ndarray | None:
-    """The part of object ``one`` that Alt-click at ``at`` cuts out; None: it is one.
-
-    micro-SAM outlines what is at that place, which is right when two objects were kept
-    as one. When that is all of the object, it is asked for the rest instead: the
-    object as seen from the point furthest from here, without this place.
-    """
-    part = outline(Prompt(((*at, True),))) & one
-    if part[at] and part.sum() < 0.8 * one.sum():
-        return part
-    # Deep inside the object as well as far away: a point on its edge says little.
-    depth = cv2.distanceTransform(one.view(np.uint8), cv2.DIST_L2, 3)
-    ys, xs = np.nonzero(one)
-    best = np.argmax(depth[ys, xs] * np.hypot(ys - at[0], xs - at[1]))
-    middle = int(ys[best]), int(xs[best])
-    rest = outline(Prompt(((*middle, True), (*at, False))))
-    return None if rest[at] or not rest[middle] else one & ~rest

@@ -89,6 +89,7 @@ class AnnotatePage(Outlining):
             part.show()
         self._enable(True)
         self.name.setText(", ".join(filter(None, (image.well, image.condition))))
+        self.name.setVisible(bool(self.name.text()))  # no plate, no gap
         self.file.setText(image.name)
         self.asking.next_up = self.loop.next_up()
         self._show_image(image, objects, self._at.get(key))

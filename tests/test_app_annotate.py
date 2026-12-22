@@ -895,6 +895,7 @@ class TestWhatGoesWrong:
         me.wait_ready()
         models.fails["outline"] = [ModelError("micro-SAM stopped.", "killed")]
         models.starting = "microsam"
+        me.page._say("Brush 12 pixels")
         me.click(81, 90)
         assert "starting again" in me.says and "outlines are kept" in me.says
         me.until(lambda: me.count == 1)
@@ -1014,8 +1015,7 @@ class TestLargeImages:
         models.gates["embed"].set()
         me.until(lambda: me.count == 1)
         assert models.tiles[1] == 14 and me.page.objects.at(1400, 2050)
-        me.until(lambda: len(set(models.tiles)) == 15)
-        assert me.says == ""
+        me.until(lambda: len(set(models.tiles)) == 15 and me.says == "")
 
     def test_nothing_is_said_when_the_view_is_ready(self, start, large_set):
         models = LargeModels("microsam")

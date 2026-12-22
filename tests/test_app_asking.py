@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("pytestqt")
 
 from omero_annotate_ai.app import asking as module  # noqa: E402
-from omero_annotate_ai.app.asking import Asking, part_of  # noqa: E402
+from omero_annotate_ai.app.asking import Asking  # noqa: E402
 from omero_annotate_ai.app.loop import Shown  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, Prompt  # noqa: E402
 from omero_annotate_ai.app.objects import Objects  # noqa: E402
@@ -126,6 +126,33 @@ class TestOrder:
         assert set(clicks) == {(600, 600), (601, 600), (10, 1100)}
         assert clicks.index((600, 600)) < clicks.index((601, 600))
 
+    def test_an_image_that_is_read_already_waits_for_the_first_click(self, desk):
+        """Reading ahead would keep the model busy just then."""
+        desk.asking.next_up = shown("b", (100, 100))
+        desk.asking.show(shown("a", (100, 100)))
+        desk.until(lambda: bool(desk.asking._read.get("b")))
+        desk.asking._rest.setInterval(200)
+        desk.asking.next_up = shown("c", (100, 100))
+        desk.asking.show(shown("b", (100, 100)))
+        desk.wait(100)
+        assert len(desk.models.did) == 2
+        desk.until(lambda: desk.models.did[2:] == [("c", 0)])
+
+    def test_after_an_answer_the_next_click_need_not_wait(self, desk, monkeypatch):
+        """However long the click before had to wait for its tile."""
+        monkeypatch.setattr(module, "REST_MS", 300)
+        monkeypatch.setattr(module, "REST_MOST_MS", 300)
+        begin(desk)
+        desk.asking.promise(at(10, 1100), desk.answers.append)
+        desk.wait(50)
+        desk.models.gate.set()
+        desk.until(lambda: desk.answers == [10])
+        desk.wait(100)
+        assert desk.models.did[-1] == ("a", (10, 1100))  # no other tile yet
+        desk.asking.promise(at(11, 1100), desk.answers.append)
+        desk.until(lambda: desk.answers == [10, 11])
+        desk.until(lambda: len(desk.asking._read["a"]) == 9)
+
     def test_only_the_newest_look_is_asked(self, desk):
         desk.asking.show(shown("a", (100, 100)))
         desk.until(lambda: desk.asking.is_read((1, 1)))
@@ -236,31 +263,3 @@ class TestPace:
         desk.asking._times.extend(10 * [0.05])
         desk.asking._judge_pace()
         assert paced == [True, False]
-
-
-class TestPartOf:
-    """Alt-click: ``outline`` answers from a list."""
-
-    def cut(self, one, at, *answers):
-        answers = list(answers)
-        return part_of(one, at, lambda _: answers.pop(0))
-
-    def test_the_part_that_micro_sam_outlines_there(self):
-        both = np.zeros((20, 40), bool)
-        both[5:15, 5:35] = True
-        left = both.copy()
-        left[:, 20:] = False
-        assert np.array_equal(self.cut(both, (10, 10), left), left)
-
-    def test_the_part_that_is_not_the_other_object(self):
-        both = np.zeros((20, 40), bool)
-        both[5:15, 5:35] = True
-        right = both.copy()
-        right[:, :20] = False
-        assert np.array_equal(self.cut(both, (10, 10), both, right), both & ~right)
-
-    def test_a_single_object_stays(self):
-        one = np.zeros((20, 20), bool)
-        one[5:15, 5:15] = True
-        assert self.cut(one, (10, 10), one, one) is None
-        assert self.cut(one, (10, 10), one, np.zeros_like(one)) is None
