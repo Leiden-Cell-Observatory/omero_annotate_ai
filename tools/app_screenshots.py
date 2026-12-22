@@ -391,6 +391,126 @@ def train_broken(window: MainWindow) -> QWidget:
     return train(window, models=(Model(model, True, True, ""),))
 
 
+def _organoids(seed: int) -> tuple[Any, Any]:
+    """A made-up brightfield image of organoids, and their outlines."""
+    import cv2
+
+    rng = np.random.default_rng(seed)
+    image, truth = np.full((900, 1400), 9000, np.float32), np.zeros((900, 1400), "u4")
+    for i in range(12):
+        x = 170 + (i % 4) * 340 + int(rng.integers(-40, 40))
+        y = 150 + (i // 4) * 285 + int(rng.integers(-30, 30))
+        size, turn = rng.integers(62, 100, 2), int(rng.integers(0, 180))
+        for grey, scale in ((4600, 1.0), (7300, 0.9), (6700, 0.55)):
+            axes = tuple(int(v * scale) for v in size)
+            cv2.ellipse(image, (x, y), axes, turn, 0, 360, grey, -1, cv2.LINE_AA)
+        outline = truth.view(np.int32)
+        cv2.ellipse(outline, (x, y), tuple(map(int, size)), turn, 0, 360, i + 1, -1)
+    image = cv2.GaussianBlur(image, (0, 0), 1.5) + rng.normal(0, 90, image.shape)
+    return image.astype(np.uint16), truth
+
+
+class _MadeUpModels:
+    """Answers with the made-up outlines, at once."""
+
+    def __init__(self, truth: Any) -> None:
+        self.truth = truth
+
+    starting = ""
+
+    def available(self, model: str) -> bool:
+        return model in ("microsam", "cellpose4")
+
+    def embed(self, *_: Any) -> None: ...
+
+    def outline(self, key: str, prompt: Any) -> Any:
+        y, x, _ = prompt.points[0]
+        return self.truth == self.truth[int(y), int(x)]
+
+    def close(self) -> None: ...
+
+
+def _annotating(window: MainWindow, kept: tuple[int, ...]) -> Any:
+    """The annotate screen with these objects kept, once nothing more happens."""
+    ts = _made_up_set(window)
+    image, truth = _organoids(4)
+    for number in ts.image_source.arrays:
+        ts.image_source.arrays[number] = image[None, None, None]
+    window.models.close()
+    window.models = _MadeUpModels(truth)  # type: ignore[assignment]
+    window.show()
+    window.annotate(ts)
+    page: Any = window.page
+    page.busy_reason = lambda: ""  # so that closing the window asks nothing
+    _until(lambda: page.image is not None and len(set(page.asking.progress)) == 1)
+    for number in kept:
+        page._keep(truth == number)  # noqa: SLF001
+    _until(lambda: not page.suggest.expects(page.image.annotation_id, len(kept)))
+    QTest.qWait(500)
+    return page
+
+
+def _middle(mask: Any) -> tuple[float, float]:
+    ys, xs = mask.nonzero()
+    return float(int(ys.mean())), float(int(xs.mean()))
+
+
+def annotate(window: MainWindow) -> QWidget:
+    """Two objects kept, one of them selected, the mouse on a third."""
+    page = _annotating(window, (1, 6))
+    truth = page.window_.models.truth
+    page.canvas.clicked.emit(*_middle(truth == 1), False)
+    page.canvas.hovered.emit(*_middle(truth == 10))
+    QTest.qWait(300)
+    return window
+
+
+def annotate_suggested(window: MainWindow) -> QWidget:
+    """After three objects the others are suggested."""
+    _annotating(window, (1, 3, 6))
+    return window
+
+
+def annotate_places(window: MainWindow) -> QWidget:
+    """All but two objects outlined, and the first of those two looked at."""
+    page = _annotating(window, (1, 2, 3, 4, 5, 6, 7, 8, 9, 12))
+    page.escape()  # as if micro-SAM had not found them
+    _until(lambda: page.places.found)
+    page.rule = "Every organoid, also when it touches the edge. No debris."
+    page.places.next()
+    QTest.qWait(100)
+    return window
+
+
+def annotate_preparing(window: MainWindow) -> QWidget:
+    """An image of which part can be clicked already."""
+    page = _annotating(window, ())
+    page._say("Preparing what you see for clicking, 3 of 9 parts")  # noqa: SLF001
+    return window
+
+
+def annotate_empty(window: MainWindow) -> QWidget:
+    """Accept on an image without objects."""
+    _annotating(window, ()).accept()
+    return window
+
+
+def annotate_done(window: MainWindow) -> QWidget:
+    page = _annotating(window, ())
+    page._on_finished()  # noqa: SLF001
+    _until(page.step_button.isVisible)
+    return window
+
+
+def _panel(window: MainWindow, opened: str) -> QWidget:
+    """A panel of the annotate screen."""
+    page = _annotating(window, (1, 6))
+    getattr(page, opened)()
+    return next(
+        w for w in QApplication.topLevelWidgets() if w.isVisible() and w is not window
+    )
+
+
 def models(window: MainWindow) -> QWidget:
     from omero_annotate_ai.app.models_dialog import ModelsDialog
 
@@ -639,6 +759,15 @@ SHOTS: dict[str, Shot] = {
     "login": login,
     "account": account,
     "models": models,
+    "annotate": annotate,
+    "annotate-suggested": annotate_suggested,
+    "annotate-places": annotate_places,
+    "annotate-preparing": annotate_preparing,
+    "annotate-empty": annotate_empty,
+    "annotate-done": annotate_done,
+    "annotate-models": lambda window: _panel(window, "choose_model"),
+    "annotate-rule": lambda window: _panel(window, "open_rule"),
+    "annotate-keys": lambda window: _panel(window, "show_keys"),
     "overview": overview,
     "overview-look-only": lambda window: overview(window, look_only=True),
     "train-refused": train_refused,

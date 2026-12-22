@@ -17,6 +17,10 @@ Newest first. The full list of pull requests per version is on
 - **Train from the Jupyter training-data widget**: a **Train** box (trainer, epochs,
   model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
   micro-SAM, Cellpose or BiaPy on the export.
+- **Outline images in the desktop app.** Micro-SAM outlines what you point at, one click
+  keeps it; after three objects the others like them are suggested, and *F* keeps them all.
+  Large images are read part by part, what you see first. On request the app shows places
+  where the outlines contradict each other. `?` shows all keys.
 - **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
   computer. It is tested against the same model before training, with the same settings.
 - **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
