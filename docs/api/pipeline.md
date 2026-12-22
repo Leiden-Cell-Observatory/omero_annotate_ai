@@ -18,6 +18,11 @@ adding images, notes) is a method on it.
         - start_session
         - set_session_note
         - describe
+        - name_me
+        - share_notes
+        - candidates
+        - check_choice
+        - shared_dir
         - reconcile
         - prepare_external
         - collect_masks
@@ -61,6 +66,22 @@ adding images, notes) is a method on it.
         - write_ro_crate
         - write_croissant
         - write_bioimageio_dataset
+
+## How the images were chosen
+
+::: omero_annotate_ai.candidates
+    options:
+      members:
+        - Candidate
+        - check_choice
+        - check_folder
+        - ChoiceCheck
+
+## What leaves the lab
+
+::: omero_annotate_ai.sharing
+    options:
+      members: false
 
 ## Several computers (claims)
 

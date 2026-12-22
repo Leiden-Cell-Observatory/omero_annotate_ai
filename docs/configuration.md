@@ -74,7 +74,7 @@ A config (version 4) has two kinds of sections:
 |---|---|
 | Schema | `name`, `description`, `version`, `url`, `license`, `changes`, `previous_version`, `authors`, `keywords`, `links`, `ai_models_trained`, `study`, `source_dataset`, `methodology`, `classes`, `sampling`, `split`, `notes`, `extensions` |
 | Tool | `omero`, `zarr`, `source`, `storage`, `projection`, `training`, `normalization`, `ai_model`, `display`, `workflow` |
-| Written by omero-annotate-ai | `config_version`, `created`, `identity`, `omero_server`, `sessions` |
+| Written by omero-annotate-ai | `config_version`, `created`, `identity`, `omero_server`, `sessions`, `extensions.omero_annotate_ai` |
 
 `sampling` and `split` decide which units a set has, so they are fixed once the set
 exists. The other schema sections can be changed later with
@@ -338,7 +338,7 @@ split:
 ```
 
 The unit and rationale are added to the MIFA annotation method. Every export also
-writes a split report, `split-report.yaml`: `ts.write_ro_crate()` puts it in the set's
+writes a split report, `split-report.yaml`: `ts.write_ro_crate()` puts it in the shared
 folder and `save_bia_package` in the bundle. It lists per split the number of images,
 wells and conditions, the images and wells with annotations in more than one split,
 and the conditions that miss a split, followed by a summary in a few sentences. The
@@ -376,10 +376,12 @@ group.
 
 These sections describe your set for others and are used by the RO-Crate and the
 [BioImage Archive export](tutorials/bioimage-archive-export.md). They do not change how
-the run works.
+the run works. Change them later with `ts.describe(...)`, or in the desktop app with
+**For publication** at the top of a set. `license` has no default: exports for others stop
+until somebody chose one.
 
 ```yaml
-license: CC-BY-4.0                          # CC-BY-4.0 or CC0-1.0
+license: CC-BY-4.0                          # yours to choose: CC-BY-4.0 or CC0-1.0
 version: "1"
 url: https://doi.org/10.5281/zenodo.0000000   # where the set is published, once it is
 authors:
@@ -469,7 +471,10 @@ schema's models (`bioimage_annotation_schema.datamodel`).
 `config_version` (4), `created`, `split.seed` (if you left it empty), `identity` (the
 set's table ID or local ID), `omero_server` and `sessions` (who annotated when, annotate
 or review, how many units, and the session note) are written when a set is created and
-annotated.
+annotated. `extensions.omero_annotate_ai` is this package's own corner of the schema:
+`created_with` (version, commit and `planner`), `choices` (when images were chosen and how
+many were asked for), `images` (pixel size in µm and channel names) and `publish` (who chose
+to be named).
 
 `omero_server` says which OMERO server the images are on: the `host` the connection
 uses and the server's `database_uuid`, which stays the same if the server moves. The

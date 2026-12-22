@@ -112,8 +112,12 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
    `omero-annotate-ai train EXPORT_DIR --trainer ...` in a shell); `setup_training` /
    `run_training` are removed.
 7. Share: `ts.write_ro_crate()`, `ts.write_croissant()`, `ts.write_bioimageio_dataset()`
-   (need `description`, `authors`, `url`; bioimage.io also `keywords` and a DOI under
-   `study.publications`; `*NotReady` names what is missing); BIA: `prepare_bia_data_from_table` +
+   write a copy for others into `ts.shared_dir()` (never send `ts.bundle_dir`: login names,
+   paths). All need `license` (no default: ask the person, never choose it for them; app:
+   **For publication**). Annotators are numbered unless `ts.name_me(person)`; notes only
+   with `ts.share_notes(True)`. The last two also need `description`, `authors` and `url`,
+   bioimage.io also `keywords` and a DOI under `study.publications` (`*NotReady` names what
+   is missing). BIA: `prepare_bia_data_from_table` +
    `omero_annotate_ai.schema_export.save_bia_package`. Delete:
    `omero_functions.delete_training_set(conn, table_id)` (dry run by default).
 
@@ -155,7 +159,8 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
   copy is ignored. Local sets are opened by their folder path.
 - **Seed:** `split.seed` (generated and stored at `create` if empty) drives the split,
   random timepoints/z-slices and patch positions. Same seed + same image list = same
-  selection. Counts are split units (images, or wells with `split.unit: well`); too few
+  selection; `ts.check_choice()` proves it from `candidates.csv`, also after images were
+  added to the dataset. Counts are split units (images, or wells with `split.unit: well`); too few
   raises `SelectionError`. `extend` only raises counts and adds nothing with
   `segment_all: true`.
 - **micro-SAM needs a display and wants a GPU.** napari opens a desktop window (on remote
@@ -192,8 +197,9 @@ Extras: `notebooks` (ipywidgets, marimo), `microsam` (micro-sam>=2.0, napari), `
 - Cellpose masks saved as `_seg.npy` / `_cp_masks.png`, named by image name, or written
   to `annotation_output/`: only `external_output/{annotation_id}_mask.tif` is collected.
 - `validate_n: 0` then micro-SAM training: empty validation folder, training fails.
-- `save_bia_package` without study description, funding statement, keywords, a link and
-  `version`: raises `MifaNotReady`; fill them with `ts.describe(...)`.
+- `save_bia_package` without `license` raises `ConfigError`; without study description,
+  funding statement, keywords, a link and `version` it raises `MifaNotReady`; fill them
+  with `ts.describe(...)`.
 - `delete_training_set(conn, table_id)` without `dry_run=False` deletes nothing.
 - napari plugin for OME-Zarr data or 3D annotation: it makes and annotates 2D sets on
   OMERO images only.

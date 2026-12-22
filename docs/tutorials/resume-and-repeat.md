@@ -163,36 +163,66 @@ Notebook: [annotate from YAML (marimo)](https://github.com/Leiden-Cell-Observato
 ## Share or archive a set (RO-Crate)
 
 ```python
-ts.write_ro_crate()  # writes ro-crate-metadata.json into ts.bundle_dir
+ts.describe(license="CC-BY-4.0")  # or CC0-1.0; nobody chooses it for you
+ts.write_ro_crate()  # writes a copy for others into ts.shared_dir()
 ```
 
-It first writes the set as two
+Annotators are called "annotator 1", "annotator 2" and so on, unless a person chose to be
+named with `ts.name_me(...)` or in the app under **For publication**. Login names and paths
+on your computer or server never go into the copy, and session notes only after
+`ts.share_notes(True)`; what you typed yourself (descriptions, reasons, well conditions)
+goes in as you wrote it.
+
+The copy is a folder of its own with the images, the masks, `config.yaml`,
+`tracking_table.csv`, `candidates.csv` and the records of the trained models. The set is
+also written as two
 [Bioimage Annotation Schema](https://github.com/Leiden-Cell-Observatory/bioimage-annotation-schema)
 documents, `annotation-set.yaml` (the description, sessions and normalisation) and
 `annotation-records.csv` (one record per unit), both checked against the schema. The
-crate then describes the set's folder as an [RO-Crate](https://www.researchobject.org/ro-crate/)
+crate then describes the folder as an [RO-Crate](https://www.researchobject.org/ro-crate/)
 (1.1), the JSON-LD format repositories and workflow tools such as WorkflowHub and Galaxy
 read. It lists the config, the tracking table, every annotated image and mask with its
 pixel digest (and ISCC code with the `provenance` extra), the source images by URI
 (local OME-Zarr stores by name only, never their path), and every session as an action
-with who, when, which model and its note. Write it when you
-share or archive the folder; zip the folder and it is a self-describing dataset.
+with who, when and which model, and the trained models with their scores (not their
+weights). Zip the folder and it is a self-describing dataset; share this folder, not the
+set's own. Images and masks carry their pixel size.
+
+## Check how the images were chosen
+
+```python
+print(ts.check_choice().words)  # makes the choice again and compares
+```
+
+`candidates.csv` lists every image the set was chosen from, with its well, conditions and,
+where it applies, why it was left out. With the seed in `config.yaml` that is enough to make
+the choice again, also when images were added to or deleted from the dataset or plate since.
+On a copy somebody sent you, without OMERO:
+
+```python
+from omero_annotate_ai.candidates import check_folder
+
+print(check_folder("nuclei_shared").words)
+```
+
+`config.yaml` says which version made the set (`created_with`: version, commit and
+`planner`, the number of the way of choosing).
 
 ## Describe a set for ML tools (Croissant, bioimage.io)
 
 ```python
-ts.write_croissant()  # writes croissant.json into ts.bundle_dir
-ts.write_bioimageio_dataset()  # writes rdf.yaml into ts.bundle_dir
+ts.write_croissant()  # writes croissant.json into ts.shared_dir()
+ts.write_bioimageio_dataset()  # writes rdf.yaml into ts.shared_dir()
 ```
 
 [Croissant](https://mlcommons.org/croissant/) is the MLCommons dataset format that ML
 frameworks and dataset hubs load: `croissant.json` lists the masks and image regions of
 the annotated units with their split, classes and sessions. `rdf.yaml` describes the set
 as a [bioimage.io](https://bioimage.io) dataset, so a model trained on it can point to it.
-Both also write the schema documents, like `ts.write_ro_crate()`.
+Both make the same copy as `ts.write_ro_crate()`, with the schema documents.
 
 They describe a published set, so they need what a reader of the dataset needs:
-`description`, `authors` and `url` (where the set is published) for both, and for
+`license`, `description`, `authors` and `url` (where the set is published) for both, and for
 bioimage.io also `keywords` and a paper with a DOI under `study.publications`. When one
 is missing they raise `CroissantNotReady` or `BioimageioNotReady` naming it; see
 [schema sections](../configuration.md#schema-sections).
