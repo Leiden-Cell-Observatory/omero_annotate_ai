@@ -1,6 +1,7 @@
 """TrainingSet: create, open, extend, sessions and notes, external tools (fakes only)."""
 
 import dataclasses
+import gc
 import json
 
 import numpy as np
@@ -15,6 +16,7 @@ from omero_annotate_ai.errors import (
     ConfigError,
     NoWriteAccess,
     SelectionError,
+    SetInUse,
     UnsupportedTableError,
     WrongServer,
 )
@@ -22,6 +24,7 @@ from omero_annotate_ai.trainingset import TrainingSet, summarize
 from tests.fakes import (
     FakeImageSource,
     annotate,
+    another_program,
     create_set,
     omero_set,
     reopen,
@@ -995,6 +998,57 @@ class TestFocus:
         )
         assert again.collect_masks(tool="Cellpose 4") == 1
         assert list(omero.tables[ts.table_id]["z_slice"]) == [1]
+
+
+class TestInUse:
+    """One program at a time changes a set's folder."""
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_while_another_program_works_on_it(self, tmp_path, storage):
+        config, source, omero = omero_set(tmp_path)
+        config.storage = storage
+        ts = create_set(config, source, omero, tmp_path / "home")
+        before = ts.start_session()
+        before.finish()
+
+        def open_it():
+            if storage == "omero":
+                return reopen(ts, source, omero)
+            return TrainingSet.open(ts.bundle_dir, home=ts.home)
+
+        with another_program(ts.bundle_dir):
+            seen = open_it()
+            assert seen.read_only and "another window or program" in seen.in_use
+            with pytest.raises(NoWriteAccess, match="another window or program"):
+                seen.start_session()
+            with pytest.raises(SetInUse):  # opened before
+                ts.start_session()
+        assert not open_it().read_only
+
+    def test_a_set_nobody_works_on_keeps_nobody_out(self, tmp_path):
+        ts, _, _ = new(tmp_path)
+        ts.start_session().finish()
+        with another_program(ts.bundle_dir):
+            pass
+        session = ts.start_session()
+        with pytest.raises(AssertionError), another_program(ts.bundle_dir):
+            pass
+        del session  # nobody has it any more, e.g. a notebook cell that failed
+        gc.collect()
+        with another_program(ts.bundle_dir):
+            pass
+
+    def test_a_local_set_changed_since_is_read_again(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        config.storage = "local"
+        ts = create_set(config, source, omero, tmp_path / "home")
+        other = TrainingSet.open(ts.bundle_dir, home=ts.home)
+        annotate(ts)
+        assert not any(r.processed for r in other.rows)
+        other.describe(version="2")
+        assert all(r.processed for r in other.rows)
+        assert other.start_session().next_batch() is None
+        assert [s.id for s in other.config.sessions] == [1, 2]
 
 
 class TestOpenedToLook:

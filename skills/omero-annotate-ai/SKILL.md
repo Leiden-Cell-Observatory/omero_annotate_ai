@@ -149,6 +149,8 @@ under `~/omero_annotate_ai/local/`. Not in the app: volumes, training on several
   mask goes to `annotation_output/conflicts/` (`ts.history.unsaved(id)`, `ts.restore(id,
   digest)`). It also marks this computer's unfinished sessions `interrupted` and releases its
   own claims.
+- **One program at a time.** A session (app, notebook, napari) locks the set's folder until
+  `finish()`; meanwhile another program gets the set `read_only`, and `ts.in_use` says why.
 - **When OMERO is written** (`storage: omero`): at `create` the tracking table (title =
   `name`, linked to every container) and `annotation_config_table_<id>.yaml` on the
   primary container. When a napari window closes, per unit: label TIFF on the image,

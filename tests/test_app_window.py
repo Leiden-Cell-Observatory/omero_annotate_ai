@@ -41,6 +41,7 @@ from omero_annotate_ai.rows import rows_from_frame  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import (  # noqa: E402
     annotate,
+    another_program,
     create_set,
     omero_set,
 )
@@ -524,6 +525,18 @@ class TestOpenSet:
         qtbot.waitUntil(lambda: isinstance(window.page, OverviewPage), timeout=5000)
         said = window.message.text.text()
         assert f"else changed {ts.rows[0].image_name} before your outlines" in said
+
+    def test_a_set_another_program_has_can_only_be_looked_at(
+        self, qtbot, window, servers
+    ):
+        ts = servers.make("local")
+        with another_program(ts.bundle_dir):
+            window.open_set(ts.bundle_dir)
+            qtbot.waitUntil(lambda: isinstance(window.page, OverviewPage), timeout=5000)
+        assert "open in another window or program" in window.message.text.text()
+        assert window.page.ts.read_only and servers.opened == []
+        window.open_set(ts.bundle_dir)
+        qtbot.waitUntil(lambda: len(servers.opened) == 1, timeout=5000)
 
     def test_a_set_that_cannot_be_opened_can_be_tried_again(
         self, qtbot, window, tmp_path

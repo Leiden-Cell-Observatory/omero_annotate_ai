@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import shutil
+import weakref
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,7 @@ from .bundle import (
     count_labels,
     file_digest,
     fresh_scratch,
+    give_back_folder,
     input_path,
     mask_path,
     pixel_digest,
@@ -437,6 +439,11 @@ class AnnotationSession:
         self._made: dict[str, str | None] = {}  # the models that took part, by unit
         self._unreadable: set[str] = set()  # images that failed to load: tried last
         self._finished = False
+        training_set.take()
+        # At finish(), or when nobody has the session any more.
+        self._give_back = weakref.finalize(
+            self, give_back_folder, training_set.bundle_dir
+        )
         self._log = SessionLog(training_set.bundle_dir)
         self.session = training_set.begin_session(
             model, batch_size, kind="review" if review else "annotate", tool=tool
@@ -989,6 +996,7 @@ class AnnotationSession:
             return self.annotated
         self._finished = True
         with contextlib.ExitStack() as at_the_end:  # whatever fails before
+            at_the_end.callback(self._give_back)
             at_the_end.callback(self._end, note, status)
             self.flush()  # e.g. the connection was lost at the last table row
         return self.annotated

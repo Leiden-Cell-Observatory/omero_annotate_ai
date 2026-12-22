@@ -334,6 +334,10 @@ class MainWindow(QMainWindow):
             self.message.clear()
             if self.conn is not conn and needs_omero(ts.config):
                 return  # logged out meanwhile: it could not read an image
+            if ts.in_use:
+                self.overview(ts)
+                self.say(ts.in_use)
+                return
             self.say(*left_over(events, ts))
             then(ts)
 

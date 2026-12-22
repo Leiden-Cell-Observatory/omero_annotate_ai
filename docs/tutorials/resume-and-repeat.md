@@ -83,7 +83,11 @@ If a claim expired and someone else saved the unit first, your mask is not uploa
 over theirs: it is kept in `annotation_output/conflicts/` and the session reports it.
 `ts.history.unsaved(unit_id)` lists such masks and `ts.restore(unit_id, digest)` makes one
 the current mask after all.
-Local sets (`storage: local`) have no claims; their folder belongs to one computer.
+
+On one computer, one program at a time works on a set. While a session goes on in the
+desktop app, a notebook opens the set to look at only (`ts.in_use` says why), and the other
+way round. An open notebook without a session keeps nobody out. Local sets
+(`storage: local`) have no claims; this is what protects them.
 
 ### What resuming repairs
 

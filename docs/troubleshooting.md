@@ -87,6 +87,10 @@ and whose upload failed, or uploaded from another computer a moment before yours
 again when OMERO can be reached; that uploads the first, and takes over the second and keeps
 yours in `annotation_output/conflicts/`.
 
+**"This set is open in another window or program".**
+The app, a notebook or napari has a session in the same folder. Finish it there (in a notebook
+`session.finish()`, or restart the kernel) and open the set again.
+
 **"N units are being annotated elsewhere (skipped)".**
 Another computer claimed those units for its current session. They come back when that
 session saves or releases them, or after `workflow.claim_hours` (default 6) if it went

@@ -9,6 +9,9 @@ catch, like a killed kernel.
 
 from __future__ import annotations
 
+import contextlib
+import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -34,6 +37,26 @@ from omero_annotate_ai.trainingset import OmeroWrites, TrainingSet
 
 class Crash(BaseException):
     """The process died here (not caught by the pipeline's error handling)."""
+
+
+@contextlib.contextmanager
+def another_program(folder, holder="other"):
+    """A second program that has taken a set's folder; killed at the end."""
+    code = (
+        "import sys, time; from pathlib import Path; "
+        "from omero_annotate_ai.bundle import take_folder; "
+        "take_folder(Path(sys.argv[1]), sys.argv[2]); "
+        "print('taken', flush=True); time.sleep(60)"
+    )
+    program = subprocess.Popen(
+        [sys.executable, "-c", code, str(folder), holder], stdout=subprocess.PIPE
+    )
+    try:
+        assert program.stdout.readline().strip() == b"taken"
+        yield
+    finally:
+        program.kill()
+        program.communicate()
 
 
 class FakeImage:

@@ -7,6 +7,7 @@ annotates it through :class:`~omero_annotate_ai.session.AnnotationSession`.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import getpass
@@ -14,18 +15,20 @@ import importlib.metadata
 import logging
 import secrets
 import time
+import uuid
 import warnings
 from collections.abc import (
     Callable,
     Collection,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,6 +44,7 @@ from .bundle import (
     atomic_write,
     bundles_of,
     drop_old_embeddings,
+    give_back_folder,
     home_dir,
     input_path,
     local_bundle,
@@ -50,6 +54,7 @@ from .bundle import (
     pixel_digest,
     read_tiff,
     server_slug,
+    take_folder,
     write_tiff,
 )
 from .candidates import (
@@ -68,6 +73,7 @@ from .errors import (
     NoWriteAccess,
     OmeroAnnotateAIError,
     SelectionError,
+    SetInUse,
     TableReadError,
     TableWriteError,
     WrongServer,
@@ -372,6 +378,18 @@ def _with_web_url(
     return connected
 
 
+def _in_turn(method: Callable[..., Any]) -> Callable[..., Any]:
+    """For what changes a local set outside a session: its folder is all there is of it,
+    so it is read again first and no other program changes it meanwhile."""
+
+    @wraps(method)
+    def run(self: TrainingSet, *args: Any, **kwargs: Any) -> Any:
+        with self._taken() if self.is_local else contextlib.nullcontext():
+            return method(self, *args, **kwargs)
+
+    return run
+
+
 class TrainingSet:
     """A training set: its definition (the config), its rows, folder and OMERO table.
 
@@ -409,7 +427,10 @@ class TrainingSet:
         self._batches_run = 0
         # What this user may do with the set on OMERO; known once it is opened.
         self.access: SetAccess | None = None
-        self._only_look = False  # opened with read_only=True
+        self._only_look = False  # opened with read_only=True, or in use:
+        self.in_use = ""
+        """Why a set opened for work can only be looked at: another program has it."""
+        self._holder = uuid.uuid4().hex  # who changes the folder (see take())
         # Notes set here on sessions of other computers, kept over their copy on
         # OMERO until published (see _merge_remote_config).
         self._note_edits: dict[int, str] = {}
@@ -477,9 +498,34 @@ class TrainingSet:
             )
         if self._only_look:
             raise NoWriteAccess(
-                f"{self.name} was opened only to look at. Open it again without "
+                self.in_use
+                or f"{self.name} was opened only to look at. Open it again without "
                 "read_only=True to change it"
             )
+
+    def take(self) -> None:
+        """Keep other programs from changing the set's folder, until
+        :func:`~.bundle.give_back_folder`. A local set has its rows and sessions only
+        there: they are read again when it was changed since.
+
+        Raises:
+            NoWriteAccess: The set is :attr:`read_only`, or (``SetInUse``) another
+                program is changing it.
+        """
+        self._writing()
+        before = take_folder(self.bundle_dir, self._holder)
+        if self.is_local and before not in ("", self._holder):
+            self._config = read_set_config(self.bundle_dir)
+            self.rows = list((self.read_local_table() or {}).values())
+            self.history = History(self)
+
+    @contextlib.contextmanager
+    def _taken(self) -> Iterator[None]:
+        self.take()
+        try:
+            yield
+        finally:
+            give_back_folder(self.bundle_dir)
 
     @property
     def annotation_type(self) -> str:
@@ -1622,7 +1668,8 @@ class TrainingSet:
         With ``read_only``, or when this user may not change the set, none of that
         happens and nothing is written (:attr:`read_only`). So a set can be looked at
         while an interrupted session waits for repair; open it again without to work
-        on it.
+        on it. That is also what you get while a session of another program goes on in
+        the set's folder (:attr:`in_use` says so).
 
         Raises:
             ConfigError: The set has no config (on OMERO or in its folder), or its
@@ -1701,8 +1748,12 @@ class TrainingSet:
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
         if not ts.read_only:
-            ts._repair(prune_duplicates)
-            return ts
+            try:
+                with ts._taken():
+                    ts._repair(prune_duplicates)
+                return ts
+            except SetInUse as error:
+                ts.in_use, ts._only_look = str(error), True
         if not ts.is_local:  # nothing may be written: no repair, no claims
             local_rows = ts.read_local_table() or {}
             for row in ts.rows:
@@ -1820,6 +1871,7 @@ class TrainingSet:
         """Copies of the set's rows, one per annotation unit."""
         return tuple(r.model_copy() for r in self.rows)
 
+    @_in_turn
     def extend(
         self,
         *,
@@ -1937,6 +1989,7 @@ class TrainingSet:
             warnings.warn(message, UserWarning, stacklevel=3)
         return added
 
+    @_in_turn
     def add_units(
         self,
         images: Sequence[int | str],
@@ -2341,6 +2394,7 @@ class TrainingSet:
             self.ensure_connected()
         self.history.publish()
 
+    @_in_turn
     def set_session_note(self, session_id: int, note: str) -> None:
         """Set (or replace) a session's note, locally and on OMERO.
 
@@ -2359,6 +2413,7 @@ class TrainingSet:
         self.save_config()
         self.publish_config()
 
+    @_in_turn
     def describe(self, **fields: Any) -> None:
         """Change the set's description, locally and on OMERO.
 
@@ -2414,6 +2469,7 @@ class TrainingSet:
         until somebody chooses this: most are messages to colleagues."""
         self._save_publish(lambda publish: publish.update(notes=share))
 
+    @_in_turn
     def _save_publish(self, change: Callable[[dict[str, Any]], object]) -> None:
         if not self.is_local:
             self.ensure_connected()
@@ -2493,12 +2549,13 @@ class TrainingSet:
         """Repair what an interrupted session left (see :mod:`..reconcile`)."""
         if not self.is_local:
             self.ensure_connected()
-        return reconcile(
-            self,
-            self.read_local_table(),
-            prune_duplicates=prune_duplicates,
-            cancel=self.cancel,
-        )
+        with self._taken():
+            return reconcile(
+                self,
+                self.read_local_table(),
+                prune_duplicates=prune_duplicates,
+                cancel=self.cancel,
+            )
 
     def shared_dir(self) -> Path:
         """Where the copy of the set for others goes by default: a folder of its own
@@ -2656,7 +2713,8 @@ class TrainingSet:
         }
         if not todo:
             return 0
-        return self._collect(todo, tool or EXTERNAL_TOOL, model)
+        with self._taken():
+            return self._collect(todo, tool or EXTERNAL_TOOL, model)
 
     def _collect(self, todo: dict[str, Path], tool: str, model: str | None) -> int:
         by_id = {r.annotation_id: r for r in self.rows}

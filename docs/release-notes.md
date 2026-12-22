@@ -69,6 +69,7 @@ Python, and picks the build that fits the graphics card, or none.
 - **What was accepted is uploaded at the next open**, corrections too, as the work of whoever
   accepted it, also on a shared computer. If somebody else changed the image since, theirs stays,
   the app says so, and yours can be put back from the history of the image.
+- One program at a time works on a set in a folder; a second one can look at it.
 - Two people who start or save at the same moment no longer get the same session number or
   overwrite each other's table row. *For publication* saves only the fields you changed.
 

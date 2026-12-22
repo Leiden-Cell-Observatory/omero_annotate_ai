@@ -4,6 +4,8 @@ All derive from :class:`OmeroAnnotateAIError`; those describing bad input also d
 from the matching built-in, so ``except ValueError`` / ``except ImportError`` still work.
 """
 
+import socket
+
 
 class OmeroAnnotateAIError(Exception):
     """Base class of every error omero-annotate-ai raises on purpose."""
@@ -65,6 +67,19 @@ class ConnectionFailed(OmeroAnnotateAIError):
 class NoWriteAccess(OmeroAnnotateAIError):
     """The training set can only be looked at: its OMERO user may not change it, or it
     was opened with ``read_only=True``."""
+
+
+class SetInUse(NoWriteAccess):
+    """Another program is changing the training set; ``host`` is the computer it is on
+    (empty: not known)."""
+
+    def __init__(self, host: str) -> None:
+        here = host in ("", socket.gethostname())
+        super().__init__(
+            "This set is open in another window or program on "
+            f"{'this computer' if here else f'the computer {host}'}, so here it can "
+            "only be looked at. Close it there, then open it again here."
+        )
 
 
 class InvalidTrainingData(OmeroAnnotateAIError, ValueError):

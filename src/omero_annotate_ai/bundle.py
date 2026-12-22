@@ -10,6 +10,7 @@ mode::
     annotation_output/unsaved/         accepted corrections until they are saved
     annotation_output/conflicts/       outlines that lost to somebody else's
     .scratch/s{session}-b{batch}/      one batch at a time, removed afterwards
+    .lock                              held by the program that changes the set
 
 Bundles live under a home folder: ``<home>/<server>/<table_id>_<name>/`` for sets
 tracked in an OMERO table, ``<home>/local/<id>_<name>/`` for local sets
@@ -20,23 +21,36 @@ never leaves half a file.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
+import json
+import logging
 import math
 import os
 import re
 import shutil
+import socket
+import sys
+import threading
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 import numpy as np
 import tifffile
 
-from .errors import IntegrityError
+from .errors import IntegrityError, SetInUse
 from .sources.base import UNKNOWN_SIZE, PixelSize
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+logger = logging.getLogger(__name__)
 
 HOME_ENV = "OMERO_ANNOTATE_AI_HOME"
 
@@ -105,6 +119,100 @@ def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
             os.fsync(directory)
         finally:
             os.close(directory)
+
+
+# --- One program at a time -----------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Hold:
+    """A set folder this program has taken, ``times`` over."""
+
+    file: IO[bytes] | None  # None: folders cannot be locked there
+    holder: str = ""
+    times: int = 0
+
+
+_holds: dict[Path, _Hold] = {}
+_holds_guard = threading.Lock()
+
+
+def take_folder(bundle: Path, holder: str) -> str:
+    """Keep other programs from changing a set's folder until :func:`give_back_folder`.
+
+    The operating system holds the lock, so it ends with this program, however that
+    ends. This program can take a folder again: run on all images has two sessions, and
+    a notebook cell may open its set twice. Where files cannot be locked (some network
+    drives) that is logged, and nobody is kept out.
+
+    Returns the ``holder`` that had the folder last (empty: not known).
+
+    Raises:
+        SetInUse: Another program has it.
+    """
+    bundle.mkdir(parents=True, exist_ok=True)
+    path = bundle.resolve() / ".lock"
+    with _holds_guard:
+        hold = _holds.get(path)
+        if hold is None:
+            hold = _Hold(None)
+            try:
+                hold.file = path.open("a+b")
+                _lock(hold.file, True)
+            except OSError as error:
+                told = _read_lock(hold.file)
+                if hold.file is not None:
+                    hold.file.close()
+                    hold.file = None
+                    if error.errno in (errno.EAGAIN, errno.EACCES):
+                        raise SetInUse(told.get("host", "")) from None
+                logger.warning(
+                    "%s cannot be locked: do not open the set twice",
+                    bundle,
+                    exc_info=True,
+                )
+            hold.holder = _read_lock(hold.file).get("holder", "")
+            _holds[path] = hold
+        before, hold.holder = hold.holder, holder
+        hold.times += 1
+        if hold.file is not None and before != holder:
+            about = {"holder": holder, "host": socket.gethostname()}
+            hold.file.truncate(0)
+            hold.file.write(json.dumps(about).encode())
+            hold.file.flush()
+    return before
+
+
+def give_back_folder(bundle: Path) -> None:
+    """The end of one :func:`take_folder`."""
+    path = bundle.resolve() / ".lock"
+    with _holds_guard:
+        hold = _holds[path]
+        hold.times -= 1
+        if hold.times == 0:
+            del _holds[path]
+            if hold.file is not None:
+                _lock(hold.file, False)
+                hold.file.close()
+
+
+def _lock(file: IO[bytes], on: bool) -> None:
+    if sys.platform == "win32":
+        file.seek(2**30)  # far behind the text: nobody can read a locked byte there
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
+
+
+def _read_lock(file: IO[bytes] | None) -> dict[str, str]:
+    """Who took the folder last, as :func:`take_folder` wrote it."""
+    if file is None:
+        return {}
+    file.seek(0)
+    try:
+        return json.loads(file.read())
+    except (OSError, ValueError):  # new, or cut off by a crash
+        return {}
 
 
 def write_tiff(

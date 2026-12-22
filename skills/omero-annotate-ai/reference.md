@@ -190,6 +190,7 @@ model_input/{id}.tif           training channel(s), only if input_channels != la
 annotation_output/{id}_mask.tif accepted masks only
 annotation_output/unsaved/{id}@{time}.tif     accepted corrections until they are saved
 annotation_output/conflicts/{id}@{time}.tif   masks that lost to somebody else's; *.damaged: unreadable
+.lock                          held by the program whose session goes on
 external_output/               masks from external tools, until collect_masks
 well_matching.csv              Zarr: wells seen, matched, metadata
 .scratch/s{session}-b{batch}/  one batch's micro-SAM masks and embeddings; removed after

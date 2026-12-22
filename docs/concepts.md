@@ -181,7 +181,9 @@ Choose another home folder with the `OMERO_ANNOTATE_AI_HOME` environment variabl
 `home=` on `TrainingSet.create` / `TrainingSet.open`. Files are written atomically (a crash never
 leaves half a file), and micro-SAM works in a fresh folder for every batch, so masks
 always land on the image they were drawn on. Every mask names the session it was accepted in and
-the outlines it replaces, so opening the set again can save it as that person's work.
+the outlines it replaces, so opening the set again can save it as that person's work. One program
+at a time works in a folder (`.lock`); on network drives that cannot lock files that is logged,
+and you have to see to it yourself.
 
 Training data is written to a separate folder; see
 [Prepare training data](tutorials/training-data-prep.md). So is a copy for others,

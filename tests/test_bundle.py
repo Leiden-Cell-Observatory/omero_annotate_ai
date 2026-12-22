@@ -1,5 +1,8 @@
 """A training set's folder on disk (bundle.py)."""
 
+import errno
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +16,7 @@ from omero_annotate_ai.bundle import (
     bundles_of,
     collect_masks,
     fresh_scratch,
+    give_back_folder,
     home_dir,
     local_bundle,
     mask_path,
@@ -22,10 +26,12 @@ from omero_annotate_ai.bundle import (
     read_pixel_size,
     read_tiff,
     server_slug,
+    take_folder,
     write_mask,
     write_tiff,
 )
-from omero_annotate_ai.errors import IntegrityError
+from omero_annotate_ai.errors import IntegrityError, SetInUse
+from tests.fakes import another_program
 
 
 @pytest.mark.unit
@@ -184,3 +190,37 @@ class TestTiff:
     def test_unknown_size_is_not_made_up(self, tmp_path):
         write_tiff(tmp_path / "a.tif", np.zeros((4, 4), np.uint8))
         assert read_pixel_size(tmp_path / "a.tif") == (None, None, None)
+
+
+@pytest.mark.unit
+class TestTakeFolder:
+    def test_until_the_other_program_ends(self, tmp_path):
+        with (
+            another_program(tmp_path),
+            pytest.raises(SetInUse, match="another window or program on this computer"),
+        ):
+            take_folder(tmp_path, "me")
+        assert take_folder(tmp_path, "me") == "other"  # killed: nothing to clean up
+        give_back_folder(tmp_path)
+
+    def test_a_program_can_take_it_again(self, tmp_path):
+        assert take_folder(tmp_path, "one") == ""
+        assert take_folder(tmp_path, "two") == "one"
+        give_back_folder(tmp_path)
+        code = "import sys; from tests.fakes import *; from pathlib import Path\n"
+        code += "with another_program(Path(sys.argv[1])): pass"
+        run = [sys.executable, "-c", code, str(tmp_path)]
+        assert subprocess.run(run, capture_output=True).returncode != 0  # still taken
+        give_back_folder(tmp_path)
+        assert subprocess.run(run, capture_output=True).returncode == 0
+
+    def test_a_drive_that_cannot_lock_keeps_nobody_out(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        def refuse(file, on):
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        monkeypatch.setattr("omero_annotate_ai.bundle._lock", refuse)
+        take_folder(tmp_path, "me")
+        assert "cannot be locked" in caplog.text
+        give_back_folder(tmp_path)
