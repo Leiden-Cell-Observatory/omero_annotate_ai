@@ -293,30 +293,28 @@ class ImageWall(Wall):
         pixmap.setDevicePixelRatio(ratio)
         pixmap.fill(QColor(INK.background))
         thumb = self._thumb(entry.id)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        box = QRectF(0, 0, size, size)
-        if thumb is None:
-            if self._broken(entry.id):
-                painter.setPen(QColor(INK.muted))
-                painter.setFont(self.font())
-                painter.drawText(
-                    box,
-                    int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
-                    "This image could not be read",
-                )
-            painter.end()
-            return pixmap  # not kept: it is drawn again when the image is there
-        target = fit(thumb.shape, box)
-        if entry.state != DONE:
-            painter.setOpacity(0.35 if entry.state == OUT else 0.6)
-        source = gray_image(thumb.pixels)
-        painter.drawImage(target, source, QRectF(source.rect()))
-        painter.setOpacity(1)
-        if self.view.outlines:
-            draw_outlines(painter, thumb, target, 1.4 if size > 160 else 1.1)
-        painter.end()
+        with QPainter(pixmap) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            box = QRectF(0, 0, size, size)
+            if thumb is None:
+                if self._broken(entry.id):
+                    painter.setPen(QColor(INK.muted))
+                    painter.setFont(self.font())
+                    painter.drawText(
+                        box,
+                        int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+                        "This image could not be read",
+                    )
+                return pixmap  # not kept: it is drawn again when the image is there
+            target = fit(thumb.shape, box)
+            if entry.state != DONE:
+                painter.setOpacity(0.35 if entry.state == OUT else 0.6)
+            source = gray_image(thumb.pixels)
+            painter.drawImage(target, source, QRectF(source.rect()))
+            painter.setOpacity(1)
+            if self.view.outlines:
+                draw_outlines(painter, thumb, target, 1.4 if size > 160 else 1.1)
         self._tiles[entry.id] = pixmap
         while len(self._tiles) > KEEP_TILES:
             self._tiles.popitem(last=False)
@@ -410,47 +408,47 @@ class Skyline(QWidget):
             self.picked.emit(self._entries[min(shown, key=lambda i: abs(i - at))].id)
 
     def paintEvent(self, _: Any) -> None:  # noqa: N802
-        painter = QPainter(self)
-        palette, slot, top = theme.palette(), self._slot(), self.top
-        metrics = QFontMetrics(self.font())
-        floor = self.height() - metrics.height() - 2
-        room = floor - 10
-        index = 0
-        thin = slot[0] < 3
-        for number, group in enumerate(self._groups):
-            first = index
-            for entry in group.entries:
-                x = self._x(index, number, slot)
-                if entry.id in self._seen:
-                    band = QRectF(x, 0, slot[0] + 0.5, floor)
-                    painter.fillRect(band, QColor(palette.hover))
-                here = entry.id in self._shown
-                width = max(1.0, slot[0] - (0.6 if thin else 2.0))
-                count = self._counts.get(entry.id) if entry.state == DONE else None
-                quiet = QColor(palette.muted if here else palette.line)
-                if entry.state != DONE:
-                    self._hollow(painter, QRectF(x, floor - 10, width, 10), quiet)
-                elif count is None:  # not counted yet
-                    painter.fillRect(QRectF(x, floor - 3, width, 3), quiet)
-                else:
-                    high = max(1.0, room * min(count, top) / top)
-                    painter.fillRect(
-                        QRectF(x, floor - high, width, high),
-                        QColor(palette.object if here else palette.line),
-                    )
-                if entry.id in self._remarks:
-                    painter.fillRect(
-                        QRectF(x + width / 2 - 2, 2, 4, 4), QColor(palette.ink)
-                    )
-                index += 1
-            left, wide = self._x(first, number, slot), len(group.entries) * slot[0]
-            painter.fillRect(QRectF(left, floor, wide - 1, 1), QColor(palette.line))
-            name = metrics.elidedText(
-                group.name, Qt.TextElideMode.ElideRight, int(wide + slot[1])
-            )
-            if len(name) > 2 or name == group.name:  # not just an ellipsis
-                painter.setPen(QColor(palette.muted))
-                painter.drawText(QPointF(left, self.height() - 3), name)
+        with QPainter(self) as painter:
+            palette, slot, top = theme.palette(), self._slot(), self.top
+            metrics = QFontMetrics(self.font())
+            floor = self.height() - metrics.height() - 2
+            room = floor - 10
+            index = 0
+            thin = slot[0] < 3
+            for number, group in enumerate(self._groups):
+                first = index
+                for entry in group.entries:
+                    x = self._x(index, number, slot)
+                    if entry.id in self._seen:
+                        band = QRectF(x, 0, slot[0] + 0.5, floor)
+                        painter.fillRect(band, QColor(palette.hover))
+                    here = entry.id in self._shown
+                    width = max(1.0, slot[0] - (0.6 if thin else 2.0))
+                    count = self._counts.get(entry.id) if entry.state == DONE else None
+                    quiet = QColor(palette.muted if here else palette.line)
+                    if entry.state != DONE:
+                        self._hollow(painter, QRectF(x, floor - 10, width, 10), quiet)
+                    elif count is None:  # not counted yet
+                        painter.fillRect(QRectF(x, floor - 3, width, 3), quiet)
+                    else:
+                        high = max(1.0, room * min(count, top) / top)
+                        painter.fillRect(
+                            QRectF(x, floor - high, width, high),
+                            QColor(palette.object if here else palette.line),
+                        )
+                    if entry.id in self._remarks:
+                        painter.fillRect(
+                            QRectF(x + width / 2 - 2, 2, 4, 4), QColor(palette.ink)
+                        )
+                    index += 1
+                left, wide = self._x(first, number, slot), len(group.entries) * slot[0]
+                painter.fillRect(QRectF(left, floor, wide - 1, 1), QColor(palette.line))
+                name = metrics.elidedText(
+                    group.name, Qt.TextElideMode.ElideRight, int(wide + slot[1])
+                )
+                if len(name) > 2 or name == group.name:  # not just an ellipsis
+                    painter.setPen(QColor(palette.muted))
+                    painter.drawText(QPointF(left, self.height() - 3), name)
 
     @staticmethod
     def _hollow(painter: QPainter, bar: QRectF, color: QColor) -> None:
@@ -538,20 +536,20 @@ class Preview(QWidget):
         return QRectF(center.x() - width / 2, center.y() - height / 2, width, height)
 
     def paintEvent(self, _: Any) -> None:  # noqa: N802
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(theme.STAGE))
-        if self._thumb is None or self._image is None:
-            return
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        target = self.target()
-        painter.drawImage(target, self._image, QRectF(self._image.rect()))
-        if self.view.outlines:
-            draw_outlines(painter, self._thumb, target, 2)
-        if self._object is not None:
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor(INK.ink), 2))
-            painter.drawRect(self._mark(target))
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(theme.STAGE))
+            if self._thumb is None or self._image is None:
+                return
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            target = self.target()
+            painter.drawImage(target, self._image, QRectF(self._image.rect()))
+            if self.view.outlines:
+                draw_outlines(painter, self._thumb, target, 2)
+            if self._object is not None:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor(INK.ink), 2))
+                painter.drawRect(self._mark(target))
 
     def zoom(self, factor: float, at: QPointF | None = None) -> None:
         if self._thumb is None:

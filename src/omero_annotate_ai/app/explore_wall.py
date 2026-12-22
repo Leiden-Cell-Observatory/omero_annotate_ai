@@ -282,19 +282,21 @@ class Wall(QAbstractScrollArea):
     # --- painting -----------------------------------------------------------------------
 
     def paintEvent(self, _: Any) -> None:  # noqa: N802
-        painter = QPainter(self.viewport())
-        painter.fillRect(self.viewport().rect(), QColor(theme.STAGE))
-        if not self.keys:
-            painter.setPen(QColor(INK.muted))
-            painter.drawText(
-                self.viewport().rect(), Qt.AlignmentFlag.AlignCenter, self.empty_text
-            )
-            return
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        top = self.verticalScrollBar().value()
-        painter.translate(0, -top)
-        self.paint(painter, self.on_screen(), top)
+        with QPainter(self.viewport()) as painter:
+            painter.fillRect(self.viewport().rect(), QColor(theme.STAGE))
+            if not self.keys:
+                painter.setPen(QColor(INK.muted))
+                painter.drawText(
+                    self.viewport().rect(),
+                    Qt.AlignmentFlag.AlignCenter,
+                    self.empty_text,
+                )
+                return
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            top = self.verticalScrollBar().value()
+            painter.translate(0, -top)
+            self.paint(painter, self.on_screen(), top)
 
     def paint_marks(self, painter: QPainter, index: int, picture: QRectF) -> None:
         """Around ``picture``: white when selected, outside it pink where the keyboard

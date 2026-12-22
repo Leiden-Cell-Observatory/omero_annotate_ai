@@ -162,21 +162,24 @@ class _Picture(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802 - Qt's name
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(theme.STAGE))
-        if self.image is None:
-            return
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        scale = min(
-            self.width() / self.image.width(), self.height() / self.image.height()
-        )
-        width, height = self.image.width() * scale, self.image.height() * scale
-        painter.drawImage(
-            QRectF(
-                (self.width() - width) / 2, (self.height() - height) / 2, width, height
-            ),
-            self.image,
-        )
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(theme.STAGE))
+            if self.image is None:
+                return
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            scale = min(
+                self.width() / self.image.width(), self.height() / self.image.height()
+            )
+            width, height = self.image.width() * scale, self.image.height() * scale
+            painter.drawImage(
+                QRectF(
+                    (self.width() - width) / 2,
+                    (self.height() - height) / 2,
+                    width,
+                    height,
+                ),
+                self.image,
+            )
 
 
 class SampleView(QWidget):
