@@ -320,11 +320,11 @@ The behaviour is that of `OMEROAnnotateDock` in `napari_plugin/_widget.py` (`_ac
 to `next_batch`, `commit(publish_config=False)`, `saved_unit`, `revise`, `exclude`, `release`, `finish`. Never
 pass `batch_size=0`: that claims every open image. Keep a copy of labels, not the array on screen.
 
-- [ ] Tests: accept saves and shows the next; 3 of 10 images are claimed, not 10; `previous` shows a saved
+- [x] Tests: accept saves and shows the next; 3 of 10 images are claimed, not 10; `previous` shows a saved
   image with its outlines, and accepting it unchanged uploads nothing; skipped images are open again after
   `close`; closing the window releases the claims; an upload that fails (`FakeOmero.fail`) keeps the mask,
   reports a problem, and `reopen` uploads it exactly once; two loops on one `FakeOmero` never show the same image.
-- [ ] Implement, pass, commit.
+- [x] Implement, pass, commit.
 
 ### Task 8: Annotate screen
 
@@ -391,8 +391,8 @@ the IDs whose session belongs to someone else. *Review everything* for one's own
 `Score(truth: int, matched: int, extra: int)` and `+`. Pairs one to one
 (`scipy.optimize.linear_sum_assignment`).
 
-- [ ] Merge, run the whole suite, commit the merge. Resolve conflicts in favour of the behaviour on `main`.
-- [ ] Tests: identical masks; one truth split in two counts one matched and one extra; empty truth and empty
+- [x] Merge, run the whole suite, commit the merge. Resolve conflicts in favour of the behaviour on `main`.
+- [x] Tests: identical masks; one truth split in two counts one matched and one extra; empty truth and empty
   found give zeros; an object at exactly IoU 0.5 counts. Implement, pass, commit.
 - [ ] **[user]** On a GPU, with a real organoid set of about 20 images: export, `omero-annotate-ai train ...
   --trainer cellpose`, and score the test images. Note time, memory, the size of the model file and the score.
@@ -486,12 +486,12 @@ environment per model in `DIR/envs/<model>`, each with `appose>=0.12,<0.13`; `ce
 `omero-annotate-ai[cellpose]` for training. Running it again adds models and keeps the rest. Default choice:
 micro-SAM and Cellpose 4.
 
-- [ ] Tests: the commands per platform and choice (uv replaced by a recorder); a failed download leaves no
+- [x] Tests: the commands per platform and choice (uv replaced by a recorder); a failed download leaves no
   environment that `envs.installed()` reports; paths with spaces and non-ASCII letters.
-- [ ] `check.py` starts every installed model on a made-up image and the window once.
+- [x] `check.py` starts every installed model on a made-up image and the window once.
 - [ ] Workflow, on request and for tags `app-v*`: build and install silently on Windows, macOS and Linux, run
   `check.py`, uninstall, and check that the folder is gone.
-- [ ] Commit.
+- [x] Commit.
 - [ ] **[user]** Install on a Windows computer without Python, as a normal user.
 
 ### Task 16: Finish
