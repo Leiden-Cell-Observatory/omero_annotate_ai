@@ -1,5 +1,5 @@
 """Step 4, Run on all images: the steps of a run, what is on screen, and saving the
-result for CellProfiler. The model is a stand-in, in a process like the real one."""
+labels and measurements. The model is a stand-in, in a process like the real one."""
 
 import sys
 import threading
@@ -24,7 +24,7 @@ from omero_annotate_ai.app import (  # noqa: E402
     envs,
     run_job,
     run_model,
-    save_cellprofiler,
+    save_results,
 )
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # noqa: E402
@@ -830,31 +830,32 @@ class TestRunStep:
         ended(qtbot, panel)
 
 
-class TestSaveForCellprofiler:
+class TestSaveResults:
     @pytest.fixture(autouse=True)
     def folder(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "out")
         )
-        return tmp_path / "out" / "fake_set_cellprofiler"
+        return tmp_path / "out" / "fake_set_results"
 
     def test_saves_and_offers_the_folder(self, qtbot, panel, lab, folder, monkeypatch):
         shown = []
-        monkeypatch.setattr(save_cellprofiler, "open_folder", shown.append)
+        monkeypatch.setattr(save_results, "open_folder", shown.append)
         ts = lab().ts
         panel.use_set(ts)
-        save_cellprofiler.save_for_cellprofiler(panel, ts)
+        save_results.save_results(panel, ts)
         panel.go_home()
         panel.job_line.go.click()  # back to where it was started
         assert panel.at == "export" and panel.ts is ts
         ended(qtbot, panel)
         assert panel.message.text.text() == (
-            f"Saved 3 images with labels for CellProfiler in {folder}. These are only "
-            "the images of the training set."
+            f"Saved the labels and measurements of 3 images in {folder}. These are "
+            "only the images of the training set."
         )
         panel.message.action.click()
         assert shown == [folder]
-        assert len(pd.read_csv(folder / "load_data.csv")) == 3
+        assert len(pd.read_csv(folder / "images.csv")) == 3
+        assert len(list((folder / "labels").glob("*.tif"))) == 3
 
     def test_says_what_is_missing_and_what_nobody_checked(
         self, qtbot, panel, lab, workers, tmp_path
@@ -872,30 +873,44 @@ class TestSaveForCellprofiler:
         run = make_run(lab, workers)
         run_all(run, limit=5)
         panel.use_set(lab.ts)
-        save_cellprofiler.save_for_cellprofiler(panel, run.target)
+        save_results.save_results(panel, run.target)
         ended(qtbot, panel)
         said = panel.message.text.text()
-        assert said.startswith("Saved 8 images with labels for CellProfiler in ")
+        assert said.startswith("Saved the labels and measurements of 8 images in ")
         assert "2 images are not labelled, so not in it." in said
-        assert "checked the labels of 5 of them; the table says" in said
+        assert "checked the labels of 5 of them; the tables say" in said
         assert "drug is Nutlin: it found 16 of 40 objects" in said
-        (csv,) = (tmp_path / "out").glob("*/load_data.csv")
-        checked = pd.read_csv(csv)["Metadata_Checked"].tolist()
+        (csv,) = (tmp_path / "out").glob("*/images.csv")
+        checked = pd.read_csv(csv)["checked_by_person"].tolist()
         assert (checked.count("yes"), checked.count("no")) == (3, 5)
 
     def test_stopping_and_a_full_disk(self, qtbot, panel, lab, monkeypatch):
         ts = lab(outlined=6).ts
         panel.use_set(ts)
-        save_cellprofiler.save_for_cellprofiler(panel, ts)
+        save_results.save_results(panel, ts)
         panel.job_line.no.click()
         ended(qtbot, panel)
         assert "Stopped after 1 of 6 images" in panel.message.text.text()
         monkeypatch.setattr(
-            save_cellprofiler.shutil, "disk_usage", lambda _: SimpleNamespace(free=100)
+            save_results.shutil, "disk_usage", lambda _: SimpleNamespace(free=100)
         )
-        save_cellprofiler.save_for_cellprofiler(panel, ts)
+        save_results.save_results(panel, ts)
         ended(qtbot, panel)
         assert "Choose a folder on another disk" in panel.message.text.text()
+
+    def test_saving_again_needs_no_more_space(
+        self, qtbot, panel, lab, folder, monkeypatch
+    ):
+        ts = lab(outlined=4).ts
+        panel.use_set(ts)
+        for free in (10**9, 100):
+            usage = SimpleNamespace(free=free)
+            monkeypatch.setattr(
+                save_results.shutil, "disk_usage", lambda _, usage=usage: usage
+            )
+            save_results.save_results(panel, ts)
+            ended(qtbot, panel)
+            assert panel.message.text.text().startswith("Saved")
 
     def test_one_job_at_a_time(self, qtbot, panel, lab, opened, hold):
         ts = lab().ts
@@ -903,7 +918,7 @@ class TestSaveForCellprofiler:
         hold(0)
         step.start.click()
         qtbot.waitUntil(lambda: panel.job is not None, timeout=5000)
-        save_cellprofiler.save_for_cellprofiler(panel, ts)
+        save_results.save_results(panel, ts)
         assert "Wait until that is done" in panel.message.text.text()
         hold.go()
         ended(qtbot, panel)

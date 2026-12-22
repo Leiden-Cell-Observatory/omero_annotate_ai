@@ -57,7 +57,7 @@ flowchart LR
 ```
 
 **No Python?** The [desktop app](app.md) is napari with a panel of five steps: from choosing images
-to a trained model on the whole plate and a table for CellProfiler.
+to a trained model on the whole plate and measurements of every object.
 
 [Read more about the main ideas](concepts.md) (annotation units, patches, the tracking
 table, OMERO or local storage) before your first run.

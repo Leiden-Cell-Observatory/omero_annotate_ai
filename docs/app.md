@@ -11,7 +11,7 @@ flowchart LR
   L["<b>2 Label</b><br/>Label the objects:<br/>napari tools, click with micro-SAM,<br/>or Cellpose and correct it"]
   T["<b>3 Train</b><br/>The model learns from<br/>your labels"]
   R["<b>4 Run on all images</b><br/>The model labels<br/>the whole dataset or plate"]
-  E["<b>5 Export</b><br/>CellProfiler, or a copy<br/>to share"]
+  E["<b>5 Export</b><br/>Measurements, or a copy<br/>to share"]
   I -- "about 18 images" --> L
   L -- "images with labels" --> T
   T -- "model + score on<br/>your test images" --> R
@@ -135,11 +135,22 @@ training set and train again instead.
 
 ## 5 Export
 
-![Step 5: saved for CellProfiler](images/app_export.webp){ width="340" }
+![Step 5: labels and measurements saved](images/app_export.webp){ width="340" }
 
-- **Save for CellProfiler** makes a folder with the images, their labels and a table for the module
-  LoadData. In the table, `Metadata_Checked` is `yes` where a person made or checked the labels.
-  [Measure in CellProfiler](tutorials/cellprofiler.md) goes on from there.
+The table shows how many objects each condition has. Two buttons make a folder:
+
+- **Save labels and measurements** is for your analysis. It saves all images with labels:
+
+    | File | What is in it |
+    |---|---|
+    | `labels/` | A label image per image, for Fiji, napari or CellProfiler |
+    | `objects.csv` | A row per object: its image, well and condition, area, mean intensity in every channel, position |
+    | `images.csv` | A row per image: the number of objects, also when there are none, and their mean area |
+    | `README.txt` | What each column is, and who or which model made the labels |
+
+    In both tables `checked_by_person` is `yes` where a person made or checked the labels. No
+    background is subtracted from the intensities. Of a projected z-stack, the channel you labelled
+    is measured as you saw it, the other channels in their maximum projection.
 - **Make a copy to share** asks for a title, authors and a licence, and makes a folder for an archive
   such as Zenodo or the BioImage Archive. It has the images you labelled in the training set, not
   the other images the model labelled. People are in it as a number, unless they enter their name.

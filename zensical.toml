@@ -18,7 +18,6 @@ nav = [
   ] },
   { "Desktop app" = [
     { "The five steps" = "app.md" },
-    { "Measure in CellProfiler" = "tutorials/cellprofiler.md" },
   ] },
   { "Guides" = [
     "tutorials/index.md",

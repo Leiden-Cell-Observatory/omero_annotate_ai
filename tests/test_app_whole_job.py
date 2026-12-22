@@ -183,19 +183,19 @@ def test_from_login_to_a_copy_to_share(
     ada.save()
     ada.until(lambda: ada.panel.at == "run" and ada.step.plan is not None)
 
-    # 5 Export: for CellProfiler.
-    ada.pulse.doing = "saving for CellProfiler"
+    # 5 Export: labels and measurements.
+    ada.pulse.doing = "saving the measurements"
     ada.press(ada.step.export)
     monkeypatch.setattr(
-        QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "cp")
+        QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "saved")
     )
-    ada.press(ada.step.cellprofiler)
+    ada.press(ada.step.save)
     message = ada.panel.message.text
     ada.until(lambda: ada.panel.job is None and "Saved" in message.text())
-    (listed,) = (tmp_path / "cp").rglob("load_data.csv")
+    (listed,) = (tmp_path / "saved").rglob("images.csv")
     listed = pd.read_csv(listed)
     assert len(listed) == IMAGES
-    assert dict(listed["Metadata_Checked"].value_counts()) == {"no": 13, "yes": 11}
+    assert dict(listed["checked_by_person"].value_counts()) == {"no": 13, "yes": 11}
     everything = {}
     for row in whole.units():
         image = int(whole.image_source.get_image(row.image_uri).getName()[-3:])

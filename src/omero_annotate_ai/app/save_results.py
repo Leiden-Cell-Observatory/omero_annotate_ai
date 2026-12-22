@@ -1,6 +1,6 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""*Save for CellProfiler*: choose a folder, save image by image in the background,
-then say where it is."""
+"""*Save labels and measurements*: choose a folder, save image by image in the
+background, then say where it is."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import QFileDialog
 
 from ..bundle import slug
-from ..processing.cellprofiler import saving
+from ..processing.measurements import saving
 from ..processing.model_record import weakest_kept
 from ..rows import unchecked
 from ..words import are, count
@@ -33,14 +33,15 @@ class NoSpace(ValueError):
 
 
 class SaveJob(Background):
-    """Saves a set for CellProfiler into ``folder``, one image per step."""
+    """Saves the labels of a set and their measurements in ``folder``, one image per
+    step."""
 
     def __init__(self, panel: Panel, ts: Any, folder: Path) -> None:
         super().__init__(panel, ts.conn)
         self.ts, self.folder = ts, folder
         self._of = panel.ts  # the training set, also when ``ts`` is all images
         self._steps: Generator[tuple[int, int], None, Path] | None = None
-        self._free = 0
+        self._free = self._before = 0
 
     def begin(self) -> None:
         self._steps = saving(self.ts, self.folder)
@@ -52,16 +53,16 @@ class SaveJob(Background):
         if self._free == 0:
             self.folder.mkdir(parents=True, exist_ok=True)
             self._free = shutil.disk_usage(self.folder).free
+            self._before = size_of(self.folder)  # saved here before
         try:
             done, total = next(self._steps)
         except StopIteration as end:
             return end.value
         if done == MEASURE:
-            used = sum(f.stat().st_size for f in self.folder.iterdir() if f.is_file())
-            needed = used / done * total
+            needed = (size_of(self.folder) - self._before) / done * total
             if needed > self._free:
                 raise NoSpace(
-                    f"The images and labels take about {gigabytes(needed)}, and "
+                    f"The files take about {gigabytes(needed)}, and "
                     f"{gigabytes(self._free)} is free there. Choose a folder on another "
                     "disk."
                 )
@@ -85,13 +86,13 @@ class SaveJob(Background):
             self.io(self._step, self._stepped, self.failed)
 
     def failed(self, error: BaseException) -> None:
-        self.panel.problem(error, "save for CellProfiler")
+        self.panel.problem(error, "save the labels")
         self.finish()
 
     def words(self) -> str:
         if self.stopping:
             return "Stopping after this image"
-        text = f"Saving {self.ts.name} for CellProfiler"
+        text = f"Measuring the labels of {self.ts.name}"
         if self.total:
             text += f": {self.done:,} of {count(self.total, 'image')}"
         left = self.left_words()
@@ -100,13 +101,13 @@ class SaveJob(Background):
     def stopped_words(self) -> str:
         return (
             f"Stopped after {self.done:,} of {count(self.total, 'image')}. The files in "
-            f"{self.folder} are not complete, and there is no table with them yet."
+            f"{self.folder} are not complete, and there are no measurements yet."
         )
 
     def closing_words(self) -> str:
         return (
-            f"The images for CellProfiler are being saved: {self.done:,} of {self.total:,}. "
-            "If you close now, save them again later."
+            f"The labels are being measured: {self.done:,} of {self.total:,} images. If "
+            "you close now, save them again later."
         )
 
     def show_page(self) -> None:
@@ -119,7 +120,8 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
     config, rows = ts.config, ts.units()
     out = sum(r.excluded for r in rows)
     missing = len(rows) - saved - out
-    said = [f"Saved {count(saved, 'image')} with labels for CellProfiler in {folder}."]
+    images = count(saved, "image")
+    said = [f"Saved the labels and measurements of {images} in {folder}."]
     if missing:
         said.append(f"{are(missing, 'image')} not labelled, so not in it.")
     if out:
@@ -130,12 +132,17 @@ def saved_words(ts: Any, saved: int, folder: Path) -> str:
     if open_:
         said.append(
             f"Nobody has corrected or checked the labels of {len(open_):,} of them; "
-            'the table says "no" there in the column Metadata_Checked.'
+            'the tables say "no" there in the column checked_by_person.'
         )
     weakest = weakest_kept(config)
     if weakest.concerns(open_):
         said.append(weakest.words)
     return " ".join(said)
+
+
+def size_of(folder: Path) -> int:
+    """Bytes of all files in it."""
+    return sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
 
 
 def gigabytes(size: float) -> str:
@@ -149,7 +156,7 @@ def open_folder(folder: Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 
-def save_for_cellprofiler(panel: Panel, ts: Any) -> None:
+def save_results(panel: Panel, ts: Any) -> None:
     """Ask for a folder and save the set in a new folder inside it."""
     if panel.busy_with_job():
         return
@@ -159,11 +166,9 @@ def save_for_cellprofiler(panel: Panel, ts: Any) -> None:
     store = settings()
     chosen = QFileDialog.getExistingDirectory(
         panel,
-        "Choose where to save the folder for CellProfiler",
-        str(store.value("cellprofiler/folder", str(Path.home()))),
+        "Choose where to save the folder with labels and measurements",
+        str(store.value("results/folder", str(Path.home()))),
     )
     if chosen:
-        store.setValue("cellprofiler/folder", chosen)
-        panel.start_job(
-            SaveJob(panel, ts, Path(chosen) / f"{slug(ts.name)}_cellprofiler")
-        )
+        store.setValue("results/folder", chosen)
+        panel.start_job(SaveJob(panel, ts, Path(chosen) / f"{slug(ts.name)}_results"))
