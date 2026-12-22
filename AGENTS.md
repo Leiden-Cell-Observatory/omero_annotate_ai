@@ -75,6 +75,7 @@ a new file per feature.
 | `app/explore_*.py` | `test_app_explore.py` |
 | `app/annotate_*.py`, `app/outlining.py`, `app/places.py`, `app/rule.py`, `app/history_panel.py` | `test_app_annotate.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
+| what was accepted, whatever crashes when (random, on the fakes) | `test_accepted_work.py` |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |
 | whole job in the app, by two people, on Docker OMERO | `test_app_whole_job.py` (its people and plate: `tests/app_lab.py`) |
 
