@@ -281,13 +281,11 @@ class OverviewPage(QWidget):
         self.elsewhere: dict[str, QPushButton] = {}
         over_all = outlined_in(ts.config) is not None
         for method, text in ELSEWHERE:
-            go = getattr(window, method, None)
             if method == "train" and over_all:
                 continue  # its outlines are a model's own
-            if go is not None:
-                button = _button(text, lambda go=go: go(ts))
-                self.elsewhere[method] = button
-                actions.addWidget(button)
+            button = _button(text, lambda to=method: getattr(window, to)(ts))
+            self.elsewhere[method] = button
+            actions.addWidget(button)
 
         self.may = _words()
         self.news = _words()
@@ -472,11 +470,8 @@ class OverviewPage(QWidget):
         # One filled button: what comes next. A set over all images has nothing to
         # train on, so what is left there is to look at it.
         after = "run_model" if facts.good_model else "train"
-        after = (
-            after
-            if after in self.elsewhere and "train" in self.elsewhere
-            else "explore"
-        )
+        if "train" not in self.elsewhere:
+            after = "explore"
         for method, button in self.elsewhere.items():
             _fill(button, may_write and not to_outline and method == after)
         others = self.others_images()

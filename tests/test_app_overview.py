@@ -437,17 +437,6 @@ class TestNextStep:
         page.check_all.click()
         assert window.asked == [{"review": True}]
 
-    def test_other_pages_show_when_the_window_has_them(
-        self, qtbot, window, shared, monkeypatch
-    ):
-        monkeypatch.delattr(MainWindow, "train")
-        assert "train" not in shown(qtbot, window, shared.ben).elsewhere
-        opened = []
-        window.train = opened.append
-        page = shown(qtbot, window, shared.anna)
-        page.elsewhere["train"].click()
-        assert opened == [shared.anna]
-
     def test_explore_and_back(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.anna)
         page.elsewhere["explore"].click()
