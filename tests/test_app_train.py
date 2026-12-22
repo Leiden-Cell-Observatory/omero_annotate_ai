@@ -449,7 +449,8 @@ class TestAnotherComputer:
         assert folder.parent == tmp_path / "drive"
         assert visible(page, "away") and not visible(page, "form")
         assert f'scp -r "{folder}" USER@COMPUTER:' in text(page.away)
-        assert "sbatch train.sh" in text(page.away)
+        # one by one: both pasted at once would train twice
+        assert {"bash train.sh", "sbatch train.sh"} < set(text(page.away).split("\n"))
 
         # The app was closed meanwhile: the page still knows.
         self.train_there(folder, tmp_path / "cluster" / folder.name)

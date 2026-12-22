@@ -304,11 +304,13 @@ class TrainPage(QWidget):
             self.where.setText(
                 f"Training on another computer, with the folder {folder}"
             )
-            for number, (words, command) in enumerate(training.steps(folder), 1):
+            steps = training.steps(folder)
+            for number, (words, command) in enumerate(steps, 1):
                 self.steps.addWidget(_text(f"{number}. {words}"))
                 self.steps.addWidget(_Command(command))
             self.arrived.setText(
-                "5. Then take the model back here. It is tested on this computer first."
+                f"{len(steps) + 1}. Then take the model back here. It is tested on this "
+                "computer first."
             )
             self.take.setText("Take the model back")
         _fill(self.take, True)

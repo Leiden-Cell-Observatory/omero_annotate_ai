@@ -442,10 +442,8 @@ def steps(folder: Path) -> list[tuple[str, str]]:
             "On that computer, the first time only:",
             f"cd {folder.name}\nbash {SCRIPT} install",
         ),
-        (
-            "Then train. The second line is for a cluster with Slurm.",
-            f"bash {SCRIPT}\nsbatch {SCRIPT}",
-        ),
+        ("Then train:", f"bash {SCRIPT}"),
+        ("Instead of step 3 on a cluster with Slurm:", f"sbatch {SCRIPT}"),
         (
             "When it has finished, copy the result back into the folder on this "
             "computer.",
