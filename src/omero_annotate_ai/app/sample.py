@@ -17,10 +17,11 @@ import cv2
 import numpy as np
 from qtpy.QtCore import QRectF, Signal
 from qtpy.QtGui import QColor, QImage, QPainter
-from qtpy.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from ..sources.base import PROJECTIONS, ImageMeta, ImageSource, Region, project
 from . import theme
+from .labels import wrapped
 
 Run = Callable[
     [Callable[[], Any], Callable[[Any], None], Callable[[BaseException], None]], None
@@ -196,9 +197,7 @@ class SampleView(QWidget):
         self._on_top: list[tuple[int, str]] = []
         self._projection = ""
         self.picture = _Picture()
-        self.caption = QLabel()
-        self.caption.setProperty("role", "muted")
-        self.caption.setWordWrap(True)
+        self.caption = wrapped(role="muted")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)

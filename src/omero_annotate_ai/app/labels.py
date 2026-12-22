@@ -41,7 +41,7 @@ class NameLabel(QLabel):
     def resizeEvent(self, event: Any) -> None:  # noqa: N802
         super().resizeEvent(event)
         whole = self._shown() == self.text()
-        self.setToolTip("" if whole else f"<p>{html.escape(self.text())}</p>")
+        self.setToolTip("" if whole else tip(self.text()))
 
     def paintEvent(self, _: Any) -> None:  # noqa: N802
         self.style().drawItemText(
@@ -55,14 +55,26 @@ class NameLabel(QLabel):
         )
 
 
-def wrapped(text: str = "", role: str = "") -> QLabel:
-    """A sentence that may hold such a name: not read as HTML, and a name without a
-    space in it does not widen the window."""
-    label = QLabel(text)
+def tip(text: str) -> str:
+    """``text`` for a tooltip: a name in it is not read as HTML, and it is wrapped."""
+    return "<p>" + html.escape(text).replace("\n", "<br>") + "</p>"
+
+
+def plain(text: str = "", role: str = "") -> QLabel:
+    """A line that may hold such a name: not read as HTML."""
+    label = QLabel()
     label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setText(text)
+    label.setProperty("role", role)
+    return label
+
+
+def wrapped(text: str = "", role: str = "") -> QLabel:
+    """A sentence that may hold such a name; one without a space in it does not widen
+    the window."""
+    label = plain(text, role)
     label.setWordWrap(True)
     label.setMinimumWidth(1)
-    label.setProperty("role", role)
     return label
 
 

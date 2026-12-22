@@ -38,6 +38,12 @@ Newest first. The full list of pull requests per version is on
   certificate before it sends a password ([how](troubleshooting.md)), *Stay logged in* is
   no longer ticked there, and *Log out* also ends the saved login. On Linux and
   macOS only you can open the folder with saved logins.
+- **Run a trained model on all images in the desktop app**
+  ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
+  it was, and the page says what to look at first.
+- **Which outlines a person has checked is kept with the set** and shared on OMERO. The app
+  shows how many are not checked; `Metadata_Checked` in the CellProfiler table is `yes` for
+  outlines a person drew, corrected or accepted. *Save for CellProfiler* is in the app too.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.

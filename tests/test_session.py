@@ -19,6 +19,7 @@ from omero_annotate_ai.events import (
     UnitExcluded,
     UploadFailed,
 )
+from omero_annotate_ai.rows import unchecked
 from tests.fakes import annotate, create_set, image_mask, omero_set, reopen
 
 
@@ -198,6 +199,36 @@ class TestAnnotationSession:
         masks = list((pipeline.bundle_dir / "annotation_output").glob("*_mask.tif"))
         assert len(masks) == 2
         assert all(a.processed and a.mask_digest for a in pipeline.rows)
+
+
+@pytest.mark.unit
+class TestOtherTool:
+    def test_records_the_tool_and_hands_out_the_units_asked_for(self, tmp_path):
+        ts, omero = ready_pipeline(tmp_path)
+        session = ts.start_session(tool="Cellpose 4.2", model="m", batch_size=1)
+        wanted = ts.rows[2].annotation_id
+        batch = session.next_batch(only=[wanted])
+        assert [i.annotation_id for i in batch.items] == [wanted]
+        assert session.next_batch(only=[wanted]) is None
+        session.commit(batch, masks_for(batch))
+        session.finish()
+        record = omero.read_config(None, ts.table_id).sessions[-1]
+        assert (record.tool, record.model, record.n_annotated) == (
+            "Cellpose 4.2",
+            "m",
+            1,
+        )
+        assert [r.annotation_id for r in unchecked(ts.rows, ts.config)] == [wanted]
+
+    def test_reads_no_channels_a_program_does_not_look_at(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        source.arrays = {i: np.repeat(a, 2, axis=1) for i, a in source.arrays.items()}
+        config.display.context_channels = [1]
+        ts = create_set(config, source, omero, tmp_path / "home")
+        (item,) = ts.start_session(batch_size=1).next_batch().items
+        assert list(item.context) == ["ch1"]
+        (item,) = ts.start_session(batch_size=1, tool="Cellpose").next_batch().items
+        assert item.context == {}
 
 
 @pytest.mark.unit
@@ -736,6 +767,16 @@ def annotated_set(tmp_path, n_images=2, storage="omero"):
     return ts, source, omero
 
 
+def masks_of(batch):
+    """The saved masks of a review batch, as they are."""
+    result = {}
+    for item in batch.items:
+        path = batch.mask_dir / f"{item.annotation_id}.tif"
+        tifffile.imwrite(path, item.initial_mask)
+        result[item.annotation_id] = path
+    return result
+
+
 @pytest.mark.unit
 class TestReview:
     def test_annotated_units_come_with_their_saved_masks(self, tmp_path):
@@ -763,6 +804,46 @@ class TestReview:
             "all fine",
         )
         assert (omero.tables[ts.table_id]["claimed_by"] == "").all()
+
+    def test_looking_at_outlines_is_recorded_for_everybody(self, tmp_path):
+        ts, _, omero = annotated_set(tmp_path)
+        first, second = ts.rows
+        ts.review(ScriptedAnnotator(image_mask), ids=[first.annotation_id])
+        ts.review(
+            ScriptedAnnotator(image_mask, review_fn=edited), ids=[second.annotation_id]
+        )
+        published = omero.read_config(None, ts.table_id)
+        assert published.own_extension()["checked"] == [first.annotation_id]
+
+    def test_checked_lists_of_two_computers_are_joined(self, tmp_path):
+        ts, _, omero = annotated_set(tmp_path)
+        theirs = omero.read_config(None, ts.table_id)
+        theirs.extensions = {"omero_annotate_ai": {"checked": ["theirs"]}}
+        ts.mark_checked(["ours"])
+        omero.config_text[ts.table_id] = theirs.to_yaml()
+        ts.publish_config()
+        published = omero.read_config(None, ts.table_id)
+        assert published.own_extension()["checked"] == ["ours", "theirs"]
+
+    def test_a_publication_that_got_lost_is_repeated(self, tmp_path):
+        """Another computer read the config before this one and wrote after it."""
+        ts, _, omero = annotated_set(tmp_path)
+        without = omero.config_text[ts.table_id]
+        session = ts.start_session(review=True)
+        batch = session.next_batch()
+        session.commit(batch, masks_of(batch))
+
+        replace = omero.replace_config
+
+        def overwritten(conn, table_id, *args):
+            replace(conn, table_id, *args)
+            omero.config_text[table_id] = without
+            omero.replace_config = replace
+
+        omero.replace_config = overwritten
+        session.finish()
+        published = omero.read_config(None, ts.table_id)
+        assert len(published.own_extension()["checked"]) == 2
 
     def test_same_labels_in_a_wider_type_are_unchanged(self, tmp_path):
         # micro-SAM writes masks as uint32; the saved ones here are uint16.

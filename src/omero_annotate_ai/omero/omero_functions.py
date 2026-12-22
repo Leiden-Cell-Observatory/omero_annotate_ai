@@ -3,7 +3,7 @@
 import logging
 import os
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -725,11 +725,11 @@ def find_tagged(conn, image_id: int, tag: str) -> tuple[list[int], list[int]]:
     )
 
 
-def download_label(conn, label_id: int, most: int) -> np.ndarray | None:
+def download_label(conn, label_id: int, most: Callable[[], int]) -> np.ndarray | None:
     """Pixels of an uploaded label file, or None if it no longer exists.
 
     Raises:
-        IntegrityError: It holds more than ``most`` pixels, those of its image.
+        IntegrityError: It holds more than ``most()`` pixels, those of its image.
     """
     if conn.getObject("FileAnnotation", int(label_id)) is None:
         return None

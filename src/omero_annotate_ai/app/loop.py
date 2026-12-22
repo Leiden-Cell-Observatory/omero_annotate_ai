@@ -536,7 +536,9 @@ class AnnotateLoop(QObject):
             # Accepted in an earlier run that could not save it: not to be drawn twice.
             left = mask_path(self._ts.bundle_dir, item.annotation_id)
             with contextlib.suppress(Exception):
-                labels = read_tiff(left, item.pixels.size) if left.exists() else None
+                labels = (
+                    read_tiff(left, lambda: item.pixels.size) if left.exists() else None
+                )
             if labels is not None and labels.shape != item.pixels.shape[:2]:
                 labels = None
         name, well, condition = item.annotation_id, "", ""

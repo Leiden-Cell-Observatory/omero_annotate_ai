@@ -3,6 +3,7 @@
 import logging
 import shutil
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -442,7 +443,7 @@ def _records_from_table(
                 logger.warning(f"Skipping annotation {annotation_id}: no label")
             continue
         recorded = str(row.get("mask_digest") or "")
-        label = read_tiff(label_path, most_pixels(source, unit))
+        label = read_tiff(label_path, partial(most_pixels, source, unit))
         if recorded and recorded != "nan" and pixel_digest(label) != recorded:
             iscc = str(row.get("mask_iscc") or "")
             change = describe_change(iscc if iscc != "nan" else None, label, mask=True)

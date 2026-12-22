@@ -116,12 +116,17 @@ class TestReadTiff:
         tifffile.imwrite(path, np.zeros((4100, 4100), np.uint8), compression="zlib")
         assert path.stat().st_size < 50_000
         with pytest.raises(IntegrityError, match="mask.tif holds 16810000 pixels"):
-            read_tiff(path, 100)
-        assert read_tiff(path, 4100 * 4100).shape == (4100, 4100)
+            read_tiff(path, lambda: 100)
+        assert read_tiff(path, lambda: 4100 * 4100).shape == (4100, 4100)
+
+    def test_a_small_one_asks_nothing(self, tmp_path):
+        path = tmp_path / "mask.tif"
+        tifffile.imwrite(path, np.zeros((64, 64), np.uint8))
+        assert read_tiff(path, lambda: pytest.fail("asked")).shape == (64, 64)
 
     def test_a_tile_larger_than_the_image(self, tmp_path):
         path = tmp_path / "mask.tif"
         tile = {"tile": (4112, 4112), "compression": "zlib"}
         tifffile.imwrite(path, np.zeros((10, 10), np.uint8), **tile)
         with pytest.raises(IntegrityError):
-            read_tiff(path, 100)
+            read_tiff(path, lambda: 100)

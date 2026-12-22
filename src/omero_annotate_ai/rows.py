@@ -25,7 +25,7 @@ from .planning import ImageIdentity, Unit
 from .sources.uri import omero_uri
 
 if TYPE_CHECKING:
-    from .core.annotation_config import SessionRecord
+    from .core.annotation_config import AnnotationConfig, SessionRecord
 
 Category = Literal["training", "validation", "test"]
 SPLIT_CATEGORIES: tuple[Category, ...] = ("training", "validation", "test")
@@ -35,6 +35,9 @@ OMERO_ID_UNSET = 0
 
 EXCLUDED = "excluded"
 """``annotation_type`` of a unit the annotator excluded (see :attr:`Row.excluded`)."""
+
+EXTERNAL_TOOL = "external tool"
+"""Session tool recorded when nobody said which tool made the masks."""
 
 
 class Row(BaseModel):
@@ -700,6 +703,39 @@ def drawn_by(row: Row, sessions: Sequence[SessionRecord]) -> str:
     """Who drew (or last changed) a row's outlines: the user of its session, or the
     program for a session that collected masks made by one."""
     return next((_who(s) for s in sessions if s.id == row.session), UNKNOWN)
+
+
+def checked_by_person(config: AnnotationConfig) -> Callable[[Row], bool]:
+    """Whether a person has seen a row's outlines, from what the set records: drew
+    or corrected them (the row's session names no other tool), or looked at them and
+    left them as they were (listed as ``checked``)."""
+    own = config.own_extension()
+    listed = set(own.get("checked", ()))
+    sessions = {s.id: s for s in config.sessions}
+
+    def checked(row: Row) -> bool:
+        if row.annotation_id in listed:
+            return True
+        session = sessions.get(row.session)
+        if session is None:
+            return False
+        if session.tool is None:
+            return True
+        # A run on all images copies the hand outlines in without naming a tool.
+        return "outlined_in" in own and session.tool == EXTERNAL_TOOL
+
+    return checked
+
+
+def unchecked(rows: Iterable[Row], config: AnnotationConfig) -> list[Row]:
+    """The rows outlined by another program that no person has looked at."""
+    checked = checked_by_person(config)
+    tools = {s.id for s in config.sessions if s.tool is not None}
+    return [
+        r
+        for r in rows
+        if r.processed and not r.excluded and r.session in tools and not checked(r)
+    ]
 
 
 def by_person(

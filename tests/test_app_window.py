@@ -17,8 +17,9 @@ pytest.importorskip("qtpy")
 import Ice  # noqa: E402
 from qtpy.compat import isalive  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
+from qtpy.QtGui import QPixmap  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
-from qtpy.QtWidgets import QWidget  # noqa: E402
+from qtpy.QtWidgets import QLabel, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
 from omero_annotate_ai.app import window as window_module  # noqa: E402
@@ -110,7 +111,7 @@ class TestSetsPage:
         assert row.name.textFormat() == Qt.TextFormat.PlainText
 
     def test_timepoints_are_not_called_images(self):
-        parts = Mock(progress={"training": (1, 12)}, noun="part")
+        parts = Mock(progress={"training": (1, 12)}, noun="part", unchecked=0)
         assert sets_page.progress_words(parts) == "1 of 12 parts"
 
     def test_last_used_set_comes_first(self, qtbot, window, tmp_path):
@@ -159,7 +160,7 @@ class TestSetsPage:
         def summarize(ref, conn=None):
             if ref == 41:
                 rows_from_frame(table)
-            return Mock(progress={"training": (1, 3)}, noun="image")
+            return Mock(progress={"training": (1, 3)}, noun="image", unchecked=0)
 
         monkeypatch.setattr(sets_page, "summarize", summarize)
         window.conn = Mock(host="omero.example.org")
@@ -179,7 +180,9 @@ class TestSetsPage:
             lambda conn, known: [SetEntry(42, "shared", "OMERO omero.example.org")],
         )
         summary = Mock(
-            progress={"training": (14, 50), "validation": (0, 10)}, noun="image"
+            progress={"training": (14, 50), "validation": (0, 10)},
+            noun="image",
+            unchecked=3,
         )
         real = sets_page.summarize
         monkeypatch.setattr(
@@ -193,7 +196,7 @@ class TestSetsPage:
         qtbot.waitUntil(lambda: page.list.count() == 2, timeout=5000)
         qtbot.waitUntil(lambda: rows(page)[1].progress.text() != "", timeout=5000)
         assert [r.name.text() for r in rows(page)] == ["organoids", "shared"]
-        assert rows(page)[1].progress.text() == "14 of 60 images"
+        assert rows(page)[1].progress.text() == "14 of 60 images, 3 not checked"
 
     @pytest.mark.parametrize("fails", [False, True])
     def test_a_listing_that_ends_after_leaving_is_ignored(
@@ -358,7 +361,7 @@ class TestSetsOnOtherServers:
 
         def summary(ref, conn=None):
             if isinstance(ref, int):
-                return Mock(progress={"training": (3, 3)}, noun="image")
+                return Mock(progress={"training": (3, 3)}, noun="image", unchecked=0)
             return real(ref, conn)
 
         monkeypatch.setattr(sets_page, "summarize", summary)
@@ -504,7 +507,7 @@ class TestOpenSet:
         def slow(ref, conn=None):
             reading.append(ref)
             go_on.wait(5)
-            return Mock(progress={"training": (1, 2)}, noun="image")
+            return Mock(progress={"training": (1, 2)}, noun="image", unchecked=0)
 
         monkeypatch.setattr(sets_page, "summarize", slow)
         monkeypatch.setattr(sets_page, "set_access", lambda *a: Mock(write=True))
@@ -721,6 +724,26 @@ class TestLogin:
         assert split_host(" omero.example.org ") == ("omero.example.org", None)
         url = "wss://idr.openmicroscopy.org/omero-ws"
         assert split_host(url) == (url, None)
+
+
+class TestNamesOfOthers:
+    """Qt would load the picture of a name that is written as HTML, also from the
+    computer of whoever wrote it."""
+
+    def test_they_are_shown_as_typed(self, qtbot, tmp_path):
+        from omero_annotate_ai.app.labels import plain, tip, wrapped
+
+        QPixmap(300, 900).save(str(tmp_path / "x.png"))
+        name = f'<img src="{tmp_path / "x.png"}">'
+        row = SetRow(SetEntry(1, name, f"OMERO {name}"))
+        for label in (row.name, row.place, plain(name), wrapped(name)):
+            qtbot.addWidget(label)
+            assert label.text().endswith(name)
+            assert label.sizeHint().height() < 500
+        shown = QLabel(tip(name))  # Qt decides by itself what a tooltip is
+        qtbot.addWidget(shown)
+        assert shown.sizeHint().height() < 500
+        assert tip("R & D\nA < B") == "<p>R &amp; D<br>A &lt; B</p>"
 
 
 class TestTheme:

@@ -396,6 +396,24 @@ class TestNextStep:
         page.check_others.click()
         assert window.asked == [{"review": True, "ids": shared.keys[:3]}]
 
+    def test_what_somebody_checked_is_not_asked_again(self, qtbot, window, shared):
+        page = shown(qtbot, window, shared.ben)
+        first, *others = page.others_images()
+        shared.ben.mark_checked([first])
+        page.refresh()
+        qtbot.waitUntil(lambda: page.others_images() == others, timeout=5000)
+
+    def test_outlines_of_a_model_nobody_checked_are_counted(
+        self, qtbot, window, shared
+    ):
+        published = shared.omero.read_config(None, shared.ben.table_id)
+        for session in (published.sessions[0], shared.ben._config.sessions[0]):
+            session.tool = "Cellpose 4.2"
+        shared.omero.config_text[shared.ben.table_id] = published.to_yaml()
+        page = shown(qtbot, window, shared.ben)
+        n = page.facts.unchecked
+        assert n and page.summary.text().endswith(f", {n} not checked")
+
     def test_alone_there_is_nobody_to_check(self, qtbot, window, tmp_path):
         config, source, omero = omero_set(tmp_path)
         ts = create_set(config, source, omero, tmp_path / "a")

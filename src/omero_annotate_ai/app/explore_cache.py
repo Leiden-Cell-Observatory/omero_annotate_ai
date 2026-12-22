@@ -57,7 +57,9 @@ def read_pixels(ts: Any, row: Row) -> np.ndarray:
     from where the images are."""
     if _is_here(ts, row):
         path = input_path(ts.bundle_dir, row.annotation_id)
-        pixels = read_tiff(path, path.stat().st_size)  # it is saved uncompressed
+        pixels = read_tiff(
+            path, lambda: path.stat().st_size
+        )  # it is saved uncompressed
         if row.input_digest is None or pixel_digest(pixels) == row.input_digest:
             return pixels
     ts.ensure_connected()
@@ -76,7 +78,7 @@ def read_mask(ts: Any, row: Row) -> np.ndarray | None:
         return None
     path = mask_path(ts.bundle_dir, row.annotation_id)
     if path.exists():
-        mask = read_tiff(path, ts.most_pixels(row))
+        mask = read_tiff(path, lambda: ts.most_pixels(row))
         if ts.is_local or row.label_id is None or pixel_digest(mask) == row.mask_digest:
             return mask
     if not ts.is_local and row.label_id is not None:

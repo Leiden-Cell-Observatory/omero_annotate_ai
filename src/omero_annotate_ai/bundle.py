@@ -151,11 +151,12 @@ def pixel_digest(pixels: np.ndarray) -> str:
 _ALWAYS_FINE = 2**24
 
 
-def check_tiff(path: Path, most: int) -> None:
-    """Refuse a TIFF whose header announces more than ``most`` pixels.
+def check_tiff(path: Path, most: Callable[[], int]) -> None:
+    """Refuse a TIFF whose header announces more than ``most()`` pixels.
 
     A mask on OMERO can be from anybody in the group, and a few MB of one can unfold
-    to more than the memory holds. Small ones pass whatever the image is.
+    to more than the memory holds. Small ones pass without a look at the image, which
+    may take a question to OMERO.
 
     Raises:
         IntegrityError: The file holds more pixels than its image.
@@ -165,14 +166,14 @@ def check_tiff(path: Path, most: int) -> None:
         size = max(
             math.prod(n) for s in tif.series for n in (s.shape, s.keyframe.chunks)
         )
-    if size > max(most, _ALWAYS_FINE):
+    if size > _ALWAYS_FINE and size > (limit := most()):
         raise IntegrityError(
-            f"The file {path.name} holds {size} pixels and its image only {most}, so it "
+            f"The file {path.name} holds {size} pixels and its image only {limit}, so it "
             "is not read. Ask the owner of the set who put it there."
         )
 
 
-def read_tiff(path: Path, most: int) -> np.ndarray:
+def read_tiff(path: Path, most: Callable[[], int]) -> np.ndarray:
     """The pixels of a TIFF somebody else may have made, after :func:`check_tiff`."""
     check_tiff(path, most)
     return np.asarray(tifffile.imread(path))

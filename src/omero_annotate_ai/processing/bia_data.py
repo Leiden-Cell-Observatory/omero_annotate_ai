@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import shutil
 import warnings
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -95,12 +97,12 @@ def integrity_message(changed_images: list[str], changed_masks: list[str]) -> st
 
 
 def _download_mask(
-    conn: Any, label_id: int, dest: Path, tmp_dir: Path, most: int
+    conn: Any, label_id: int, dest: Path, tmp_dir: Path, most: Callable[[], int]
 ) -> bool:
     """Download the mask FileAnnotation ``label_id`` to ``dest``. False if unavailable.
 
     Raises:
-        IntegrityError: It holds more than ``most`` pixels, those of its image.
+        IntegrityError: It holds more than ``most()`` pixels, those of its image.
     """
     label_id = int(label_id)
     file_ann = conn.getObject("FileAnnotation", label_id)
@@ -249,7 +251,7 @@ def prepare_bia_data_from_table(
                     annotation.label_id,
                     mask_file,
                     tmp_dir,
-                    most_pixels(source, annotation),
+                    partial(most_pixels, source, annotation),
                 ):
                     recorded = annotation.mask_digest
                     if recorded and file_digest(mask_file) != recorded:

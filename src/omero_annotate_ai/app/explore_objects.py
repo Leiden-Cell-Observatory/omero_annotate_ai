@@ -16,7 +16,6 @@ from qtpy.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 from qtpy.QtWidgets import (
     QFrame,
     QHBoxLayout,
-    QLabel,
     QPushButton,
     QScrollArea,
     QToolTip,
@@ -27,6 +26,7 @@ from qtpy.QtWidgets import (
 from . import theme
 from .explore_data import View, facet_label, images, objects
 from .explore_wall import INK, Wall, gray_image
+from .labels import plain, tip, wrapped
 from .population import MEASURE, MEASURES, Cut, Group, Population
 
 CUTS_BYTES = 128 * 1024 * 1024
@@ -362,9 +362,11 @@ class GroupChart(QWidget):
             n = objects(int(group.members.sum()))
             QToolTip.showText(
                 event.globalPosition().toPoint(),
-                f"{group.name}: {n} in {images(group.images)}.\n"
-                "Objects of one image are alike, so count the images, not the "
-                "objects.\nEach row is scaled to its own highest bar.",
+                tip(
+                    f"{group.name}: {n} in {images(group.images)}.\n"
+                    "Objects of one image are alike, so count the images, not the "
+                    "objects.\nEach row is scaled to its own highest bar."
+                ),
                 self,
             )
 
@@ -653,12 +655,9 @@ class ObjectsPanel(QFrame):
             histogram.brushed.connect(lambda r, k=key: self.brushed.emit(k, r))
             histogram.activated.connect(lambda k=key: self.activated.emit(k))
             column.addWidget(histogram)
-        self.compared = QLabel()
-        self.compared.setProperty("role", "strong")
+        self.compared = plain(role="strong")
         self.compared.setContentsMargins(MARGIN, 10, MARGIN, 6)
-        self.fairness = QLabel()
-        self.fairness.setProperty("role", "muted")
-        self.fairness.setWordWrap(True)
+        self.fairness = wrapped(role="muted")
         self.fairness.setFont(small_font(self))
         self.fairness.setContentsMargins(MARGIN, 0, MARGIN, 4)
         self.only_shared = QPushButton()

@@ -41,6 +41,9 @@ jobs:
           sed "s|^RELEASE=\"\"|RELEASE=\"$TAG\"|" install.sh > dist/install.sh
           cp dist/install.sh bundle/
           tar -czf dist/omero-annotate-installer.tar.gz -C bundle .
+          sum="$(sha256sum dist/omero-annotate-installer.tar.gz | cut -d' ' -f1)"
+          sed -i "s|^RELEASE_SUM=\"\"|RELEASE_SUM=\"$sum\"|" dist/install.sh
+          grep -q "^RELEASE_SUM=\"$sum\"" dist/install.sh
       - uses: actions/upload-artifact@v7
         with:
           name: bundle
@@ -155,6 +158,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd files && sha256sum -- * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" files/* --draft --repo "$GITHUB_REPOSITORY" \
             --title "OMERO Annotate ${GITHUB_REF_NAME#app-v}" \
             --notes "Windows: OMERO-Annotate-Setup.exe. macOS and Linux: sh install.sh."

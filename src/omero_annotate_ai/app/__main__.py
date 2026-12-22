@@ -47,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow()
     sys.excepthook = window.unexpected
     window.go_home()
+    window.offer_interrupted()
     window.show()
     code = app.exec()
     if window.unfinished:

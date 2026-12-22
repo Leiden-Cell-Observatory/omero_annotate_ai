@@ -14,10 +14,11 @@ import importlib.metadata
 import logging
 import secrets
 import warnings
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -40,7 +41,7 @@ from .bundle import (
     read_tiff,
     server_slug,
 )
-from .core.annotation_config import AnnotationConfig, SessionRecord
+from .core.annotation_config import OWN_EXTENSION, AnnotationConfig, SessionRecord
 from .errors import (
     ConfigError,
     NoWriteAccess,
@@ -81,11 +82,13 @@ from .processing.image_functions import generate_patch_coordinates
 from .provenance import image_code
 from .reconcile import reconcile
 from .rows import (
+    EXTERNAL_TOOL,
     Category,
     Row,
     keep_local_values,
     rows_from_frame,
     rows_to_frame,
+    unchecked,
     unit_noun,
 )
 from .session import AnnotationSession, commit_unit
@@ -127,8 +130,6 @@ DESCRIPTION_FIELDS = frozenset(
 
 # Where external tools (e.g. Cellpose) write masks for collect_masks.
 EXTERNAL_OUTPUT = "external_output"
-EXTERNAL_TOOL = "external tool"
-"""Session tool recorded when collect_masks is not told which tool made the masks."""
 
 
 def _well_name(row: int, column: int) -> str:
@@ -214,10 +215,16 @@ class OmeroWrites:
         """``(label_ids, roi_ids)`` on the image carrying exactly ``tag``."""
         return omero_functions.find_tagged(conn, image_id, tag)
 
-    def download_label(self, conn: Any, label_id: int, most: int) -> np.ndarray | None:
+    def download_label(
+        self, conn: Any, label_id: int, most: Callable[[], int]
+    ) -> np.ndarray | None:
         """An uploaded label file's pixels, or None if it is gone; one with more than
-        ``most`` pixels is refused."""
+        ``most()`` pixels is refused."""
         return omero_functions.download_label(conn, label_id, most)
+
+    def find_tables(self, conn: Any) -> list[tuple[int, str, str]]:
+        """``(table_id, name, created)`` of the sets this user can see, newest first."""
+        return tracking_table.find_tables(conn, limit=5000)
 
     def object_exists(self, conn: Any, kind: str, object_id: int) -> bool:
         """Whether an OMERO object (e.g. ``"Roi"``) still exists."""
@@ -624,11 +631,17 @@ class TrainingSet:
         )
         return [Row.from_unit(unit) for unit in units]
 
-    def prepare_item(self, annotation: Row, *, with_mask: bool = False) -> BatchItem:
+    def prepare_item(
+        self,
+        annotation: Row,
+        *,
+        with_mask: bool = False,
+        with_context: bool = True,
+    ) -> BatchItem:
         """Load a unit for annotation and save its input image(s) into the bundle.
 
         Records the digest of the pixels shown to the annotator. ``with_mask`` adds
-        the unit's saved mask (a review).
+        the unit's saved mask (a review), ``with_context`` the channels shown on top.
         """
         self.choose_slice(annotation)
         meta = self._meta_for(annotation)
@@ -640,7 +653,7 @@ class TrainingSet:
         return BatchItem(
             annotation_id=annotation.annotation_id,
             pixels=pixels,
-            context=self._context_for(image_obj, meta),
+            context=self._context_for(image_obj, meta) if with_context else {},
             unit=annotation.unit(),
             initial_mask=self.saved_mask(annotation) if with_mask else None,
         )
@@ -655,7 +668,8 @@ class TrainingSet:
         """The unit's mask: the folder's copy if it matches the recorded digest,
         else the label file on OMERO (saved into the folder if it has none)."""
         path = mask_path(self.bundle_dir, annotation.annotation_id)
-        here = read_tiff(path, self.most_pixels(annotation)) if path.exists() else None
+        most = partial(self.most_pixels, annotation)
+        here = read_tiff(path, most) if path.exists() else None
         if here is not None and pixel_digest(here) == annotation.mask_digest:
             return here
         if not self.is_local and annotation.label_id is not None:
@@ -672,7 +686,7 @@ class TrainingSet:
         Raises:
             IntegrityError: It holds more pixels than the unit's image.
         """
-        most = self.most_pixels(annotation)
+        most = partial(self.most_pixels, annotation)
         return self.omero_writes.download_label(self.conn, label_id, most)
 
     def most_pixels(self, annotation: Row) -> int:
@@ -1355,15 +1369,44 @@ class TrainingSet:
         cancel: Callable[[], bool] | None = None,
         images: Sequence[Any] | None = None,
     ) -> TrainingSet:
-        """A new training set: select the images, plan the units, start tracking.
+        """A new training set: select the images, plan the units (:meth:`plan`) and
+        start tracking them (:meth:`start_tracking`).
+
+        Raises:
+            ConfigError: ``config`` already belongs to a set (use :meth:`open`).
+            SelectionError: Too few images for the requested counts.
+        """
+        ts = cls.plan(
+            config,
+            conn,
+            home=home,
+            image_source=image_source,
+            omero_writes=omero_writes,
+            events=events,
+            cancel=cancel,
+            images=images,
+        )
+        ts.start_tracking()
+        return ts
+
+    @classmethod
+    def plan(
+        cls,
+        config: AnnotationConfig,
+        conn: Any = None,
+        *,
+        home: str | Path | None = None,
+        image_source: ImageSource | None = None,
+        omero_writes: OmeroWrites | None = None,
+        events: EventSink | None = None,
+        cancel: Callable[[], bool] | None = None,
+        images: Sequence[Any] | None = None,
+    ) -> TrainingSet:
+        """A set that is not tracked anywhere yet: its images are selected and its
+        units planned, nothing is written to OMERO. ``config`` itself is not changed.
 
         ``images`` (image handles of the image source) limits the selection to
         those images; by default the config's container or OME-Zarr URIs are used.
-
-        For ``storage: omero`` the tracking table is created (and linked to the
-        containers) and the config published next to it; ``storage: local`` sets
-        get a local ID. Either way the set's folder holds ``config.yaml`` and
-        ``tracking_table.csv``. ``config`` itself is not changed.
 
         Raises:
             ConfigError: ``config`` already belongs to a set (use :meth:`open`).
@@ -1392,19 +1435,29 @@ class TrainingSet:
         ts._config.omero_server = _with_web_url(
             ts._connected_server(), config.omero_server
         )
-        if not ts.is_local:
-            ts._config.identity.server = ts._server()
-            ts._config.identity.table_id = ts.omero_writes.create_table(
-                conn,
-                ts.rows,
-                ts._get_table_title(),
-                ts._config.omero.container_type,
-                ts._config.omero.get_all_container_ids(),
-            )
-        ts.save_local_table()
-        ts.save_config()
-        ts.publish_config()
         return ts
+
+    def start_tracking(self) -> None:
+        """Make a planned set real.
+
+        For ``storage: omero`` the tracking table is created (and linked to the
+        containers) and the config published next to it; ``storage: local`` sets
+        get a local ID. Either way the set's folder holds ``config.yaml`` and
+        ``tracking_table.csv``.
+        """
+        if not self.is_local:
+            self.ensure_connected()
+            self._config.identity.server = self._server()
+            self._config.identity.table_id = self.omero_writes.create_table(
+                self.conn,
+                self.rows,
+                self._get_table_title(),
+                self._config.omero.container_type,
+                self._config.omero.get_all_container_ids(),
+            )
+        self.save_local_table()
+        self.save_config()
+        self.publish_config()
 
     @classmethod
     def open(
@@ -1808,7 +1861,7 @@ class TrainingSet:
         if not self.is_local:
             self.write_table(new_rows)
         extensions = copy.deepcopy(self._config.extensions)
-        own = extensions.setdefault("omero_annotate_ai", {})
+        own = extensions.setdefault(OWN_EXTENSION, {})
         own.setdefault("added_units", []).append(
             {
                 "added": datetime.now().isoformat(timespec="seconds"),
@@ -1841,10 +1894,12 @@ class TrainingSet:
         batch_size: int | None = None,
         review: bool = False,
         ids: Sequence[str] | None = None,
+        tool: str | None = None,
     ) -> AnnotationSession:
         """A new session over the pending units, or a review of annotated ones.
 
-        See :mod:`..session`; ``ids`` limits a session to those units.
+        See :mod:`..session`; ``ids`` limits a session to those units, ``tool`` is
+        the program that draws the outlines when it is not this one.
 
         Raises:
             NoWriteAccess: The set is :attr:`read_only`.
@@ -1860,6 +1915,7 @@ class TrainingSet:
             cancel=self.cancel,
             review=review,
             ids=ids,
+            tool=tool,
         )
 
     def annotate(
@@ -1929,6 +1985,7 @@ class TrainingSet:
 
         - Description fields (:meth:`describe`): OMERO's copy, except fields set
           here.
+        - Checked units (:meth:`mark_checked`): those of both.
 
         Everything else in a set's config is fixed once it is created.
         """
@@ -1953,8 +2010,10 @@ class TrainingSet:
             if session_id in merged:
                 merged[session_id].note = note
         self._config.sessions = sorted(merged.values(), key=lambda s: s.id)
+        checked = {*_checked(self._config), *_checked(remote)}
         for name in DESCRIPTION_FIELDS - self._description_edits:
             setattr(self._config, name, getattr(remote, name))
+        self.mark_checked(checked)
         training = self._config.training
         for key in ("train_n", "validate_n", "test_n"):
             setattr(
@@ -2036,6 +2095,35 @@ class TrainingSet:
             record.note = note
         self.save_config()
         self.publish_config()
+        if record.kind == "review":
+            self._share_checked()
+
+    def _share_checked(self) -> None:
+        """Publish until OMERO has what was checked here: two computers publishing at
+        the same moment can overwrite each other."""
+        if self.table_id is None:
+            return
+        for _ in range(5):
+            remote = self.omero_writes.read_config(self.conn, self.table_id)
+            if remote is None or _checked(self._config) <= _checked(remote):
+                break
+            self.publish_config()
+
+    def mark_checked(self, keys: Collection[str]) -> None:
+        """Record that a person looked at the outlines of these units and left them as
+        they are. :meth:`save_config` keeps it, :meth:`publish_config` shares it."""
+        if keys:
+            own = self._config.extensions.setdefault(OWN_EXTENSION, {})
+            own["checked"] = sorted({*own.get("checked", ()), *keys})
+
+    def save_checked(self, keys: Collection[str]) -> None:
+        """:meth:`mark_checked`, kept in the folder and shared on OMERO at once."""
+        self.mark_checked(keys)
+        self.save_config()
+        if not self.is_local:
+            self.ensure_connected()
+        self.publish_config()
+        self._share_checked()
 
     def set_session_note(self, session_id: int, note: str) -> None:
         """Set (or replace) a session's note, locally and on OMERO.
@@ -2333,6 +2421,10 @@ class TrainingSet:
         return meta
 
 
+def _checked(config: AnnotationConfig) -> set[str]:
+    return set(config.own_extension().get("checked", ()))
+
+
 def _mode(selection: Any) -> Mode:
     """The selection mode of a plane selection (``specific`` when not given)."""
     mode = getattr(selection, "mode", None) or "specific"
@@ -2373,6 +2465,8 @@ class TrainingSetSummary:
     progress: dict[str, tuple[int, int]]
     sessions: tuple[SessionRecord, ...]
     excluded: dict[str, int] = dataclass_field(default_factory=dict[str, int])
+    unchecked: int = 0
+    """Outlined units no person has looked at (a model drew them)."""
     noun: str = "image"
     """What a unit is: an image, or a part of one (:func:`..rows.unit_noun`)."""
 
@@ -2480,5 +2574,6 @@ def summarize(
         progress=progress,
         sessions=tuple(config.sessions),
         excluded=excluded,
+        unchecked=len(unchecked(rows, config)),
         noun=unit_noun(rows),
     )

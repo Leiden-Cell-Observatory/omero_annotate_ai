@@ -170,6 +170,7 @@ class FakeOmero(OmeroWrites):
     fail: dict[str, int] = field(default_factory=dict)
     crash: dict[str, int] = field(default_factory=dict)
     tables: dict[int, pd.DataFrame] = field(default_factory=dict)
+    titles: dict[int, str] = field(default_factory=dict)
     labels: dict[int, Upload] = field(default_factory=dict)
     rois: dict[int, Upload] = field(default_factory=dict)
     configs: list[int] = field(default_factory=list)
@@ -225,8 +226,12 @@ class FakeOmero(OmeroWrites):
             raise ConnectionError(f"simulated {name} failure")
 
     # tables -------------------------------------------------------------------
+    def find_tables(self, conn):
+        return [(i, name, "") for i, name in reversed(self.titles.items())]
+
     def create_table(self, conn, rows, title, container_type, container_ids):
         table_id = self._new_id()
+        self.titles[table_id] = title
         self.tables[table_id] = new_table_frame(rows).drop(
             columns=list(self.missing_columns)
         )
@@ -351,6 +356,24 @@ def omero_set(tmp_path, n_images=3):
     config.training.validate_n = 0
     config.training.test_n = 0
     return config, source, FakeOmero()
+
+
+def plate_uris(conditions):
+    """For ``TrainingSet.get_image_uris``: every image of the fake source, in a well of
+    its own with the metadata ``conditions[image_id]``."""
+
+    def get_image_uris(self):
+        self._omero_wells = {
+            omero_uri(i): {
+                "well": f"A{i}",
+                "field": "0",
+                "well_metadata": conditions[i],
+            }
+            for i in self.image_source.arrays
+        }
+        return sorted(self._omero_wells)
+
+    return get_image_uris
 
 
 def image_mask(pixels):

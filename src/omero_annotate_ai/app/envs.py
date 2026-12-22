@@ -106,6 +106,18 @@ def weights(model: str) -> dict[str, str]:
     return {variable: str(folder / model)}
 
 
+def version(model: str) -> str:
+    """The version of the model's package in its environment, "" when unknown."""
+    base = prefix(model)
+    if base is None:
+        return ""
+    folders = [*base.glob("lib/python*/site-packages"), base / "Lib" / "site-packages"]
+    found = importlib.metadata.distributions(
+        name=_PACKAGE[model], path=[str(f) for f in folders]
+    )
+    return next((d.version for d in found), "")
+
+
 def installed() -> tuple[str, ...]:
     """The models that can run on this computer, in the order of :data:`MODELS`."""
     return tuple(m for m in MODELS if prefix(m) is not None)

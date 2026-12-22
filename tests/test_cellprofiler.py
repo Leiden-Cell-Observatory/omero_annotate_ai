@@ -9,7 +9,11 @@ from bioimage_annotation_schema import datamodel as bas
 
 from omero_annotate_ai.annotators import ScriptedAnnotator
 from omero_annotate_ai.errors import IntegrityError
-from omero_annotate_ai.processing.cellprofiler import _tile, save_for_cellprofiler
+from omero_annotate_ai.processing.cellprofiler import (
+    _tile,
+    save_for_cellprofiler,
+    saving,
+)
 from omero_annotate_ai.trainingset import TrainingSet
 from tests.fakes import FakeImage, FakeImageSource, create_set, omero_set
 
@@ -503,5 +507,12 @@ class TestChecked:
         tifffile.imwrite(
             ts.bundle_dir / "external_output" / name, two_objects(np.zeros((16, 16)))
         )
-        ts.collect_masks()  # Task 13 copies hand outlines without naming a tool
+        ts.collect_masks()  # as a run on all images copies hand outlines
         assert self.checked(ts, tmp_path) == ["yes"]
+
+    def test_saving_can_be_stopped_after_any_image(self, tmp_path):
+        ts, _, _ = self._model_set(tmp_path)
+        steps = saving(ts, tmp_path / "out")
+        assert next(steps) == (1, 3)
+        steps.close()
+        assert not list((tmp_path / "out").glob("*.csv"))

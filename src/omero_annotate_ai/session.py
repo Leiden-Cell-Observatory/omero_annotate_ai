@@ -371,8 +371,9 @@ class AnnotationSession:
     committed in parts and committed again (each unit is saved once); units never
     committed are handed back with :meth:`release` and stay pending for the next
     session. With ``review=True`` the annotated units (or those in ``ids``) are
-    handed out instead, each with its saved mask. Not thread-safe: call it from one
-    thread.
+    handed out instead, each with its saved mask. A session of another ``tool`` (a
+    model that outlines image after image) records it, and gets no context channels.
+    Not thread-safe: call it from one thread.
     """
 
     def __init__(
@@ -384,9 +385,11 @@ class AnnotationSession:
         cancel: Callable[[], bool] | None = None,
         review: bool = False,
         ids: Collection[str] | None = None,
+        tool: str | None = None,
     ) -> None:
         self._set = training_set
         self.review = review
+        self._tool = tool
         self._ids = None if ids is None else set(ids)
         self._batch_size = batch_size
         self._cancel = cancel
@@ -404,29 +407,30 @@ class AnnotationSession:
         self._finished = False
         self._log = SessionLog(training_set.bundle_dir)
         self.session = training_set.begin_session(
-            model, batch_size, kind="review" if review else "annotate"
+            model, batch_size, kind="review" if review else "annotate", tool=tool
         )
         self.token = claims.token(self.session, training_set.user)
         self.annotated = 0
         training_set.events(SessionStarted(self.session, len(self._pending())))
 
-    def _pending(self) -> list[Row]:
+    def _pending(self, only: Collection[str] | None = None) -> list[Row]:
         hours = self._set.config.workflow.claim_hours
         return [
             a
             for a in self._set.rows
             if ((a.processed and not a.excluded) if self.review else not a.processed)
             and (self._ids is None or a.annotation_id in self._ids)
+            and (only is None or a.annotation_id in only)
             and a.annotation_id not in self._handed_out
             and not (a.error or "").startswith(NEEDS_REVIEW)
             and not claims.held_by_other(a.claimed_by, a.claimed_at, self.token, hours)
         ]
 
-    def _choose(self) -> list[Row]:
+    def _choose(self, only: Collection[str] | None) -> list[Row]:
         """The next batch's units; on OMERO sets, claimed for this session."""
         if not self._set.is_local:
             self._set.refresh()
-        pending = self._pending()
+        pending = self._pending(only)
         pending.sort(key=lambda a: a.annotation_id in self._unreadable)
         if self._set.is_local:
             return pending[: self._batch_size or len(pending)]
@@ -442,21 +446,28 @@ class AnnotationSession:
         )
         return [a for a in pending if a.annotation_id in taken]
 
-    def next_batch(self) -> Batch | None:
-        """Load the next pending units (pixels, context channels, input images).
+    def next_batch(self, only: Collection[str] | None = None) -> Batch | None:
+        """Load the next pending units (pixels, context channels, input images), or
+        those of them in ``only``.
 
         Returns None when nothing is left to hand out. An image that cannot be loaded
         raises; calling this again hands out the others first.
         """
         self._set.ensure_connected()
-        chosen = self._choose()
+        chosen = self._choose(only)
         if not chosen:
             return None
         items: list[BatchItem] = []
         try:
             for done, annotation in enumerate(chosen, start=1):
                 check_cancel(self._set, self._cancel, "load")
-                items.append(self._set.prepare_item(annotation, with_mask=self.review))
+                items.append(
+                    self._set.prepare_item(
+                        annotation,
+                        with_mask=self.review,
+                        with_context=self._tool is None,
+                    )
+                )
                 self._set.events(Progress("load", done, len(chosen)))
         except BaseException as error:
             if not isinstance(error, Cancelled):
@@ -531,6 +542,8 @@ class AnnotationSession:
         self._counted.update(committed)
         self._excluded.difference_update(committed)
         self._unclaim({*outcome["unchanged"], *outcome["failed"], *outcome["conflict"]})
+        if self._tool is None:  # a person looked at them
+            self._set.mark_checked(outcome["unchanged"])
 
         for i in committed:
             self._known[i].add(by_id[i].label_id)
@@ -750,6 +763,8 @@ class AnnotationSession:
                 self._take_theirs(theirs, Path(mask))
                 return "conflict"
         outcome = review_unit(self._set, row, Path(mask), self.session, segmented_with)
+        if outcome == "unchanged":
+            self._set.mark_checked([annotation_id])
         if outcome == "revised":
             self._known[annotation_id].add(row.label_id)
             if annotation_id not in self._counted:  # a review first left unchanged

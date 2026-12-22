@@ -407,6 +407,12 @@ class SessionRecord(_Section):
 
 CONFIG_VERSION = 4
 
+OWN_EXTENSION = "omero_annotate_ai"
+"""Key in ``extensions`` of what this package keeps there. ``checked``: units whose
+outlines a person looked at and left as they were; ``outlined_in``: the set the
+outlines drawn by hand of an all-images set come from, and ``run`` the model that
+outlined the rest; ``added_units``: see :meth:`TrainingSet.add_units`."""
+
 # Keys earlier versions had, and where their meaning went. Loading a config that
 # still has one raises RemovedConfigKey naming the replacement (no silent migration).
 _REMOVED_KEYS: dict[tuple[str, ...], str] = {
@@ -647,6 +653,10 @@ class AnnotationConfig(BaseModel):
             if self.sampling.z_slices
             else [0]
         )
+
+    def own_extension(self) -> dict[str, Any]:
+        """What omero-annotate-ai keeps in ``extensions`` (empty when nothing is)."""
+        return dict(self.extensions.get(OWN_EXTENSION) or {})
 
     def to_dict(self) -> dict[str, Any]:
         """Convert configuration to dictionary."""

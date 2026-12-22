@@ -6,6 +6,9 @@ together.
 
 ## Save the folder
 
+In the app, press *Save for CellProfiler* on the page of a set and choose where. It makes a new
+folder there, named after the set. Or in Python:
+
 ```python
 from pathlib import Path
 
@@ -43,7 +46,7 @@ fluorescence channels as their brightest (maximum) projection.
 | `Image_FileName_<channel>`, `Image_PathName_<channel>` | Each channel's file |
 | `Image_ObjectsFileName_<objects>`, `Image_ObjectsPathName_<objects>` | The outlines |
 | `Metadata_Image`, `Metadata_Plate`, `Metadata_Well` | Where the image comes from |
-| `Metadata_Checked` | `yes`: a person drew, corrected or accepted these outlines. `no`: only a model did |
+| `Metadata_Checked` | `yes`: a person drew, corrected or accepted these outlines, also when accepted from the small picture of [*Check at a glance*](../run-on-all-images.md#what-checked-means). `no`: only a model did |
 | `Metadata_<key>` | One per key of the wells' key-value annotations, for example the treatment |
 
 `<channel>` is the channel's name in OMERO, with only letters, digits and `_` kept

@@ -13,6 +13,7 @@ import argparse
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from omero_annotate_ai.app import theme  # noqa: E402
-from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
+from omero_annotate_ai.app.models import ModelError, ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import pixel_digest  # noqa: E402
@@ -420,6 +421,198 @@ def models(window: MainWindow) -> QWidget:
     return dialog
 
 
+class StandInModel(ModelWorkers):
+    """Finds the bright cells of :func:`_plate`, without any model."""
+
+    def propose(self, model: str, pixels: Any, params: Any) -> Any:
+        from scipy import ndimage
+
+        time.sleep(0.05)
+        if pixels[0, 0] == 0:
+            raise ModelError("Cellpose 4 could not find objects: the image is empty")
+        smooth = ndimage.gaussian_filter(pixels.astype(np.float32), 2)
+        return ndimage.label(smooth > 1500)[0].astype(np.uint32)
+
+
+def _cells(image_id: int, count: int) -> Any:
+    """A 512 x 512 image with ``count`` cells."""
+    import cv2
+
+    rng = np.random.default_rng(image_id)
+    image = np.full((512, 512), 300, np.float32)
+    for _ in range(count):
+        centre = int(rng.integers(20, 490)), int(rng.integers(20, 490))
+        axes = int(rng.integers(10, 17)), int(rng.integers(8, 13))
+        if count > 100:  # debris
+            axes = 4, 3
+        turn = float(rng.integers(0, 180))
+        cv2.ellipse(image, centre, axes, turn, 0, 360, 4200, -1, cv2.LINE_AA)
+    noise = rng.normal(0, 120, image.shape)
+    return np.clip(cv2.GaussianBlur(image, (0, 0), 2) + noise, 1, 65535)
+
+
+def _plate(window: MainWindow) -> tuple[Any, Any]:
+    """A set on 12 of 60 images of a plate with four conditions, with a model."""
+    from omero_annotate_ai.annotators import ScriptedAnnotator
+    from omero_annotate_ai.processing.model_record import ModelInfo
+    from omero_annotate_ai.trainingset import TrainingSet
+    from tests.fakes import create_set, omero_set, plate_uris
+
+    config, source, omero = omero_set(None, n_images=60)
+    config.name, config.storage = "HeLa nuclei, plate 3", "local"
+    compounds = ("DMSO", "Nutlin-3a 1 µM", "Nutlin-3a 10 µM", "Untreated")
+    drugs = {i: {"Compound": compounds[(i - 1) // 15]} for i in source.arrays}
+    for i in source.arrays:
+        count = {31: 0, 44: 0, 8: 160}.get(i, 45 - 9 * ((i - 1) // 15 % 3) + i % 6)
+        source.arrays[i] = _cells(i, count).astype(np.uint16)[None, None, None]
+    source.arrays[57][:] = 0
+    TrainingSet.get_image_uris = plate_uris(drugs)  # type: ignore[method-assign]
+    window.models = StandInModel(prefix=lambda _: None)
+    chosen = [i for i in source.arrays if i % 5 == 0]
+    config.training.train_n, config.split.seed = len(chosen), 1
+    ts = create_set(
+        config, source, omero, window.home, images=list(map(source.get_image, chosen))
+    )
+    for row in ts.rows:
+        row.well_metadata = drugs[row.image_id]
+    ts.annotate(ScriptedAnnotator(lambda p: window.models.propose("", p, {})))
+    images = [
+        {
+            "annotation_id": r.annotation_id,
+            "image": r.image_uri,
+            "split": "test" if n % 3 == 0 else "training",
+            "used": True,
+            "conditions": dict(r.well_metadata),
+            "mask_digest": r.mask_digest,
+            **(
+                {"score": {"truth": 40, "matched": 36, "extra": 2}}
+                if n % 3 == 0
+                else {}
+            ),
+        }
+        for n, r in enumerate(ts.rows)
+    ]
+    record = {
+        "set": {"trained_channels": [0]},
+        "training": {"trainer": "cellpose", "version": "4.2.1.1", "params": {}},
+        "scoring": {"params": {"diameter": 0.0}},
+        "images": images,
+    }
+    score = {"images": 4, "truth": 160, "matched": 144, "extra": 8}
+    info = ModelInfo(
+        "Nuclei", None, "2026-12-21T10:00:00", 8, score, None, "a" * 64, record
+    )
+    folder = ts.bundle_dir / "models"
+    folder.mkdir()
+    (folder / info.file_name).touch()
+    (folder / f"{info.file_name}.json").write_text(info.to_json(), "utf-8")
+    return ts, info
+
+
+def run_ready(window: MainWindow) -> QWidget:
+    ts, _ = _plate(window)
+    window.run_model(ts)
+    page: Any = window.page
+    page.account.setText("maria @ omero.example.org, Organoid lab")
+    _until(lambda: page.run.isEnabled() and page.plan and not page.plan.trying)
+    return window
+
+
+def run_running(window: MainWindow) -> QWidget:
+    run_ready(window)
+    page: Any = window.page
+    page.run.click()
+    _until(lambda: window.job is not None and window.job.done >= 24)
+    return window
+
+
+def run_elsewhere(window: MainWindow) -> QWidget:
+    run_running(window)
+    sets(window)
+    return window
+
+
+def run_stopped(window: MainWindow) -> QWidget:
+    run_running(window)
+    page: Any = window.page
+    page.stop.click()
+    _until(lambda: window.job is None and page.run.text().startswith("Continue"))
+    return window
+
+
+def run_done(window: MainWindow) -> QWidget:
+    run_ready(window)
+    page: Any = window.page
+    page.run.click()
+    _until(lambda: window.job is None and page.save.isVisibleTo(page))
+    target = page.plan.target
+    target.mark_checked([r.annotation_id for r in target.rows if r.image_id in (31, 8)])
+    page._show()  # noqa: SLF001 - with some outlines checked
+    return window
+
+
+def run_judged(window: MainWindow) -> QWidget:
+    from datetime import datetime
+
+    from omero_annotate_ai.app import run_model
+    from omero_annotate_ai.core.annotation_config import SessionRecord
+
+    run_done(window)
+    page: Any = window.page
+    target = page.plan.target
+    sample = run_model.random_sample(target.units(), target.config)
+    assert sample is not None
+    target._config.sessions.append(  # noqa: SLF001 - a person's corrections
+        SessionRecord(id=99, user="maria", kind="review", started=datetime.now())
+    )
+    for row in target.rows:
+        if row.annotation_id in sample.ids[:2]:
+            row.session, row.segmented_with = 99, "Cellpose"
+    target.mark_checked(sample.ids)
+    page._show()  # noqa: SLF001
+    return window
+
+
+def run_glance(window: MainWindow) -> QWidget:
+    run_done(window)
+    page: Any = window.page
+    page.check.click()
+    page = window.page
+    page.account.setText("maria @ omero.example.org, Organoid lab")
+    _until(page.good.isEnabled)
+    for i in (2, 5):
+        page.tiles[i].click()
+    page.tiles[5].setFocus()
+    return window
+
+
+def run_glance_large(window: MainWindow) -> QWidget:
+    run_glance(window)
+    page: Any = window.page
+    page.tiles[5].enlarge.emit()
+    return window
+
+
+def run_no_model(window: MainWindow) -> QWidget:
+    ts, info = _plate(window)
+    (ts.bundle_dir / "models" / info.file_name).unlink()
+    window.run_model(ts)
+    page: Any = window.page
+    _until(lambda: page.summary.text() == "No model yet")
+    return window
+
+
+def run_interrupted(window: MainWindow) -> QWidget:
+    sets(window)
+    window.job_line.offer(
+        "The model was not done with HeLa nuclei, plate 3, all images when the app was "
+        "closed.",
+        lambda: None,
+        lambda: None,
+    )
+    return window
+
+
 def cells(rng: Any, n: int, size: float, side: int) -> tuple[Any, Any]:
     """A made-up field of ``n`` cells, about ``size`` pixels in radius, touching and
     uneven: ``(image, mask)``."""
@@ -635,6 +828,16 @@ def _until(ready: Callable[[], object]) -> None:
 
 
 SHOTS: dict[str, Shot] = {
+    "run-ready": run_ready,
+    "run-running": run_running,
+    "run-elsewhere": run_elsewhere,
+    "run-stopped": run_stopped,
+    "run-done": run_done,
+    "run-judged": run_judged,
+    "run-glance": run_glance,
+    "run-glance-large": run_glance_large,
+    "run-no-model": run_no_model,
+    "run-interrupted": run_interrupted,
     "sets": sets,
     "login": login,
     "account": account,
@@ -682,6 +885,9 @@ def main() -> None:
             path = args.out / f"{name}-{theme_name}.png"
             widget.grab().save(str(path))
             print(path)
+            if window.job is not None:
+                window.job.close()  # the window would ask
+                window.job = None
             widget.close()
             window.close()
 

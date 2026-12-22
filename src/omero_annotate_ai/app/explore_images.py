@@ -28,6 +28,7 @@ from . import theme
 from .explore_cache import Thumb
 from .explore_data import DONE, NOW, OPEN, OUT, Entry, Group, View, objects, tally
 from .explore_wall import INK, Wall, gray_image
+from .labels import tip
 
 MARGIN, GAP, HEAD, CAPTION = 16, 10, 42, 42
 HEAD_TEXT = 36  # the rest of a heading's height is room for the ring of a tile
@@ -460,7 +461,7 @@ class Skyline(QWidget):
         entry = self._entries[index]
         count = self._counts.get(entry.id) if entry.state == DONE else None
         told = [entry.title, entry.state if count is None else objects(count)]
-        QToolTip.showText(event.globalPosition().toPoint(), ", ".join(told), self)
+        QToolTip.showText(event.globalPosition().toPoint(), tip(", ".join(told)), self)
 
 
 class Preview(QWidget):

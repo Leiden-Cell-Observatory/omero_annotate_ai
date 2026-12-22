@@ -5,6 +5,7 @@ import subprocess
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ pytest.importorskip("qtpy")
 from qtpy.QtWidgets import QFileDialog, QLabel, QMessageBox  # noqa: E402
 
 from omero_annotate_ai.app import envs, training  # noqa: E402
+from omero_annotate_ai.app.background import Awake  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
@@ -91,6 +93,7 @@ def window(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(envs, "has_nvidia", lambda: True)
     monkeypatch.setattr(envs, "processor_only", lambda model: False)
     monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
+    monkeypatch.setattr(Awake, "command", lambda self: ["true"])
     # A test that fails while training must not leave a question on the screen.
     close = QMessageBox.StandardButton.Close
     monkeypatch.setattr(QMessageBox, "question", lambda *a: close)
@@ -302,6 +305,31 @@ class TestTraining:
             "It runs on the processor, which is slow."
         )
         assert page.bar.maximum() == 100
+
+    def test_the_computer_stays_awake_until_it_ends(
+        self, qtbot, window, tmp_path, trainer, monkeypatch
+    ):
+        told = []
+        monkeypatch.setattr(Awake, "start", lambda self: told.append("on") or True)
+        monkeypatch.setattr(Awake, "stop", lambda self: told.append("off"))
+        trainer("wait")
+        page = shown(qtbot, window, make_set(tmp_path))
+        page.train_button.click()
+        assert told == ["on"] and page.clock_words.text().endswith("Keep the app open.")
+        page.stop.click()
+        qtbot.waitUntil(lambda: not page.busy, timeout=10000)
+        assert told == ["on", "off"]
+
+    def test_no_training_while_a_model_runs_on_all_images(
+        self, qtbot, window, tmp_path, monkeypatch
+    ):
+        page = shown(qtbot, window, make_set(tmp_path))
+        window.job = Mock(words=lambda: "Running on Organoids")
+        for button in (page.train_button, page.take):
+            button.click()
+            assert not page.busy
+            assert "Wait until that is done" in window.message.text.text()
+        window.job = None
 
     def test_stopping_ends_the_process_and_keeps_nothing(
         self, qtbot, window, tmp_path, trainer
@@ -741,8 +769,10 @@ class TestModels:
     def test_delete_and_run(self, qtbot, window, tmp_path, monkeypatch):
         ts = make_set(tmp_path)
         self.save(ts)
-        page = shown(qtbot, window, ts)
-        assert not visible(page, "run_all")  # there is no such page (yet)
+        with monkeypatch.context() as without:
+            without.delattr(MainWindow, "run_model")
+            page = shown(qtbot, window, ts)
+            assert not visible(page, "run_all")
         window.run_model = lambda ts: window.asked.append("run")
         page._show()
         assert page.run_all.property("primary") == "true"
