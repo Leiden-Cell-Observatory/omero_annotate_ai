@@ -1,6 +1,10 @@
 """A training set's folder on disk (bundle.py)."""
 
 import errno
+import os
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -224,6 +228,35 @@ class TestTakeFolder:
         give_back_folder(tmp_path)
         with another_program(tmp_path):
             pass
+
+    def test_a_full_disk_does_not_leave_it_taken(self, tmp_path, monkeypatch):
+        def full(*_):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with monkeypatch.context() as patch:
+            patch.setattr("omero_annotate_ai.bundle.json.dumps", full)
+            take_folder(tmp_path, "me")
+        give_back_folder(tmp_path)
+        with another_program(tmp_path):
+            pass
+
+    def test_a_process_started_meanwhile_does_not_keep_it(self, tmp_path):
+        """A model or a training can outlive an app that was killed."""
+        code = (
+            "import subprocess, sys; from pathlib import Path; "
+            "from omero_annotate_ai.bundle import take_folder; "
+            "take_folder(Path(sys.argv[1]), 'app'); "
+            "child = [sys.executable, '-c', 'import time; time.sleep(60)']; "
+            "null = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}; "
+            "print(subprocess.Popen(child, **null).pid)"
+        )
+        run = [sys.executable, "-c", code, str(tmp_path)]
+        child = int(subprocess.run(run, capture_output=True, check=True).stdout)
+        try:
+            assert take_folder(tmp_path, "me") == "app"
+            give_back_folder(tmp_path)
+        finally:
+            os.kill(child, signal.SIGTERM)
 
     def test_a_drive_that_cannot_lock_keeps_nobody_out(
         self, tmp_path, monkeypatch, caplog

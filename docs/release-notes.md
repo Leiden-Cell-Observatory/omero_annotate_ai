@@ -66,7 +66,9 @@ with one panel, needs no Python, and picks the build that fits the graphics card
   open the folder with saved logins.
 - **What was accepted is uploaded at the next open**, corrections too, as the work of whoever
   accepted it, also on a shared computer. If somebody else changed the image since, theirs stays,
-  the app says so, and `ts.restore()` can put yours back.
+  the app says so, and `ts.restore()` can put yours back. Starting again in the same window saves
+  it too.
+- On a full disk, or in a folder you may not change, a set opens to look at.
 - One program at a time works on a set in a folder; a second one can look at it.
 - Two people who start or save at the same moment no longer get the same session number or
   overwrite each other's table row. *Make a copy to share* saves only the fields you changed.

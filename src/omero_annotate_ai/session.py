@@ -61,6 +61,7 @@ import tifffile
 from . import claims
 from .annotators import Batch, BatchItem
 from .bundle import (
+    BY_HAND,
     Accepted,
     beside,
     count_labels,
@@ -146,7 +147,8 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
                 training_set.conn, annotation.image_id, common["tag"]
             )
             if annotation.label_id is not None:
-                annotation.roi_id = rois[0] if rois else None
+                if len(labels) == 1:  # else it may belong to another label file
+                    annotation.roi_id = rois[0] if rois else None
             elif labels:
                 pixels = training_set.download_mask(annotation, labels[0])
                 if pixels is None or pixel_digest(pixels) != pixel_digest(label_img):
@@ -165,7 +167,11 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
                 training_set.save_local_table()
         if annotation.label_id is None:
             annotation.label_id = writes.upload_label(
-                training_set.conn, annotation.image_id, label_img, **common
+                training_set.conn,
+                annotation.image_id,
+                label_img,
+                accepted=read_accepted(mask_file),
+                **common,
             )
             training_set.save_local_table()
         if annotation.roi_id is None:
@@ -191,10 +197,15 @@ def upload_unit(training_set: TrainingSet, annotation: Row, mask_file: Path) -> 
 
 
 def delete_attempts(
-    training_set: TrainingSet, annotation: Row, digests: Collection[str | None]
+    training_set: TrainingSet,
+    annotation: Row,
+    digests: Collection[str | None],
+    session: int | None = None,
 ) -> None:
     """Delete what failed attempts to save a unit left on OMERO: the tagged label
-    files holding one of the masks ``digests`` (the unit's own, saved upload stays).
+    files holding one of the masks ``digests``, and those accepted in ``session`` (the
+    unit's own, saved upload stays). Earlier outlines of the unit, which could not be
+    taken off the image when they were replaced, move to the set's table.
 
     ROIs hold no pixels to compare: they go only when no other tagged label file is
     left that they could belong to (another computer's upload).
@@ -206,9 +217,17 @@ def delete_attempts(
     tag = training_set.upload_tag(annotation.annotation_id)
     labels, rois = writes.find_tagged(conn, annotation.image_id, tag)
     others = False
+    earlier = {e.mask for e in training_set.history.of(annotation.annotation_id)}
     for label_id in (i for i in labels if i not in keep):
         pixels = training_set.download_mask(annotation, label_id)
-        if pixels is not None and pixel_digest(pixels) in digests:
+        digest = None if pixels is None else pixel_digest(pixels)
+        if digest in earlier and training_set.table_id is not None:
+            writes.retire_label(conn, training_set.table_id, label_id)
+        elif digest in digests or (
+            session is not None
+            and (said := writes.label_accepted(conn, label_id)) is not None
+            and said.session == session
+        ):
             writes.delete_objects(conn, "FileAnnotation", [label_id])
         else:
             others = True
@@ -242,8 +261,7 @@ def _saved_now(
     annotation.mask_iscc = file_code(mask_file, mask=True)
     annotation.n_objects = count_objects(mask_file)
     annotation.session = accepted.session
-    if accepted.made_with is not None:
-        annotation.segmented_with = accepted.made_with
+    annotation.segmented_with = accepted.models or annotation.segmented_with
     annotation.error = None
     annotation.claimed_by = annotation.claimed_at = ""  # the table write releases it
     annotation.mark_processed(training_set.annotation_type, accepted.time)
@@ -274,26 +292,31 @@ def commit_unit(
     return upload_unit(training_set, annotation, target)
 
 
-def replace_uploads(training_set: TrainingSet, annotation_id: str, old: Row) -> None:
-    """Take the uploads ``old`` names, now replaced, off the image: the label file
-    moves to the set's table, where the history finds it, and the ROI, which holds the
-    same outlines, is deleted. What fails stays on the image, reported."""
+def replace_uploads(training_set: TrainingSet, row: Row, old: Row) -> None:
+    """Take the uploads ``old`` names, now replaced by those of ``row``, off the image:
+    the label file moves to the set's table, where the history finds it, and the ROI,
+    which holds the same outlines, is deleted. What fails is reported and noted in the
+    row: opening the set, or the next correction, tries it again."""
     writes, conn = training_set.omero_writes, training_set.conn
     table_id = training_set.table_id
     assert table_id is not None, "local sets have no uploads"
+    left: list[str] = []
     if (label_id := old.label_id) is not None:
         try:
             writes.retire_label(conn, table_id, label_id)
         except Exception as error:  # noqa: BLE001 - a leftover is reported, not fatal
-            detail = f"old label file {label_id} not moved off the image: {error}"
-            training_set.events(ReconcileAction(annotation_id, "duplicate", detail))
+            left.append(f"old label file {label_id} not moved off the image: {error}")
     if (roi_id := old.roi_id) is not None:
         try:
             if writes.object_exists(conn, "Roi", roi_id):
                 writes.delete_objects(conn, "Roi", [roi_id])
         except Exception as error:  # noqa: BLE001 - as above
-            detail = f"old Roi {roi_id} not deleted: {error}"
-            training_set.events(ReconcileAction(annotation_id, "duplicate", detail))
+            left.append(f"old Roi {roi_id} not deleted: {error}")
+    for detail in left:
+        training_set.events(ReconcileAction(row.annotation_id, "duplicate", detail))
+    if left:
+        row.error = "; ".join(left)
+        training_set.save_local_table()
 
 
 def _same_labels(reviewed: Path, saved: Path) -> bool:
@@ -347,8 +370,9 @@ def review_unit(
         pixels = np.asarray(tifffile.imread(target))
         common = training_set.upload_fields(annotation)
         annotation.label_id = writes.upload_label(
-            conn, annotation.image_id, pixels, **common
+            conn, annotation.image_id, pixels, accepted=accepted, **common
         )
+        annotation.roi_id = None  # after a crash: not known
         training_set.save_local_table()
         annotation.roi_id = writes.upload_roi(
             conn,
@@ -387,7 +411,7 @@ def review_unit(
         training_set.save_local_table()
         training_set.events(UploadFailed(annotation.annotation_id, annotation.error))
         return "failed"
-    replace_uploads(training_set, annotation.annotation_id, before)
+    replace_uploads(training_set, annotation, before)
     training_set.events(
         UnitCommitted(annotation.annotation_id, annotation.label_id, annotation.roi_id)
     )
@@ -439,6 +463,8 @@ class AnnotationSession:
         self._made: dict[str, str | None] = {}  # the models that took part, by unit
         self._released: set[str] = set()  # handed back: only when asked for by name
         self._unreadable: set[str] = set()  # images that failed to load: tried last
+        self._model = model
+        self._kept = False  # something waits in the folder (see keep())
         self._finished = False
         training_set.take()
         # At finish(), or when nobody has the session any more.
@@ -460,6 +486,8 @@ class AnnotationSession:
     def accepted(self, annotation_id: str, made_with: str | None = None) -> Accepted:
         """What accepting outlines of a unit now means, for their file; ``made_with``
         are the models that took part (``Row.segmented_with``)."""
+        if made_with is None and self._tool is None and self._model is None:
+            made_with = BY_HAND
         return Accepted(self.session, self._replaces[annotation_id], made_with)
 
     def _accepted(self, annotation_id: str, mask: Path, made: str | None) -> Accepted:
@@ -552,11 +580,22 @@ class AnnotationSession:
         self._released.difference_update(ids)
         for a in chosen:
             self._known[a.annotation_id] = {a.label_id if self.review else None}
+            if not self.review:
+                self._put_aside(a.annotation_id)
             digest = a.mask_digest if self.review else None
             self._replaces[a.annotation_id] = digest or ""
         self._scratch[index] = scratch
         self._set.events(BatchPrepared(index, ids))
         return batch
+
+    def _put_aside(self, annotation_id: str) -> None:
+        """Outlines that wait here, because saving them failed, make place for the ones
+        this session accepts: the next repair keeps both."""
+        mask = mask_path(self._set.bundle_dir, annotation_id)
+        said = read_accepted(mask) if mask.exists() else None
+        if said is not None and said.session != self.session:
+            aside = beside(self._set.bundle_dir, "unsaved", annotation_id, said)
+            put_mask(mask, aside, said)
 
     def commit(
         self,
@@ -709,6 +748,10 @@ class AnnotationSession:
                 self._unwritten.discard(row.annotation_id)
                 self._counted.discard(row.annotation_id)
                 lost.append(row.annotation_id)
+            elif theirs.label_id == row.label_id and theirs.roi_id != row.roi_id:
+                # A computer that opened the set meanwhile added the missing ROI.
+                other = theirs.model_copy(update={"label_id": None})
+                replace_uploads(self._set, row, other)
         if self._unwritten:
             self._set.write_table([self._row(i) for i in self._unwritten])
             self._note(self._unwritten)
@@ -773,6 +816,7 @@ class AnnotationSession:
             row.annotation_type = self._set.annotation_type  # was perhaps excluded
             row.error = row.error or "not uploaded yet"
         self._set.save_local_table()
+        self._kept = True
         return target
 
     def hold(self, annotation_id: str) -> bool:
@@ -886,6 +930,7 @@ class AnnotationSession:
         annotation_ids: Collection[str],
         *,
         publish_config: bool = True,
+        time: str | None = None,
     ) -> tuple[str, ...]:
         """Mark units of ``batch`` excluded (e.g. out of focus), then update the table.
 
@@ -894,7 +939,7 @@ class AnnotationSession:
         released, excluded already) are skipped, so calling this again is safe; on
         OMERO sets so is a unit another session saved first (its row is taken
         over). With ``publish_config=False`` the config on OMERO is only replaced
-        at :meth:`finish`.
+        at :meth:`finish`. ``time``: when the annotator did it, if that was before now.
 
         Returns:
             The units excluded by this call.
@@ -929,7 +974,7 @@ class AnnotationSession:
             row = rows[position[annotation_id]]
             if not self._set.is_local:
                 self._delete_uploads(row)
-            row.mark_excluded(self.session)
+            row.mark_excluded(self.session, time)
             # A mask left by an earlier failed upload would be taken for this unit's.
             mask_path(self._set.bundle_dir, annotation_id).unlink(missing_ok=True)
             waiting.discard(annotation_id)
@@ -1004,7 +1049,9 @@ class AnnotationSession:
         with contextlib.ExitStack() as at_the_end:  # whatever fails before
             at_the_end.callback(self._give_back)
             at_the_end.callback(self._end, note, status)
+            left, self._set.unsettled = self._set.unsettled or self._kept, True
             self.flush()  # e.g. the connection was lost at the last table row
+            self._set.unsettled = left
         return self.annotated
 
     def _end(

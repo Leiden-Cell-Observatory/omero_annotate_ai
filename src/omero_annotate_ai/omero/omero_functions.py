@@ -1,9 +1,11 @@
 """OMERO integration functions for micro-SAM workflows."""
 
+import contextlib
 import logging
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ import pandas as pd
 import tifffile
 from omero.sys import ParametersI
 
-from ..bundle import read_tiff
+from ..bundle import Accepted, read_accepted, read_tiff
 from ..core.annotation_config import MAX_YAML, AnnotationConfig
 from ..processing.image_functions import label_to_rois
 from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
@@ -293,11 +295,11 @@ def find_annotation_config_for_table(conn, table_id: int) -> AnnotationConfig | 
         The AnnotationConfig, or None if the set has no config on OMERO.
     """
     for ann in _table_config_annotations(conn, table_id):
-        try:
-            if text := _read_text(conn, ann["id"], 4 * MAX_YAML):  # bytes
+        if text := _read_text(conn, ann["id"], 4 * MAX_YAML):  # bytes
+            try:
                 return AnnotationConfig.from_yaml(text + "\n")  # never a path
-        except Exception:
-            continue
+            except Exception:  # noqa: BLE001 - anybody in the group can attach one
+                logger.warning("Config %s cannot be read", ann["id"], exc_info=True)
     return None
 
 
@@ -376,10 +378,7 @@ def _tagged_on_image(
     """``(label files, ROIs)`` on an image as ``(id, tag)``, for tagged uploads only."""
     rois: list[tuple[int, str]] = []
     labels: list[tuple[int, str]] = []
-    try:
-        result = conn.getRoiService().findByImage(image_id, None, conn.SERVICE_OPTS)
-    except Exception:  # noqa: BLE001 - an unreadable image has no uploads to find
-        return labels, rois
+    result = conn.getRoiService().findByImage(image_id, None, conn.SERVICE_OPTS)
     for roi in result.rois:
         description = roi.getDescription().getValue() if roi.getDescription() else ""
         if tag := _description_tag(description):
@@ -679,11 +678,13 @@ def upload_label_file(
     channel: int | None = None,
     patch_offset: tuple[int, int] | None = None,
     local_name: str = "mask.tif",
+    accepted: Accepted | None = None,
 ) -> int:
     """Attach a label image to an OMERO image as a file; returns its FileAnnotation ID.
 
     The file is written losslessly compressed (zlib) and named after the training
-    set and annotation, so label files of different sets on one image stay apart.
+    set and annotation, so label files of different sets on one image stay apart. It
+    says who ``accepted`` it, for when that never got into the tracking table.
     """
     description = _label_description(
         tag, trainingset_description, timepoint, z, channel, patch_offset
@@ -692,7 +693,8 @@ def upload_label_file(
         upload_path = os.path.join(
             tmp, _label_file_name(local_name, trainingset_name, tag)
         )
-        tifffile.imwrite(upload_path, label_img, compression="zlib")
+        about = None if accepted is None else asdict(accepted)
+        tifffile.imwrite(upload_path, label_img, compression="zlib", metadata=about)
         return ezomero.post_file_annotation(
             conn,
             file_path=upload_path,
@@ -802,17 +804,31 @@ def find_tagged(conn, image_id: int, tag: str) -> tuple[list[int], list[int]]:
     )
 
 
+@contextlib.contextmanager
+def _label_file(conn, label_id: int) -> Iterator[Path | None]:
+    """An uploaded label file, downloaded for as long as this lasts; None if it is gone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = None
+        if conn.getObject("FileAnnotation", int(label_id)) is not None:
+            path = ezomero.get_file_annotation(conn, int(label_id), tmp)
+        yield None if path is None else Path(path)
+
+
 def download_label(conn, label_id: int, most: Callable[[], int]) -> np.ndarray | None:
     """Pixels of an uploaded label file, or None if it no longer exists.
 
     Raises:
         IntegrityError: It holds more than ``most()`` pixels, those of its image.
     """
-    if conn.getObject("FileAnnotation", int(label_id)) is None:
-        return None
-    with tempfile.TemporaryDirectory() as tmp:
-        path = ezomero.get_file_annotation(conn, int(label_id), tmp)
-        return None if path is None else read_tiff(Path(path), most)
+    with _label_file(conn, label_id) as path:
+        return None if path is None else read_tiff(path, most)
+
+
+def label_accepted(conn, label_id: int) -> Accepted | None:
+    """Who accepted an uploaded label file, and when; None for one that does not say."""
+    with _label_file(conn, label_id) as path, contextlib.suppress(ValueError):
+        return None if path is None else read_accepted(path)  # ValueError: damaged
+    return None
 
 
 def upload_annotation_input_image(

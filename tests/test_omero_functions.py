@@ -872,6 +872,22 @@ class TestFindAnnotationConfigForTable:
             config = find_annotation_config_for_table(conn, 7)
         assert config.name == found
 
+    def test_a_lost_connection_is_not_a_set_without_config(self):
+        """The sessions of other computers would be overwritten in it."""
+        from omero_annotate_ai.omero import omero_functions
+
+        with (
+            patch.object(
+                omero_functions, "_table_containers", return_value=[("plate", 803)]
+            ),
+            patch(
+                "omero_annotate_ai.omero.omero_utils.ezomero.get_file_annotation_ids",
+                side_effect=ConnectionError,
+            ),
+            pytest.raises(ConnectionError),
+        ):
+            omero_functions.find_annotation_config_for_table(Mock(), 7)
+
     def test_none_without_config(self):
         from omero_annotate_ai.omero.omero_functions import (
             find_annotation_config_for_table,
@@ -1170,6 +1186,28 @@ class TestLabelUpload:
         assert _label_file_name("/x/seg_00000.tif", None, None) == "seg_00000.tif"
         assert _label_file_name("/x/seg_00000.tif", "run", None) == "run_seg_00000.tif"
 
+    @pytest.mark.parametrize("damaged", [False, True])
+    def test_the_file_says_who_accepted_it(self, tmp_path, damaged):
+        from omero_annotate_ai.bundle import Accepted
+        from omero_annotate_ai.omero import omero_functions
+
+        about, kept = Accepted(3, "of-before", "cellpose4:cpsam_v2"), tmp_path / "a.tif"
+
+        def post(conn, file_path, **_):
+            kept.write_bytes(Path(file_path).read_bytes()[: 50 if damaged else None])
+            return 55
+
+        with (
+            patch.object(omero_functions.ezomero, "post_file_annotation", post),
+            patch.object(
+                omero_functions.ezomero, "get_file_annotation", return_value=str(kept)
+            ),
+        ):
+            mask = np.ones((4, 4), np.uint16)
+            omero_functions.upload_label_file(Mock(), 1, mask, accepted=about)
+            said = omero_functions.label_accepted(Mock(), 55)
+        assert said == (None if damaged else about)
+
     def test_upload_is_compressed_lossless_and_tagged(self, tmp_path):
         import tifffile
 
@@ -1233,6 +1271,15 @@ class TestFindTagged:
             for label_id, description in label_descriptions.items()
         ]
         return conn, labels
+
+    def test_a_lost_connection_is_not_an_image_without_uploads(self):
+        """A second copy would be uploaded."""
+        from omero_annotate_ai.omero import omero_functions
+
+        conn = Mock()
+        conn.getRoiService.return_value.findByImage.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            omero_functions.find_tagged(conn, 5, "omero-annotate-ai:7:ann1")
 
     def test_exact_tag_only(self):
         from omero_annotate_ai.omero import omero_functions

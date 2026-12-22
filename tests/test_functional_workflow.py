@@ -24,6 +24,7 @@ Run: ``pixi run -e dev pytest tests/test_functional_workflow.py -m docker``
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -631,6 +632,7 @@ class TestCrashes:
             pipeline.run_full_micro_sam_workflow()
         table_id = pipeline.table_id
         (pipeline.bundle_dir / "tracking_table.csv").unlink()
+        shutil.rmtree(pipeline.bundle_dir / "annotation_output")
         before = tagged_rois(omero_conn, table_id, omero_seed.image_ids)
 
         events: list = []
@@ -644,6 +646,8 @@ class TestCrashes:
         assert tagged_rois(omero_conn, table_id, rows["image_id"]) == before
         adopted = [e for e in events if type(e).__name__ == "ReconcileAction"]
         assert {e.action for e in adopted} == {"adopted"} and len(adopted) == 4
+        # The label files say in which session they were accepted.
+        assert set(rows["session"]) == {pipeline.config.sessions[0].id}
         assert_labels_on_right_images(omero_conn, omero_seed, rows)
 
     def test_edited_local_mask_is_reported_not_uploaded(

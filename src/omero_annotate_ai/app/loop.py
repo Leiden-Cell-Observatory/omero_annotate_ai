@@ -23,13 +23,13 @@ named ``_io_*`` run on the IO worker.
 from __future__ import annotations
 
 import contextlib
-import errno
 import logging
 import shutil
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -37,6 +37,7 @@ import numpy as np
 from qtpy.QtCore import QObject, QTimer, Signal
 
 from ..bundle import (
+    NOT_WRITTEN,
     Accepted,
     beside,
     mask_path,
@@ -72,7 +73,6 @@ ones are handed back at once: a colleague can take them."""
 KEEP_BYTES = 512 * 2**20
 """Saved images kept in memory to go back to; older ones are read from the folder."""
 
-_NOT_WRITTEN = (errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM)
 _DISK = "the disk is not full and that the training set's folder can be changed"
 KEEP_READ = 10
 """Saved images of which the disk keeps what micro-SAM read, at least 14 MB each; older
@@ -124,6 +124,7 @@ class _Job:
     accepted: Accepted | None = None
     attempts: int = 0
     due: float = 0.0
+    time: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
     # Set on the IO worker by _io_save:
     outcome: str = ""  # revised, unchanged, excluded, conflict, failed, review
     details: str = ""
@@ -706,7 +707,7 @@ class AnnotateLoop(QObject):
     def _tell_not_loaded(self, exc: BaseException) -> None:
         text, details = sentence(exc, "load the next image")
         if not isinstance(exc, ConnectionFailed):  # which says what to do itself
-            here = isinstance(exc, OSError) and exc.errno in _NOT_WRITTEN
+            here = isinstance(exc, OSError) and exc.errno in NOT_WRITTEN
             check = f"that {_DISK}" if here else "the connection to OMERO"
             text = (
                 "The next image could not be loaded. This is tried again by itself; if "
@@ -752,7 +753,9 @@ class AnnotateLoop(QObject):
         job.outcome, job.details, job.error = "failed", "", None
         try:
             if job.labels is None:
-                done = session.exclude(image.batch, [image.id], publish_config=False)
+                done = session.exclude(
+                    image.batch, [image.id], publish_config=False, time=job.time
+                )
                 job.outcome = "excluded" if image.id in done else "conflict"
                 if job.marked:  # by an earlier attempt, but not in the table
                     session.flush()

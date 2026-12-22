@@ -1,7 +1,9 @@
 """Resume repairs: the decision table, and a crash at every write step (fakes only)."""
 
+import gc
 import shutil
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -22,7 +24,7 @@ from omero_annotate_ai.bundle import (
 )
 from omero_annotate_ai.errors import TableWriteError
 from omero_annotate_ai.events import ReconcileAction
-from omero_annotate_ai.history import in_words
+from omero_annotate_ai.history import BY_HAND, in_words
 from omero_annotate_ai.reconcile import Record, decide
 from omero_annotate_ai.session import NEEDS_REVIEW
 from omero_annotate_ai.trainingset import TrainingSet
@@ -204,6 +206,7 @@ class TestRepairs:
             i for i, u in omero.labels.items() if u.tag.endswith(unit.annotation_id)
         )
         omero.labels[label_id].pixels = np.zeros((16, 16), np.uint16)
+        omero.labels[label_id].accepted = None
         events = []
 
         resume(first, source, omero, events)
@@ -502,7 +505,7 @@ class TestAcceptedHere:
         ts, source, omero = run_first(tmp_path, n_images=2)
         anna = reopen(ts, source, omero, user="anna")
         first, other = self.keep(tmp_path, anna, [7])
-        omero.fail = {"label": omero.calls.get("label", 0) + 1}
+        omero.upload_label = Mock(side_effect=ConnectionError)
         ben = reopen(ts, source, omero, user="ben")
         batch = ben.start_session().next_batch()
         assert [i.annotation_id for i in batch.items] == [other]
@@ -514,6 +517,7 @@ class TestAcceptedHere:
             np.ones((16, 16), np.uint16),
         )
         assert ben.collect_masks() == 0
+        del omero.upload_label
         anna = reopen(ts, source, omero, user="anna")
         row = next(r for r in anna.rows if r.annotation_id == first)
         assert drawn_by(anna, row) == "anna"
@@ -604,3 +608,281 @@ class TestAcceptedHere:
         table["claimed_at"] = "2020-01-01T00:00:00+00:00"  # long ago
         ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
         assert drawn_by(ben, ben.rows[0]) == "anna"
+
+    def test_so_is_one_that_nobody_claims_any_more(self, tmp_path):
+        """ben took the image over before he opened the set again: anna's file says
+        whose outlines they are, when they were accepted and with what."""
+        ts, source, omero = run_first(tmp_path, n_images=1)
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session()
+        batch = session.next_batch()
+        unit = anna.rows[0].annotation_id
+        about = session.accepted(unit, "cellpose4:cpsam_v2")
+        write_mask(
+            mask_path(anna.bundle_dir, unit), np.ones((16, 16), np.uint32), about
+        )
+        omero.crash = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(Crash):
+            session.save(batch, unit, mask_path(anna.bundle_dir, unit))
+        omero.crash = {}
+        omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        (event,) = ben.history.of(unit)
+        assert (event.who, event.time) == ("anna", about.time)
+        assert event.made_with == "cellpose4:cpsam_v2"
+
+    def test_by_hand_in_a_session_that_used_a_model_too(self, tmp_path):
+        """The answer to the upload was lost; ben's computer finds the label file."""
+        ts, source, omero = run_first(tmp_path, n_images=2)
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session()
+        batch = session.next_batch()
+        one, two = (i.annotation_id for i in batch.items)
+        masks = masks_for(batch)
+        session.save(batch, one, masks[one], segmented_with="cellpose4:cpsam_v2")
+        omero.fail = {"label_after": omero.calls["label_after"] + 1}
+        assert session.save(batch, two, masks[two]) == "failed"
+        session.finish()
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        (event,) = ben.history.of(two)
+        assert (event.who, event.made_with) == ("anna", BY_HAND)
+
+    @pytest.mark.parametrize("drawn", [True, False])
+    def test_nor_what_somebody_saves_while_they_are_uploaded(self, tmp_path, drawn):
+        """anna corrected (or drew) offline; while opening uploads that, ben saves."""
+        ts, source, omero = run_first(tmp_path, n_images=1)
+        if drawn:
+            annotate(ts)
+        unit = ts.rows[0].annotation_id
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session(review=drawn)
+        session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        session.keep(unit, path)
+        session.finish()
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        upload = omero.upload_label
+
+        def meanwhile(*args, **fields):
+            omero.upload_label = upload
+            other = ben.start_session(review=drawn)
+            tifffile.imwrite(tmp_path / "bens.tif", np.full((16, 16), 8, np.uint32))
+            other.commit(other.next_batch(), {unit: tmp_path / "bens.tif"})
+            other.finish()
+            return upload(*args, **fields)
+
+        omero.upload_label = meanwhile
+        events = []
+        again = reopen(ts, source, omero, events, user="anna", home=tmp_path / "a")
+        assert drawn_by(again, again.rows[0]) == "ben"
+        assert "unknown" not in {e.who for e in again.history.of(unit)}
+        assert (again.saved_mask(again.rows[0]) == 8).all()
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert [e.action for e in events if isinstance(e, ReconcileAction)][
+            -1
+        ] == "kept"
+        (event,) = again.history.unsaved(unit)
+        assert (again.history.mask(unit, event.mask) == 7).all()
+
+    def test_their_upload_goes_when_somebody_was_first(self, tmp_path):
+        """anna's computer died when the label file was sent; ben went on meanwhile."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session(review=True)
+        batch = session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        omero.crash = {"label_after": omero.calls["label_after"] + 1}
+        with pytest.raises(Crash):
+            session.save(batch, unit, path)
+        omero.crash = {}
+        omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""  # long ago
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        ben.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        again = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert len(again.history.unsaved(unit)) == 1 and not again.rows[0].error
+
+    def test_outlines_put_back_by_somebody_stay(self, tmp_path):
+        """anna's correction, saved long ago, is still in her folder and says that it
+        replaces ben's outlines. ben put those back; anna opens the set again."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit, first = ts.rows[0].annotation_id, ts.rows[0].mask_digest
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        anna.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        ben.restore(unit, first)
+        for user, home in (("anna", "a"), ("ben", "b"), ("anna", "a")):
+            again = reopen(ts, source, omero, user=user, home=tmp_path / home)
+            assert again.rows[0].mask_digest == first
+        assert len(again.history.of(unit)) == 3
+
+    def test_also_when_anna_never_saw_that(self, tmp_path):
+        """She corrected them offline before ben changed them and put them back."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit, first = ts.rows[0].annotation_id, ts.rows[0].mask_digest
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        session = anna.start_session(review=True)
+        session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        session.keep(unit, path)
+        session.finish()
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        ben.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        ben.restore(unit, first)
+        again = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        assert again.rows[0].mask_digest == first
+        assert len(again.history.unsaved(unit)) == 1
+
+    def test_outlines_accepted_as_they_were_leave_no_file(self, tmp_path):
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        (row,) = ts.rows
+        about = Accepted(2, row.mask_digest)
+        path = beside(ts.bundle_dir, "unsaved", row.annotation_id, about)
+        write_mask(path, ts.saved_mask(row), about)
+        again = reopen(ts, source, omero)
+        assert not path.exists() and again.saved_mask(again.rows[0]) is not None
+
+    def test_two_computers_repairing_at_once_leave_one_upload(self, tmp_path):
+        """Both died before the table row of their correction; anna opens the set again
+        and ben does so too, faster: his upload stays at the image."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        homes = {"ben": tmp_path / "b", "anna": tmp_path / "a"}
+        for value, (who, home) in enumerate(homes.items(), start=7):
+            session = reopen(ts, source, omero, user=who, home=home).start_session(
+                review=True
+            )
+            path = tmp_path / f"{who}.tif"
+            tifffile.imwrite(path, np.full((16, 16), value, np.uint32))
+            omero.crash = {"roi_after": omero.calls["roi_after"] + 1}
+            with pytest.raises(Crash):
+                session.save(session.next_batch(), unit, path)
+            omero.crash = {}
+            omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""
+
+        def opened_meanwhile(*args):
+            del omero.read_history
+            reopen(ts, source, omero, user="ben", home=homes["ben"])
+            return omero.read_history(*args)
+
+        omero.read_history = opened_meanwhile
+        anna = reopen(ts, source, omero, user="anna", home=homes["anna"])
+        assert (anna.saved_mask(anna.rows[0]) == 7).all()
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert len(anna.history.unsaved(unit)) == 1
+
+    def test_outlines_put_back_and_replaced_wait_no_more(self, tmp_path):
+        """Their upload failed; anna put them back herself and corrected them again."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        review = ScriptedAnnotator(image_mask, review_fn=edited)
+        omero.fail = {"label": omero.calls["label"] + 1}
+        ts.review(review)
+        (waits,) = ts.history.unsaved(unit)
+        ts.restore(unit, waits.mask)
+        shift = ScriptedAnnotator(image_mask, review_fn=lambda pixels, mask: mask * 2)
+        ts.review(shift)
+        now = ts.rows[0].mask_digest
+        again = reopen(ts, source, omero)
+        assert again.rows[0].mask_digest == now != waits.mask
+        assert not all_beside(again.bundle_dir, "unsaved")
+        assert again.history.mask(unit, waits.mask) is not None
+
+    @pytest.mark.parametrize("review", [True, False])
+    def test_so_does_one_that_never_got_into_the_table(self, tmp_path, review):
+        """Its table row failed, and the program ends while the next correction of the
+        same session is uploaded: its ROI cannot be told from the first one's."""
+        if review:
+            ts, source, omero = annotated_set(tmp_path, n_images=1)
+        else:
+            config, source, omero = omero_set(tmp_path, n_images=1)
+            ts = create_set(config, source, omero, tmp_path / "home")
+        unit = ts.rows[0].annotation_id
+        session = ts.start_session(review=review)
+        batch = session.next_batch()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+        omero.fail = {"table": omero.calls.get("table", 0) + 1}
+        with pytest.raises(TableWriteError):
+            session.save(batch, unit, path)
+        path = beside(ts.bundle_dir, "unsaved", unit, about := session.accepted(unit))
+        write_mask(path, np.full((16, 16), 8, np.uint32), about)
+        omero.crash = {"roi_after": omero.calls.get("roi_after", 0) + 1}
+        with pytest.raises(Crash):
+            session.save(batch, unit, path)
+        omero.crash = {}
+        del session
+        gc.collect()
+        again = reopen(ts, source, omero)
+        row = again.rows[0]
+        assert (again.saved_mask(row) == 8).all()
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert (omero.rois[row.roi_id].pixels == 8).all()
+
+    def test_the_roi_another_computer_added_goes(self, tmp_path):
+        """It opened the set when only the label file was there, and the claim old."""
+        config, source, omero = omero_set(tmp_path, n_images=1)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        unit = ts.rows[0].annotation_id
+        session = ts.start_session()
+        path = tmp_path / "accepted.tif"
+        tifffile.imwrite(path, np.full((16, 16), 7, np.uint32))
+
+        def opened_meanwhile(*args, **kwargs):
+            del omero.upload_roi
+            omero.tables[ts.table_id][["claimed_by", "claimed_at"]] = ""
+            reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+            return omero.upload_roi(*args, **kwargs)
+
+        omero.upload_roi = opened_meanwhile
+        assert session.save(session.next_batch(), unit, path) == "revised"
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert omero.tables[ts.table_id]["roi_id"].iloc[0] in omero.rois
+
+    @pytest.mark.parametrize("recorded", [True, False])
+    def test_half_an_upload_of_a_correction_changed_since_goes(
+        self, tmp_path, recorded
+    ):
+        """Two corrections, and the program ends while the first one is uploaded."""
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit = ts.rows[0].annotation_id
+        session = ts.start_session(review=True)
+        session.next_batch()
+        for value in (7, 8):
+            about = session.accepted(unit)
+            path = beside(ts.bundle_dir, "unsaved", unit, about)
+            write_mask(path, np.full((16, 16), value, np.uint32), about)
+            if value == 7:
+                omero.crash = {"roi" if recorded else "label_after": 2}
+                with pytest.raises(Crash):
+                    session.revise(unit, path)
+                omero.crash = {}
+        del session
+        gc.collect()
+        again = reopen(ts, source, omero)
+        assert (again.saved_mask(again.rows[0]) == 8).all()
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+
+
+@pytest.mark.unit
+class TestLeftOnTheImage:
+    """Replaced uploads that could not be taken off the image at once."""
+
+    @pytest.mark.parametrize("call", ["retire", "delete"])
+    def test_go_when_the_set_is_opened_again(self, tmp_path, call):
+        ts, source, omero = annotated_set(tmp_path, n_images=1)
+        unit, first = ts.rows[0].annotation_id, ts.rows[0].mask_digest
+        omero.fail = {call: 1}
+        ts.review(ScriptedAnnotator(image_mask, review_fn=edited))
+        assert omero.uploads_per_tag() != {ts.upload_tag(unit): (1, 1)}
+        omero.fail = {call: 2}  # once more in vain
+        assert reopen(ts, source, omero).rows[0].error
+        again = reopen(ts, source, omero)
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
+        assert not again.rows[0].error
+        other = reopen(ts, source, omero, home=tmp_path / "other")
+        assert other.history.mask(unit, first) is not None

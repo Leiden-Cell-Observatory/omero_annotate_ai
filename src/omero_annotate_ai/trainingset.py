@@ -39,6 +39,7 @@ from . import candidates as candidate_list
 from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
+    NOT_WRITTEN,
     Accepted,
     atomic_write,
     bundles_of,
@@ -54,6 +55,7 @@ from .bundle import (
     read_tiff,
     server_slug,
     take_folder,
+    taken_once,
     write_tiff,
 )
 from .candidates import (
@@ -250,6 +252,10 @@ class OmeroWrites:
         ``most()`` pixels is refused."""
         return omero_functions.download_label(conn, label_id, most)
 
+    def label_accepted(self, conn: Any, label_id: int) -> Accepted | None:
+        """What an uploaded label file says about who accepted it."""
+        return omero_functions.label_accepted(conn, label_id)
+
     def find_tables(self, conn: Any) -> list[tuple[int, str, str]]:
         """``(table_id, name, created)`` of the sets this user can see, newest first."""
         return tracking_table.find_tables(conn, limit=5000)
@@ -429,8 +435,10 @@ class TrainingSet:
         self.access: SetAccess | None = None
         self._only_look = False  # opened with read_only=True, or in use:
         self.in_use = ""
-        """Why a set opened for work can only be looked at: another program has it."""
+        """Why a set opened for work can only be looked at: another program has it, or
+        nothing can be written into its folder."""
         self._holder = uuid.uuid4().hex  # who changes the folder (see take())
+        self.unsettled = False  # it holds work that is not in the set yet
         # Notes set here on sessions of other computers, kept over their copy on
         # OMERO until published (see _merge_remote_config).
         self._note_edits: dict[int, str] = {}
@@ -503,10 +511,12 @@ class TrainingSet:
                 "read_only=True to change it"
             )
 
-    def take(self) -> None:
+    def take(self, *, repair: bool = True) -> None:
         """Keep other programs from changing the set's folder, until
-        :func:`~.bundle.give_back_folder`. A local set has its rows and sessions only
-        there: they are read again when it was changed since.
+        :func:`~.bundle.give_back_folder`. When another one had it since, or a session
+        could not save everything (:attr:`unsettled`), the set is read again, and
+        repaired like at opening: that program may have crashed. Not while a session of
+        this program goes on, whose half-saved work would look like a crash.
 
         Raises:
             NoWriteAccess: The set is :attr:`read_only`, or (``SetInUse``) another
@@ -514,14 +524,27 @@ class TrainingSet:
         """
         self._writing()
         before = take_folder(self.bundle_dir, self._holder)
-        if self.is_local and before not in ("", self._holder):
-            self._config = read_set_config(self.bundle_dir)
-            self.rows = list((self.read_local_table() or {}).values())
+        self.unsettled = self.unsettled or before not in ("", self._holder)
+        if not self.unsettled:
+            return
+        try:
+            if self._config_path().exists():
+                self._config = read_set_config(self.bundle_dir)
             self.history = History(self)
+            if self.is_local:
+                self.rows = list((self.read_local_table() or {}).values())
+            if repair and taken_once(self.bundle_dir):
+                if self.table_id is not None:
+                    self.ensure_connected()
+                    self.rows = self._read_table_rows(self.table_id)
+                self._repair()
+        except BaseException:
+            give_back_folder(self.bundle_dir)
+            raise
 
     @contextlib.contextmanager
-    def _taken(self) -> Iterator[None]:
-        self.take()
+    def _taken(self, *, repair: bool = True) -> Iterator[None]:
+        self.take(repair=repair)
         try:
             yield
         finally:
@@ -1675,7 +1698,7 @@ class TrainingSet:
         happens and nothing is written (:attr:`read_only`). So a set can be looked at
         while an interrupted session waits for repair; open it again without to work
         on it. That is also what you get while a session of another program goes on in
-        the set's folder (:attr:`in_use` says so).
+        the set's folder, or when nothing can be written there (:attr:`in_use` says so).
 
         Raises:
             ConfigError: The set has no config (on OMERO or in its folder), or its
@@ -1755,11 +1778,30 @@ class TrainingSet:
             ts.access = writes.access(conn, ts.table_id, image_id)
         if not ts.read_only:
             try:
-                with ts._taken():
+                with ts._taken(repair=False):
                     ts._repair(prune_duplicates)
                 return ts
             except SetInUse as error:
                 ts.in_use, ts._only_look = str(error), True
+            except OSError as error:
+                if error.errno not in NOT_WRITTEN:
+                    raise
+                logger.warning("%s cannot be changed", ts.bundle_dir, exc_info=True)
+                ts = cls.open(
+                    ref,
+                    conn,
+                    home=home,
+                    image_source=image_source,
+                    omero_writes=omero_writes,
+                    events=events,
+                    read_only=True,
+                )
+                ts.in_use = (
+                    f"Nothing can be written into the folder {ts.bundle_dir}, so this "
+                    "set can only be looked at. Check that the disk is not full and that "
+                    "you may change the folder, then open the set again."
+                )
+                return ts
         if not ts.is_local:  # nothing may be written: no repair, no claims
             local_rows = ts.read_local_table() or {}
             for row in ts.rows:
@@ -1771,12 +1813,13 @@ class TrainingSet:
             ts._catch_up_history()
         return ts
 
-    def _repair(self, prune_duplicates: bool) -> None:
+    def _repair(self, prune_duplicates: bool = False) -> None:
         """What opening a set does before anybody works on it."""
         local_rows = self.read_local_table()  # before anything rewrites it
         # First: it tells whether outlines found here were saved once. Without it
         # nothing is noted that other computers may know better.
         pulled = self.history.pull()
+        self.unsettled = False
         reconcile(
             self, local_rows, prune_duplicates=prune_duplicates, cancel=self.cancel
         )
@@ -1794,11 +1837,15 @@ class TrainingSet:
     def _catch_up_history(self) -> None:
         """Write down what the rows tell that is in no history: work an interrupted run
         or version 0.6 did."""
-        known = {s.id for s in self._config.sessions}
-        if any(r.processed and r.session not in known for r in self.rows):
-            self._merge_remote_config()  # other computers' sessions: who they belong to
+        self.meet_sessions(self.rows)
         self.history.note(self.rows)
         self.history.publish()
+
+    def meet_sessions(self, rows: Iterable[Row]) -> None:
+        """Read the sessions of other computers that saved ``rows``: whose they are."""
+        known = {s.id for s in self._config.sessions}
+        if any(r.processed and r.session not in known for r in rows):
+            self._merge_remote_config()
 
     def _check_images_are_here(self) -> None:
         """For a set that does not say which server it is on: refuse this one if its

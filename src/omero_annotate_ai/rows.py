@@ -193,9 +193,10 @@ class Row(BaseModel):
         """
         return self.processed and self.annotation_type == EXCLUDED
 
-    def mark_excluded(self, session: int) -> None:
-        """Mark the unit excluded by ``session``: done, without mask, uploads or claim."""
-        self.mark_processed(annotation_type=EXCLUDED)
+    def mark_excluded(self, session: int, time: str | None = None) -> None:
+        """Mark the unit excluded by ``session``, at ``time`` (now): done, without mask,
+        uploads or claim."""
+        self.mark_processed(EXCLUDED, time)
         self.session = session
         self.label_id = self.roi_id = None
         self.mask_digest = self.mask_iscc = None

@@ -346,6 +346,49 @@ class TestSaveAgain:
         table = omero.tables[ts.table_id].set_index("annotation_id")
         return int(omero.labels[table.loc[unit, "label_id"]].pixels[0, 0])
 
+    def test_what_a_session_kept_is_saved_before_the_next_one(self, tmp_path):
+        """OMERO was away when the session ended; the user starts again in the same
+        window, without opening the set again."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        omero.fail = {"label": 1}
+        assert session.save(batch, unit, self.mask(tmp_path, 7)) == "failed"
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        assert not omero.labels
+
+        (item,) = ts.start_session(batch_size=1).next_batch().items
+        assert item.annotation_id != unit
+        assert self.uploaded(omero, ts, unit) == 7
+
+    def test_what_still_waits_is_not_overwritten(self, tmp_path):
+        """Nor could it be uploaded before the next session, and the image is drawn
+        again: both are kept."""
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        omero.fail = {"label": 1}
+        session = ts.start_session(batch_size=1)
+        assert (
+            session.save(session.next_batch(), unit, self.mask(tmp_path, 8))
+            == "revised"
+        )
+        session.finish()
+        ts.reconcile()
+        assert self.uploaded(omero, ts, unit) == 8
+        (kept,) = ts.history.unsaved(unit)
+        assert (ts.history.mask(unit, kept.mask) == 7).all()
+
+    def test_not_while_another_session_of_this_program_goes_on(self, tmp_path):
+        ts, omero, session, batch, unit = self.start(tmp_path)
+        other = ts.start_session(batch_size=1)
+        session.keep(unit, self.mask(tmp_path, 7))
+        session.finish()
+        ts.start_session(batch_size=1).finish()
+        assert not omero.labels
+        other.finish()
+        ts.start_session(batch_size=1)
+        assert self.uploaded(omero, ts, unit) == 7
+
     @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
     @pytest.mark.parametrize("second", [1, 2])
     def test_after_a_failed_commit(self, tmp_path, call, second):
@@ -419,8 +462,8 @@ class TestSaveAgain:
         assert session.save(batch, unit, self.mask(tmp_path, 4)) == "revised"
 
         assert self.uploaded(omero, ts, unit) == 4
-        # The old label file stays, and hides whose the half-uploaded ROI is.
-        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (2, 2)}
+        # Trying again took the first one away, and with it what the third attempt left.
+        assert omero.uploads_per_tag() == {ts.upload_tag(unit): (1, 1)}
 
     @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
     def test_a_unit_excluded_here_then_drawn_in_two_attempts(self, tmp_path, call):

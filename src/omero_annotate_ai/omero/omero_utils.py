@@ -149,7 +149,10 @@ def validate_table_schema(
 def list_annotations_by_namespace(
     conn, object_type: str, object_id: int, namespace: str
 ) -> list[dict]:
-    """List annotations by namespace.
+    """The file annotations of a namespace on an object; none when it is gone.
+
+    A failure is raised: "nothing there" would mean uploading a second copy, or
+    replacing the config without what other computers put into it.
 
     Args:
         conn: OMERO connection
@@ -161,40 +164,24 @@ def list_annotations_by_namespace(
         List of annotation dictionaries
     """
     annotations = []
-
-    try:
-        # Pass namespace for server-side filtering
-        ann_ids = ezomero.get_file_annotation_ids(
-            conn, object_type, object_id, ns=namespace
+    if conn.getObject(object_type, object_id) is None:
+        return annotations
+    for ann_id in ezomero.get_file_annotation_ids(
+        conn, object_type, object_id, ns=namespace
+    ):
+        file_ann = conn.getObject("FileAnnotation", ann_id)
+        if file_ann is None:  # deleted since
+            continue
+        file = file_ann.getFile()
+        annotations.append(
+            {
+                "id": ann_id,
+                "namespace": file_ann.getNs(),
+                "description": file_ann.getDescription() or "",
+                "file_name": file.getName() if file else "",
+                "file_size": file.getSize() if file else 0,
+            }
         )
-
-        for ann_id in ann_ids:
-            try:
-                file_ann = conn.getObject("FileAnnotation", ann_id)
-                if file_ann:
-                    annotations.append(
-                        {
-                            "id": ann_id,
-                            "namespace": file_ann.getNs(),
-                            "description": file_ann.getDescription() or "",
-                            "file_name": file_ann.getFile().getName()
-                            if file_ann.getFile()
-                            else "",
-                            "file_size": file_ann.getFile().getSize()
-                            if file_ann.getFile()
-                            else 0,
-                        }
-                    )
-            except Exception:  # noqa: BLE001 - best effort: OMERO/Ice raise many unrelated types
-                continue
-
-        logger.info(
-            f"Found {len(annotations)} annotations with namespace '{namespace}'"
-        )
-
-    except Exception as e:  # noqa: BLE001 - best effort: OMERO/Ice raise many unrelated types
-        logger.error(f"Error listing annotations: {e}")
-
     return annotations
 
 

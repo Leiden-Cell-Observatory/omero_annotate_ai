@@ -185,6 +185,13 @@ class _Reconciler:
     unsaved: dict[str, list[Path]]
     changed: bool = False
     repaired: set[str] = field(default_factory=set[str])
+    left: dict[str, str] = field(default_factory=dict[str, str])
+    """Units that somebody else changed first, perhaps while this computer uploaded."""
+    attempts: dict[str, tuple[int, set[str]]] = field(
+        default_factory=dict[str, "tuple[int, set[str]]"]
+    )
+    """Units repaired here: whose session, and which outlines, may have other uploads.
+    These go when it is known that nobody else saved the unit meanwhile."""
     made: dict[str, str | None] = field(default_factory=dict[str, "str | None"])
     """The models that took part in what is saved now, for the history."""
 
@@ -221,11 +228,17 @@ class _Reconciler:
                 continue
             if path == mask:
                 here = digest
-            if accepted is None or (unit.processed and digest == unit.mask_digest):
+            current = unit.processed and digest == unit.mask_digest
+            if accepted is None or current or self._was_made(unit, accepted):
+                if path != mask and accepted is not None:
+                    path.unlink()  # the set has them
                 continue
             this = _Waiting(accepted, digest, path)
             if self._may_save(unit, this) or not self._was_saved(unit, digest):
                 found.append(this)
+            elif path != mask:  # put back from here, and replaced since
+                self.training_set.history.keep_mask(unit.annotation_id, path)
+                path.unlink()
         return sorted(found, key=lambda w: w.moment), here
 
     def _was_saved(self, unit: Row, digest: str) -> bool:
@@ -233,14 +246,26 @@ class _Reconciler:
         events = self.training_set.history.of(unit.annotation_id)
         return any(e.mask == digest for e in events)
 
+    def _was_made(self, unit: Row, accepted: Accepted) -> bool:
+        """Whether accepting these outlines reached the set: what the unit has now was
+        chosen after it, also when that is what they replaced."""
+        events = self.training_set.history.of(unit.annotation_id)
+        made = (accepted.session, accepted.time)
+        return any((e.session, e.time) == made for e in events)
+
     def _may_save(self, unit: Row, this: _Waiting) -> bool:
         """Whether nobody else changed the unit after these outlines were accepted."""
         if not unit.processed:
             return True
+        saved = as_moment(unit.annotation_updated_at)
+        later = saved is None or this.moment > saved.timestamp()
         if this.accepted.session == unit.session:
-            saved = as_moment(unit.annotation_updated_at)
-            return saved is None or this.moment > saved.timestamp()
-        return not unit.excluded and this.accepted.replaces == (unit.mask_digest or "")
+            return later
+        same = not unit.excluded and this.accepted.replaces == (unit.mask_digest or "")
+        events = self.training_set.history.of(unit.annotation_id)
+        times = [e.time for e in events if e.mask and e.mask == unit.mask_digest]
+        put_back = len(times) > 1  # perhaps after these were accepted
+        return same and (later or not put_back)
 
     def save(
         self, unit: Row, local: Row | None, mask: Path, found: list[_Waiting]
@@ -256,6 +281,7 @@ class _Reconciler:
         if not self._may_save(unit, last):
             for this in found:
                 self._lose(unit, this.path, this.accepted)
+            self.left[unit.annotation_id] = "an upload may be left on the image"
             return None
         ts, bundle = self.training_set, self.training_set.bundle_dir
         for this in older:
@@ -271,10 +297,15 @@ class _Reconciler:
             if label_id is not None:
                 put_mask(path, mask, last.accepted)
                 self._supersede(unit, local, mask, label_id, last.accepted)
-            elif review_unit(ts, unit, path, last.accepted) == "revised":
-                self.changed = True
-                self.repaired.add(unit.annotation_id)
-                self.event(unit.annotation_id, "uploaded", "a correction")
+            else:
+                if review_unit(ts, unit, path, last.accepted) == "revised":
+                    lost = {w.digest for w in older}
+                    self.attempts[unit.annotation_id] = last.accepted.session, lost
+                    self.changed = True
+                    self.repaired.add(unit.annotation_id)
+                    self.event(unit.annotation_id, "uploaded", "a correction")
+                else:
+                    ts.unsettled = True
             return None
         if path != mask:
             if mask.exists():  # an earlier attempt, perhaps half on OMERO
@@ -292,10 +323,12 @@ class _Reconciler:
     def reserve(
         self, unit: Row, found: list[_Waiting], people: dict[int, str | None]
     ) -> None:
-        """Keep a unit from being drawn while outlines of somebody else wait here, on a
-        shared computer: they could not be uploaded now."""
+        """Outlines wait here that could not be uploaded now: tried again before the next
+        session. Keep the unit from being drawn while they are somebody else's, on a
+        shared computer."""
         others = {people.get(w.accepted.session) for w in found}
         others -= {None, self.training_set.user}
+        self.training_set.unsettled |= bool(found)
         if others:
             unit.error = (
                 NEEDS_REVIEW
@@ -315,6 +348,22 @@ class _Reconciler:
         kept = beside(bundle, "conflicts", unit_id, accepted)
         put_mask(path, kept, accepted)
         self.event(unit_id, "kept", str(kept))
+
+    def give_way(self, before: dict[str, Record | None]) -> None:
+        """Units somebody else saved while this went on (since ``before``) stay theirs."""
+        ts = self.training_set
+        rows = {r.annotation_id: i for i, r in enumerate(ts.rows)}
+        for unit_id, theirs in ts.current_rows(sorted(self.repaired)).items():
+            unit = ts.rows[rows[unit_id]]
+            if _record(theirs) in (before[unit_id], _record(unit)):
+                continue
+            mask = mask_path(ts.bundle_dir, unit_id)
+            if not unit.excluded and mask.exists():
+                self._lose(unit, mask, read_accepted(mask) or Accepted(-1))
+                delete_attempts(ts, theirs, {unit.mask_digest})
+            ts.rows[rows[unit_id]] = theirs
+            self.repaired.discard(unit_id)
+            self.made.pop(unit_id, None)
 
     # --- the two copies ---------------------------------------------------------------
 
@@ -350,6 +399,18 @@ class _Reconciler:
                 ),
             )
 
+    def tidy(self, unit: Row, left: str) -> None:
+        """Take what this computer could not take off the image before (``left``), or
+        what a session uploaded before its last outlines."""
+        lost = all_beside(self.training_set.bundle_dir, "conflicts")
+        session, ours = self.attempts.get(unit.annotation_id, (None, set[str]()))
+        ours |= {file_digest(p) for p in lost.get(unit.annotation_id, ())}
+        try:
+            delete_attempts(self.training_set, unit, ours, session)
+        except Exception:  # noqa: BLE001 - tried again at the next open
+            logger.warning("Uploads are left on the image", exc_info=True)
+            unit.error = left
+
     def _newer_label(self, unit: Row, digest: str) -> int | None:
         """A tagged label file newer than the table's with the pixels of ``digest``."""
         if unit.image_id is None or unit.label_id is None:
@@ -375,21 +436,16 @@ class _Reconciler:
         writes, conn = self.training_set.omero_writes, self.training_set.conn
         before = unit.model_copy()
         unit.label_id = label_id
-        new_roi = local.roi_id if local is not None else None
-        if new_roi not in (None, before.roi_id) and writes.object_exists(
-            conn, "Roi", new_roi
-        ):
-            unit.roi_id = new_roi
-        else:
-            assert unit.image_id is not None
-            tag = self.training_set.upload_tag(unit.annotation_id)
-            _, rois = writes.find_tagged(conn, unit.image_id, tag)
-            unit.roi_id = self._keep_first(
-                unit, "Roi", [r for r in rois if r != before.roi_id]
-            )
-        replace_uploads(self.training_set, unit.annotation_id, before)
+        unit.roi_id = None  # uploaded now, unless it is known which one belongs to it
+        known = local.roi_id if local and local.label_id == label_id else None
+        if known is not None and writes.object_exists(conn, "Roi", known):
+            unit.roi_id = known
+        replace_uploads(self.training_set, unit, before)
+        self.attempts[unit.annotation_id] = accepted.session, set()
         self.event(unit.annotation_id, "pruned", f"replaced label {before.label_id}")
+        left = unit.error
         self._accept(unit, mask, "adopted", f"reviewed label {label_id}", accepted)
+        unit.error = unit.error or left
 
     def excluded(self, unit: Row, local: Row | None, mask: Path, scan: bool) -> None:
         """Leave an excluded unit excluded; report uploads or a mask found for it.
@@ -431,7 +487,7 @@ class _Reconciler:
         unit.label_id = local.label_id
         if local.roi_id in rois:
             unit.roi_id = local.roi_id
-        else:  # the ROI may be posted but never recorded
+        elif len(labels) == 1:  # the ROI may be posted but never recorded
             unit.roi_id = self._keep_first(unit, "Roi", rois)
         unit.session = local.session
         unit.segmented_with = local.segmented_with or unit.segmented_with
@@ -440,6 +496,8 @@ class _Reconciler:
         unit.annotation_created_at = local.annotation_created_at
         unit.annotation_updated_at = local.annotation_updated_at
         self._accept(unit, mask, "adopted", f"label {unit.label_id}", accepted)
+        if len(labels) > 1:  # what the session uploaded before
+            self.attempts[unit.annotation_id] = local.session, set()
 
     def find_tagged(self, unit: Row, mask: Path, accepted: Accepted | None) -> None:
         """Adopt uploads carrying the unit's tag; upload what is missing."""
@@ -453,7 +511,10 @@ class _Reconciler:
         pixels = self.training_set.download_mask(unit, label_id) if label_id else None
         if pixels is None and not mask.exists():
             return  # nothing annotated, nothing uploaded
-        if pixels is not None and self._delete_replaced(unit, mask, pixels):
+        said = writes.label_accepted(conn, label_id) if label_id else None
+        same = said and accepted and said.session == accepted.session
+        session = accepted.session if accepted and same else None
+        if pixels is not None and self._delete_replaced(unit, mask, pixels, session):
             pixels = roi_id = None
         if pixels is None:
             unit.roi_id = roi_id
@@ -463,8 +524,12 @@ class _Reconciler:
             self._lose(unit, mask, accepted or Accepted(-1))
             self._matches(mask, pixels)  # theirs is the mask now
             accepted = None
-        if accepted is None:  # who had claimed it uploaded it
-            unit.session = session_of(unit.claimed_by)
+        if accepted is None:
+            accepted = said
+            if accepted is None:  # does not say: who had claimed it uploaded it
+                unit.session = session_of(unit.claimed_by)
+            else:
+                self.made[unit.annotation_id] = accepted.made_with
         unit.label_id, unit.roi_id = label_id, roi_id
         self._accept(unit, mask, "adopted", f"label {label_id}", accepted)
 
@@ -480,10 +545,13 @@ class _Reconciler:
                 self.event(unit.annotation_id, "duplicate", f"{kind} {ids[1:]}")
         return ids[0] if ids else None
 
-    def _delete_replaced(self, unit: Row, mask: Path, pixels: np.ndarray) -> bool:
+    def _delete_replaced(
+        self, unit: Row, mask: Path, pixels: np.ndarray, session: int | None
+    ) -> bool:
         """Delete an upload this computer made and the annotator then replaced with
         ``mask``, which could not be uploaded any more (see
-        :meth:`~omero_annotate_ai.session.AnnotationSession.keep`)."""
+        :meth:`~omero_annotate_ai.session.AnnotationSession.keep`) or only in part:
+        both were then accepted in ``session``."""
         digest = pixel_digest(pixels)
         if not mask.exists() or file_digest(mask) == digest:
             return False
@@ -492,9 +560,9 @@ class _Reconciler:
             for path in self.unsaved.get(unit.annotation_id, ())
             if path.exists() and file_digest(path) == digest
         ]
-        if not ours:
+        if not ours and session is None:
             return False
-        delete_attempts(self.training_set, unit, {digest})
+        delete_attempts(self.training_set, unit, {digest}, session)
         for path in ours:
             path.unlink()
         self.event(unit.annotation_id, "pruned", "an upload replaced since")
@@ -522,7 +590,7 @@ class _Reconciler:
             unit.annotation_type = self.training_set.annotation_type
         if accepted is not None:
             unit.session = accepted.session
-            unit.segmented_with = accepted.made_with or unit.segmented_with
+            unit.segmented_with = accepted.models or unit.segmented_with
             unit.stamp(accepted.time)
         unit.mask_digest = file_digest(mask)
         unit.mask_iscc = file_code(mask, mask=True)
@@ -613,6 +681,12 @@ def reconcile(
             fixer.find_tagged(unit, mask, accepted)
         elif step == "reset":
             fixer.event(unit.annotation_id, "reset", "marked done locally, but no mask")
+        left = fixer.left.get(unit.annotation_id) or (local.error if local else None)
+        if left and step in ("mirror", "excluded"):
+            if held_by_other(unit.claimed_by, unit.claimed_at, me, hours):
+                unit.error = left  # not while a colleague changes it
+            else:
+                fixer.tidy(unit, left)
         fixer.clean(unit)
         if not unit.processed:
             if (
@@ -624,12 +698,17 @@ def reconcile(
             fixer.reserve(unit, found, people)
         training_set.events(Progress("reconcile", done, len(units)))
 
+    if fixer.repaired and not training_set.is_local:
+        fixer.give_way(remote_flags)
+        for unit in rows:
+            if unit.annotation_id in fixer.repaired & fixer.attempts.keys():
+                fixer.tidy(unit, "an upload may be left on the image")
     training_set.save_local_table()
     changed = [r for r in rows if r.annotation_id in fixer.repaired]
     changed += [r for r in rows if r.annotation_id not in remote_ids]
     if changed and not training_set.is_local:
         training_set.write_table(changed)
-    training_set.history.note(
-        [r for r in changed if r.annotation_id in fixer.made], fixer.made
-    )
+    made = [r for r in changed if r.annotation_id in fixer.made]
+    training_set.meet_sessions(made)
+    training_set.history.note(made, fixer.made)
     return fixer.changed
