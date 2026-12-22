@@ -120,7 +120,8 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 # From macOS 26 on, PyTorch (2.8 to 2.14) on the GPU gives wrong numbers, without an error,
 # for linear layers with a bias of some sizes: Cellpose 4 finds nothing and micro-SAM
 # outlines something else. In two steps the numbers are right. Its attention routine
-# failed to compile there in 16 bits, which micro-SAM uses; written out it works. Measured
+# failed to compile there in 16 bits, which micro-SAM uses; written out it works. 3D
+# convolution fails to compile too; on one plane a 2D one does the same. Measured
 # on GitHub's Macs: the same outlines as on the processor. macOS 15 needs neither.
 TORCH = """
 import math, platform
@@ -139,6 +140,18 @@ if torch.backends.mps.is_available() and int(platform.mac_ver()[0].split(".")[0]
             )
         scale = scale or 1 / math.sqrt(q.shape[-1])
         return ((q * scale) @ k.transpose(-2, -1)).softmax(-1) @ v
+    whole_conv3d = functional.conv3d
+    def conv3d(x, weight, bias=None, stride=1, padding=0, dilation=1, groups=1):
+        deep = weight.shape[2]  # micro-SAM uses it on one plane: only the middle counts
+        steps = stride, padding, dilation
+        if x.shape[-3] != 1 or x.ndim != 5 or not all(isinstance(s, tuple) for s in steps) \
+                or deep % 2 == 0 or stride[0] != 1 or padding[0] != dilation[0] * (deep // 2):
+            return whole_conv3d(x, weight, bias, stride, padding, dilation, groups)
+        y = functional.conv2d(
+            x[:, :, 0], weight[:, :, deep // 2], bias, *(s[1:] for s in steps), groups
+        )
+        return y[:, :, None]
+    functional.conv3d = conv3d
     functional.linear = linear
     functional.scaled_dot_product_attention = attention
 """

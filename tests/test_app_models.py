@@ -561,6 +561,8 @@ class TestTorchScripts:
         linear, attention = functional.linear, functional.scaled_dot_product_attention
         monkeypatch.setattr(functional, "linear", linear)  # put back afterwards
         monkeypatch.setattr(functional, "scaled_dot_product_attention", attention)
+        conv3d = functional.conv3d
+        monkeypatch.setattr(functional, "conv3d", conv3d)
         monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
         monkeypatch.setattr("platform.mac_ver", lambda: (system, ("", "", ""), ""))
         exec(TORCH, {})
@@ -573,6 +575,11 @@ class TestTorchScripts:
         for how in ({}, {"dropout_p": 0.0}, {"scale": 0.3}, {"attn_mask": mask}):
             ours = functional.scaled_dot_product_attention(q, k, v, **how)
             assert torch.allclose(ours, attention(q, k, v, **how), atol=1e-6)
+        for deep, planes, pad in ((1, 1, 0), (3, 1, 1), (3, 4, 1), (3, 3, 0)):
+            x, weight = torch.randn(2, 4, planes, 9, 9), torch.randn(6, 4, deep, 3, 3)
+            how = {"stride": (1, 2, 2), "padding": (pad, 1, 1), "dilation": (1, 1, 1)}
+            ours = functional.conv3d(x, weight, **how)
+            assert torch.allclose(ours, conv3d(x, weight, **how), atol=1e-5)
 
     @pytest.mark.parametrize(
         ("device", "slow", "half"),
