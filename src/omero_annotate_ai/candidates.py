@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .core.annotation_config import AnnotationConfig
+from .errors import ConfigError
 from .planning import (
     PLANNER,
     Category,
@@ -137,6 +138,21 @@ def to_csv(candidates: Iterable[Candidate]) -> str:
 
 
 def from_csv(text: str) -> list[Candidate]:
+    """The candidates in a ``candidates.csv``.
+
+    Raises:
+        ConfigError: It is no list of candidates, or a damaged one.
+    """
+    try:
+        return _parse(text)
+    except (KeyError, TypeError, ValueError, AttributeError, csv.Error) as error:
+        raise ConfigError(
+            "The list of images this set was chosen from cannot be read. Its copy in "
+            f"the set's folder or on OMERO was changed or damaged ({error!r})"
+        ) from error
+
+
+def _parse(text: str) -> list[Candidate]:
     return [
         Candidate(
             **{name: row[name] for name in _TEXTS},

@@ -11,6 +11,7 @@ from omero_annotate_ai.candidates import (
     from_csv,
     to_csv,
 )
+from omero_annotate_ai.errors import ConfigError
 from omero_annotate_ai.planning import PLANNER
 from omero_annotate_ai.trainingset import TrainingSet
 from tests.fakes import (
@@ -51,6 +52,12 @@ class TestFile:
             ("DAPI", "GFP"),
         )
         assert from_csv(to_csv([full, Candidate("x")])) == [full, Candidate("x")]
+
+    @pytest.mark.parametrize("change", [("uri", "url"), ("{", "[")])
+    def test_a_damaged_list_is_said_in_words(self, change):
+        with pytest.raises(ConfigError, match="cannot be read"):
+            listed = to_csv([Candidate("x", conditions={"drug": "A"})])
+            from_csv(listed.replace(*change))
 
 
 class TestRecorded:

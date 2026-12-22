@@ -832,7 +832,10 @@ class TestGetContainerInfoChannels:
 class TestFindAnnotationConfigForTable:
     """A training set's config is found by table ID only."""
 
-    def test_finds_newest_config_of_this_table(self, tmp_path):
+    @pytest.mark.parametrize(("newest", "found"), [(500, "run21"), (2**40, "run20")])
+    def test_newest_config_of_this_table_that_is_no_giant(
+        self, tmp_path, newest, found
+    ):
         from omero_annotate_ai.core.annotation_config import create_default_config
         from omero_annotate_ai.omero.omero_functions import (
             find_annotation_config_for_table,
@@ -858,8 +861,16 @@ class TestFindAnnotationConfigForTable:
                 side_effect=lambda c, ann_id, folder: str(paths[ann_id]),
             ),
         ):
-            config = find_annotation_config_for_table(Mock(), 7)
-        assert config.name == "run21"
+            conn = Mock()
+            conn.getObject.side_effect = lambda _, ann_id: Mock(
+                **{
+                    "getFile.return_value.getSize.return_value": newest
+                    if ann_id == 21
+                    else 500
+                }
+            )
+            config = find_annotation_config_for_table(conn, 7)
+        assert config.name == found
 
     def test_none_without_config(self):
         from omero_annotate_ai.omero.omero_functions import (

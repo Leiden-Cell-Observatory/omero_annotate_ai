@@ -17,7 +17,7 @@ import tifffile
 from omero.sys import ParametersI
 
 from ..bundle import read_tiff
-from ..core.annotation_config import AnnotationConfig
+from ..core.annotation_config import MAX_YAML, AnnotationConfig
 from ..processing.image_functions import label_to_rois
 from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
 from . import history_table, tracking_table
@@ -39,6 +39,9 @@ MODELS_NS = "openmicroscopy.org/omero/annotate/models"
 # =============================================================================
 
 logger = logging.getLogger(__name__)
+
+MOST_CANDIDATES = 2**26
+"""Bytes of a set's ``candidates.csv``: a list of 400,000 images."""
 
 
 def _normalize_omero_table_df(df: Any) -> Any:
@@ -268,6 +271,21 @@ def _set_files(conn, ns: str, name: str, containers) -> list[dict]:
     return sorted(found, key=lambda a: a["id"], reverse=True)
 
 
+def _read_text(conn, annotation_id: int, most: int) -> str | None:
+    """The text of an attached file; None if it is gone or has more than ``most``
+    bytes: everybody in the group can attach one."""
+    annotation = conn.getObject("FileAnnotation", int(annotation_id))
+    if annotation is None:
+        return None
+    size = annotation.getFile().getSize()
+    if size > most:
+        logger.warning("File %s has %s bytes and is not read", annotation_id, size)
+        return None
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        path = ezomero.get_file_annotation(conn, int(annotation_id), tmp_dir)
+        return Path(path).read_text(encoding="utf-8") if path else None
+
+
 def find_annotation_config_for_table(conn, table_id: int) -> AnnotationConfig | None:
     """The config YAML a training set keeps on OMERO, looked up by table ID.
 
@@ -275,13 +293,11 @@ def find_annotation_config_for_table(conn, table_id: int) -> AnnotationConfig | 
         The AnnotationConfig, or None if the set has no config on OMERO.
     """
     for ann in _table_config_annotations(conn, table_id):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            try:
-                file_path = ezomero.get_file_annotation(conn, ann["id"], tmp_dir)
-                if file_path:
-                    return AnnotationConfig.from_yaml(file_path)
-            except Exception:
-                continue
+        try:
+            if text := _read_text(conn, ann["id"], 4 * MAX_YAML):  # bytes
+                return AnnotationConfig.from_yaml(text + "\n")  # never a path
+        except Exception:
+            continue
     return None
 
 
@@ -300,10 +316,7 @@ def read_candidates(conn, table_id: int) -> str | None:
     name = tracking_table.candidates_file_name(table_id)
     containers = _table_containers(conn, table_id)
     for ann in _set_files(conn, CANDIDATES_NS, name, containers):
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_path = ezomero.get_file_annotation(conn, ann["id"], tmp_dir)
-            if file_path:
-                return Path(file_path).read_text(encoding="utf-8")
+        return _read_text(conn, ann["id"], MOST_CANDIDATES)
     return None
 
 
