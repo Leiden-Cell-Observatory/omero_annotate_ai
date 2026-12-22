@@ -251,6 +251,21 @@ class TestWhatOthersWrote:
         assert ben.history.mask("../" + unit, first) is None
 
 
+class TestOrder:
+    def test_left_out_then_outlined_before_that_was_saved(self, tmp_path):
+        """The app saves one after the other: each has the time the user did it."""
+        ts, _, _ = make(tmp_path)
+        session, unit = ts.start_session(), ts.rows[0].annotation_id
+        batch = session.next_batch()
+        left_out = datetime.now().astimezone().isoformat()
+        path = bundle.mask_path(ts.bundle_dir, unit)
+        about = session.accepted(unit)
+        session.exclude(batch, [unit], time=left_out)
+        bundle.write_mask(path, outlines(7), about)
+        session.save(batch, unit, path)
+        assert [e[0] for e in told(ts)] == ["excluded", "returned"]
+
+
 class TestInterrupted:
     """No event and no outline is lost or doubled, wherever the work stops."""
 
@@ -287,6 +302,37 @@ class TestInterrupted:
         omero.crash = {}
         again = reopen(ts, source, omero)
         assert told(again) == [("drawn", "tester", True)]
+
+    def test_a_crash_after_the_table_seen_from_another_computer(self, two):
+        """The session used a model, but not for the last outlines."""
+        anna, ben, omero, source = two
+        session = anna.start_session(review=True)
+        batch = session.next_batch()
+        unit = anna.rows[0].annotation_id
+        session.save(batch, unit, drawn(batch, 7), segmented_with="cellpose4:cpsam_v2")
+        omero.crash = {"history": omero.calls["history"] + 1}
+        with pytest.raises(Crash):
+            session.save(batch, unit, drawn(batch, 8))
+        omero.crash = {}
+        again = reopen(ben, source, omero, user="ben", home=ben.home)
+        last = again.history.of(unit)[-1]
+        assert (last.who, last.made_with) == ("anna", BY_HAND)
+
+    @pytest.mark.parametrize("model", [None, "cellpose4:cpsam_v2"])
+    def test_a_crash_before_the_history_knows_the_models(
+        self, tmp_path, monkeypatch, model
+    ):
+        def crash(*_):
+            raise Crash
+
+        ts, _, _ = make(tmp_path, "local")
+        annotate(ts)
+        with monkeypatch.context() as patch, pytest.raises(Crash):
+            patch.setattr(history.History, "note", crash)
+            correct(ts, 7, model)
+        again = TrainingSet.open(ts.bundle_dir, home=ts.home)
+        last = again.history.of(ts.rows[0].annotation_id)[-1]
+        assert (last.action, last.made_with) == ("changed", model or BY_HAND)
 
     @pytest.mark.parametrize("call", ["label", "label_after", "roi", "roi_after"])
     def test_a_correction_that_failed_is_an_event_once_it_is_saved(

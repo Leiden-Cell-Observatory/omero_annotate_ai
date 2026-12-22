@@ -37,7 +37,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import Any, BinaryIO, Literal
 
 import numpy as np
 import tifffile
@@ -53,6 +53,12 @@ else:
 logger = logging.getLogger(__name__)
 
 HOME_ENV = "OMERO_ANNOTATE_AI_HOME"
+
+BY_HAND = "by hand"
+"""``Accepted.made_with`` and ``Event.made_with`` when no model took part."""
+
+NOT_WRITTEN = (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EACCES, errno.EPERM)
+"""What a write fails with on a full disk, or in a folder one may only read."""
 
 
 def home_dir(home: str | Path | None = None) -> Path:
@@ -128,7 +134,7 @@ def atomic_write(path: Path, write: Callable[[Path], object]) -> None:
 class _Hold:
     """A set folder this program has taken, ``times`` over."""
 
-    file: IO[bytes] | None  # None: folders cannot be locked there
+    file: BinaryIO | None  # None: folders cannot be locked there
     holder: str = ""
     times: int = 0
 
@@ -157,7 +163,7 @@ def take_folder(bundle: Path, holder: str) -> str:
         if hold is None:
             hold = _Hold(None)
             try:
-                hold.file = path.open("a+b")
+                hold.file = open(path, "r+b", buffering=0, opener=_or_new)  # noqa: SIM115
                 _lock(hold.file, True)
             except OSError as error:
                 told = _read_lock(hold.file)
@@ -177,10 +183,23 @@ def take_folder(bundle: Path, holder: str) -> str:
         hold.times += 1
         if hold.file is not None and before != holder:
             about = {"holder": holder, "host": socket.gethostname()}
-            hold.file.truncate(0)
-            hold.file.write(json.dumps(about).encode())
-            hold.file.flush()
+            try:
+                hold.file.seek(0)
+                hold.file.write(json.dumps(about).encode())
+                hold.file.truncate()
+            except OSError:  # a full disk: the folder is taken all the same
+                logger.warning("Could not write %s", path, exc_info=True)
     return before
+
+
+def taken_once(bundle: Path) -> bool:
+    """Whether nothing else in this program has the folder that the caller took."""
+    with _holds_guard:
+        return _holds[bundle.resolve() / ".lock"].times == 1
+
+
+def _or_new(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_CREAT, 0o666)
 
 
 def give_back_folder(bundle: Path) -> None:
@@ -192,11 +211,12 @@ def give_back_folder(bundle: Path) -> None:
         if hold.times == 0:
             del _holds[path]
             if hold.file is not None:
-                _lock(hold.file, False)
+                with contextlib.suppress(OSError):  # closing it ends the lock too
+                    _lock(hold.file, False)
                 hold.file.close()
 
 
-def _lock(file: IO[bytes], on: bool) -> None:
+def _lock(file: BinaryIO, on: bool) -> None:
     if sys.platform == "win32":
         file.seek(2**30)  # far behind the text: nobody can read a locked byte there
         msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK if on else msvcrt.LK_UNLCK, 1)
@@ -204,7 +224,7 @@ def _lock(file: IO[bytes], on: bool) -> None:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB if on else fcntl.LOCK_UN)
 
 
-def _read_lock(file: IO[bytes] | None) -> dict[str, str]:
+def _read_lock(file: BinaryIO | None) -> dict[str, str]:
     """Who took the folder last, as :func:`take_folder` wrote it."""
     if file is None:
         return {}
@@ -252,8 +272,13 @@ class Accepted:
     replaces: str = ""
     """``Row.mask_digest`` of the outlines the unit had then; empty: it had none."""
     made_with: str | None = None
-    """The models that took part (``Row.segmented_with``)."""
+    """The models that took part, or :data:`BY_HAND`; None: that of the session, if any."""
     time: str = field(default_factory=lambda: datetime.now().astimezone().isoformat())
+
+    @property
+    def models(self) -> str | None:
+        """What :attr:`made_with` is as ``Row.segmented_with``."""
+        return None if self.made_with == BY_HAND else self.made_with
 
 
 def write_mask(path: Path, labels: np.ndarray, accepted: Accepted) -> None:
@@ -276,13 +301,16 @@ def write_mask(path: Path, labels: np.ndarray, accepted: Accepted) -> None:
 
 
 def read_accepted(path: Path) -> Accepted | None:
-    """What :func:`write_mask` wrote into a file; None for one of another program."""
+    """What :func:`write_mask` wrote into a file; None for one of another program. One
+    from OMERO can be from anybody in the group."""
     with tifffile.TiffFile(path) as tif:
         about = (tif.shaped_metadata or ({},))[0]
-    names = [f.name for f in fields(Accepted)]
-    return (
-        Accepted(**{n: about[n] for n in names}) if set(names) <= set(about) else None
-    )
+    try:
+        session, replaces, made, when = (about[f.name] for f in fields(Accepted))
+        made = None if made is None else str(made)
+        return Accepted(int(session), str(replaces), made, str(when))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def read_pixel_size(path: Path) -> PixelSize:

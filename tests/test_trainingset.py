@@ -1,6 +1,7 @@
 """TrainingSet: create, open, extend, sessions and notes, external tools (fakes only)."""
 
 import dataclasses
+import errno
 import gc
 import json
 
@@ -10,7 +11,7 @@ import pytest
 import tifffile
 from bioimage_annotation_schema import datamodel as bas
 
-from omero_annotate_ai.bundle import input_path, mask_path
+from omero_annotate_ai.bundle import Accepted, input_path, mask_path, write_mask
 from omero_annotate_ai.core.annotation_config import AnnotationConfig
 from omero_annotate_ai.errors import (
     ConfigError,
@@ -1038,6 +1039,29 @@ class TestInUse:
         with another_program(ts.bundle_dir):
             pass
 
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_what_another_program_left_in_a_crash_is_saved_first(
+        self, tmp_path, storage
+    ):
+        """Two windows on one set. A correction is in place in the folder, not in the
+        table, when the second one crashes; the first one goes on and corrects too."""
+        config, source, omero = omero_set(tmp_path, n_images=1)
+        config.storage = storage
+        ts = create_set(config, source, omero, tmp_path / "home")
+        annotate(ts)
+        unit = ts.rows[0].annotation_id
+        about = Accepted(1, ts.rows[0].mask_digest)
+        write_mask(
+            mask_path(ts.bundle_dir, unit), np.full((16, 16), 7, np.uint32), about
+        )
+        with another_program(ts.bundle_dir):
+            pass
+        session = ts.start_session(review=True)
+        (item,) = session.next_batch().items
+        assert (item.initial_mask == 7).all()
+        session.finish()
+        assert [e.action for e in ts.history.of(unit)] == ["drawn", "changed"]
+
     def test_a_local_set_changed_since_is_read_again(self, tmp_path):
         config, source, omero = omero_set(tmp_path)
         config.storage = "local"
@@ -1052,6 +1076,31 @@ class TestInUse:
 
 
 class TestOpenedToLook:
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    @pytest.mark.parametrize("why", [errno.ENOSPC, errno.EACCES])
+    def test_when_nothing_can_be_written(self, tmp_path, monkeypatch, storage, why):
+        def fsync(_):
+            raise OSError(why, "no")
+
+        config, source, omero = omero_set(tmp_path)
+        config.storage = storage
+        ts = create_set(config, source, omero, tmp_path / "home")
+        annotate(ts)
+
+        def open_it():
+            if storage == "omero":
+                return reopen(ts, source, omero)
+            return TrainingSet.open(ts.bundle_dir, home=ts.home)
+
+        with monkeypatch.context() as patch:
+            patch.setattr("os.fsync", fsync)
+            seen = open_it()
+        assert seen.read_only and "Nothing can be written" in seen.in_use
+        assert all(r.processed for r in seen.rows)
+        with another_program(ts.bundle_dir):  # nor is the folder kept from others
+            pass
+        assert not open_it().read_only
+
     def test_repairs_and_writes_nothing(self, tmp_path):
         ts, source, omero = new(tmp_path)
         session = ts.start_session()

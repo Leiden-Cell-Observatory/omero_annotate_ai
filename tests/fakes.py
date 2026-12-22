@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from omero_annotate_ai.annotators import ScriptedAnnotator
+from omero_annotate_ai.bundle import Accepted
 from omero_annotate_ai.candidates import in_order
 from omero_annotate_ai.core.annotation_config import (
     AnnotationConfig,
@@ -182,6 +183,7 @@ class Upload:
     image_id: int
     tag: str
     pixels: np.ndarray | None = None
+    accepted: Accepted | None = None
 
 
 @dataclass
@@ -345,7 +347,9 @@ class FakeOmero(OmeroWrites):
     def upload_label(self, conn, image_id, label_img, **fields):
         self._call("label")
         label_id = self._new_id()
-        self.labels[label_id] = Upload(int(image_id), fields["tag"], label_img.copy())
+        self.labels[label_id] = Upload(
+            int(image_id), fields["tag"], label_img.copy(), fields.get("accepted")
+        )
         self._call("label_after")
         return label_id
 
@@ -354,7 +358,7 @@ class FakeOmero(OmeroWrites):
         if not np.any(label_img):
             return None
         roi_id = self._new_id()
-        self.rois[roi_id] = Upload(int(image_id), fields["tag"])
+        self.rois[roi_id] = Upload(int(image_id), fields["tag"], label_img.copy())
         self._call("roi_after")
         return roi_id
 
@@ -371,6 +375,10 @@ class FakeOmero(OmeroWrites):
     def download_label(self, conn, label_id, most):
         upload = self.labels.get(int(label_id))
         return None if upload is None else upload.pixels
+
+    def label_accepted(self, conn, label_id):
+        upload = self.labels.get(int(label_id))
+        return None if upload is None else upload.accepted
 
     def object_exists(self, conn, kind, object_id):
         store = self.rois if kind == "Roi" else self.labels

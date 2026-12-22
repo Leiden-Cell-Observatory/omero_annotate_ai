@@ -95,6 +95,10 @@ yours in `annotation_output/conflicts/`.
 The app, a notebook or napari has a session in the same folder. Finish it there (in a notebook
 `session.finish()`, or restart the kernel) and open the set again.
 
+**"Nothing can be written into the folder".**
+The set opens to look at only. Free some space, or get the right to change the folder (set
+`OMERO_ANNOTATE_AI_HOME` to use another one), and open the set again.
+
 **"N units are being annotated elsewhere (skipped)".**
 Another computer claimed those units for its current session. They come back when that
 session saves or releases them, or after `workflow.claim_hours` (default 6) if it went

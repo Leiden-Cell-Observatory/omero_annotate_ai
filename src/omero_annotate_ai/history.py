@@ -20,6 +20,7 @@ twice, also on two computers, adds nothing.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import logging
@@ -37,6 +38,7 @@ import numpy as np
 import tifffile
 
 from .bundle import (
+    BY_HAND,
     all_beside,
     atomic_write,
     file_digest,
@@ -55,9 +57,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 HISTORY_FILE = "history.csv"
-
-BY_HAND = "by hand"
-"""``Event.made_with`` when no model took part."""
 
 Action = Literal["drawn", "changed", "checked", "excluded", "returned", "unsaved"]
 
@@ -239,7 +238,7 @@ class History:
                     accepted.session,
                     "unsaved",
                     digest,
-                    accepted.made_with or BY_HAND,
+                    accepted.made_with or "",
                 )
             )
         return tuple(sorted(found, key=by_time))
@@ -314,7 +313,8 @@ class History:
         has yet.
 
         ``made`` are the models that took part (``Row.segmented_with``), for rows saved
-        just now; without it only what the row itself records is known.
+        just now; without it the file of the outlines says so: the one here, or the
+        uploaded one when the session never ended. Else only what the row records.
         """
         units = self._load()
         sessions = {s.id: s for s in self._set.config.sessions}
@@ -336,7 +336,8 @@ class History:
                 action = "changed"
             made_with = ""
             if not row.excluded:
-                made_with = _made_with(row, session, made)
+                here = made if made is not None else self._made_in(row, session)
+                made_with = _made_with(row, session, here)
             who = (session.user if session else None) or UNKNOWN
             news.append(
                 Event(
@@ -351,6 +352,21 @@ class History:
                 )
             )
         self._add(news)
+
+    def _made_in(
+        self, row: Row, session: SessionRecord | None
+    ) -> dict[str, str | None] | None:
+        """The models that took part, from the file of the outlines a row has."""
+        ts, accepted = self._set, None
+        with contextlib.suppress(OSError, ValueError):  # none here, or damaged
+            accepted = read_accepted(mask_path(ts.bundle_dir, row.annotation_id))
+        if accepted is None or accepted.time != row.annotation_updated_at:
+            if row.label_id is None or session is None or session.status != "open":
+                return None
+            accepted = ts.omero_writes.label_accepted(ts.conn, row.label_id)
+        if accepted is None or accepted.time != row.annotation_updated_at:
+            return None
+        return {row.annotation_id: accepted.made_with}
 
     def check(self, annotation_ids: Collection[str], session: int = -1) -> None:
         """Write down that this user looked at the outlines of these units and left
