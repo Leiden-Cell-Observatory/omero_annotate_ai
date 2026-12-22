@@ -119,6 +119,8 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
         channels: dict[str, np.ndarray] = {}
         for c, name in enumerate(_channels(ts, image)):
             unit = row
+            if c == annotated and name not in names:  # called otherwise in this image
+                as_drawn.add(name)
             if row.projection and name not in as_drawn:
                 unit = row.model_copy(update={"projection": "max"})
             same = unit is row and c == annotated

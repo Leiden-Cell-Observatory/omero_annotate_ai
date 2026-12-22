@@ -304,6 +304,23 @@ threading.Thread.start = no_memory
             "4.zarr.log",
         ]
 
+    def test_the_same_image_in_another_set(self, workers, tmp_path, monkeypatch):
+        """It has the same ID there, but another channel or another part of it, so
+        micro-SAM's process must not take one for the other."""
+        asked = []
+        monkeypatch.setattr(
+            workers, "_call", lambda _, call, inputs, doing: asked.append(inputs["key"])
+        )
+        for folder in ("one", "two"):
+            workers.embed("a", discs(), tmp_path / folder)
+            workers.outline("a", Prompt(points=((8.0, 8.0, True),)))
+        assert asked[0] == asked[1] != asked[2] == asked[3]
+
+    def test_a_box_is_answered_from_the_tile_that_holds_it(self):
+        prompt = Prompt(points=((400, 555, True),), box=(300, 250, 500, 550))
+        rows, columns = prompt.tile((1024, 1024)).crop
+        assert columns.start <= 250 and columns.stop >= 555
+
     def test_prepared_images_are_kept_up_to_a_size(
         self, workers, tmp_path, monkeypatch
     ):
@@ -459,10 +476,10 @@ class TestMicroSamScript:
 
         util = ModuleType("micro_sam.v2.util")
 
-        def build(model_type, device):
-            built.append(model_type)
+        def build(device, model_type="", checkpoint_path=""):
+            built.append(model_type or checkpoint_path)
             assert device == "cuda"
-            return model_type
+            return built[-1]
 
         util.get_sam2_model = build
         util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
@@ -471,7 +488,13 @@ class TestMicroSamScript:
         prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
         prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
         mps = SimpleNamespace(is_available=lambda: False)
-        torch = SimpleNamespace(backends=SimpleNamespace(mps=mps))
+        checked = []
+
+        def load(path, map_location, weights_only):
+            assert weights_only
+            checked.append(path)
+
+        torch = SimpleNamespace(backends=SimpleNamespace(mps=mps), load=load)
         monkeypatch.setitem(sys.modules, "torch", torch)
         for name in ("micro_sam", "micro_sam.v2"):
             monkeypatch.setitem(sys.modules, name, ModuleType(name))
@@ -487,6 +510,7 @@ class TestMicroSamScript:
         monkeypatch.setitem(sys.modules, whole.__name__, whole)
         parts = ModuleType("micro_sam.v2.instance_segmentation")
         parts.get_decoder = parts.get_instance_segmentation_generator = None
+        parts.find_decoder_checkpoint = lambda own: f"{own}_decoder"
         monkeypatch.setitem(sys.modules, parts.__name__, parts)
         task = SimpleNamespace(export=lambda **_: None, outputs={})
         scope = {"task": task, "gpu": True}
@@ -495,6 +519,7 @@ class TestMicroSamScript:
             embed=scope["embed"],
             built=built,
             computed=computed,
+            checked=checked,
             device=scope["task"].outputs["device"],
         )
 
@@ -509,6 +534,14 @@ class TestMicroSamScript:
         for model in ("one", "one", "two", "two"):
             script.embed("a", pixels, "p", model, 4)
         assert script.computed == [("one", "p"), ("two", "p")]
+
+    def test_no_code_of_an_own_model_runs(self, script, tmp_path):
+        """micro-SAM also reads the file of its decoder, next to it."""
+        own = tmp_path / "own"
+        own.touch()
+        script.embed("a", np.zeros((4, 4)), "p", str(own), 4)
+        assert script.checked == [str(own), f"{own}_decoder"]
+        assert script.built == [str(own)]
 
     def test_a_file_that_was_half_written_is_made_again(self, script, tmp_path):
         half = tmp_path / "half"

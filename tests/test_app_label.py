@@ -11,15 +11,19 @@ import pytest
 pytest.importorskip("napari")
 pytest.importorskip("pytestqt")
 
+from napari.layers import Labels  # noqa: E402
 from napari.utils.key_bindings import KeymapHandler  # noqa: E402
-from qtpy.QtWidgets import QMessageBox  # noqa: E402
+from qtpy.QtWidgets import QDoubleSpinBox, QMessageBox  # noqa: E402
 
 from omero_annotate_ai import trainingset  # noqa: E402
 from omero_annotate_ai.app import loop as loop_module  # noqa: E402
+from omero_annotate_ai.app import viewer  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
+from omero_annotate_ai.app.panel import left_over  # noqa: E402
 from omero_annotate_ai.bundle import Accepted, mask_path, write_mask  # noqa: E402
 from omero_annotate_ai.errors import SessionEnded  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
+from omero_annotate_ai.session import NEEDS_REVIEW  # noqa: E402
 from tests.fakes import annotate, create_set, omero_set, reopen  # noqa: E402
 
 pytestmark = pytest.mark.napari
@@ -252,6 +256,13 @@ class TestGoingThrough:
         me.step.exclude_image()
         me.until(lambda: "is excluded" in me.panel.message.text.text())
         assert not any(r.image_name in me.panel.message.text.text() for r in ts.rows)
+
+    def test_blind_also_when_labels_still_wait(self, lab):
+        ts = lab()
+        ts._config.display.blind = True
+        ts.rows[0].error = f"{NEEDS_REVIEW}: no connection"
+        said = " ".join(left_over([], ts))
+        assert ts.rows[0].image_name not in said and "Labels of Image " in said
 
     def test_undo_never_reaches_the_image_before(self, start, lab):
         me = start(lab())
@@ -691,7 +702,7 @@ class TestModels:
         items = [compare.list.topLevelItem(i) for i in range(3)]
         compare.run.click()
         me.until(lambda: all(i.text(1) == "12" for i in items))
-        assert [(i.text(2), i.text(3)) for i in items] == 3 * [("2 of 2", "10")]
+        assert [i.text(2) for i in items] == 3 * ["2 of 2"]
         assert me.count == 2  # only shown
         compare.list.setCurrentItem(items[2])
         layers = me.panel.viewer.napari.layers
@@ -702,6 +713,87 @@ class TestModels:
         assert not [x for x in layers if x.metadata.get("found")]
         assert me.step.model_panel.model.currentText() == shown[0]
         assert not me.step.find.isHidden() and not me.step.list.isHidden()
+
+    def test_compared_with_the_settings_that_are_used(self, start, lab, models):
+        ran, propose = [], models.propose
+        models.propose = lambda m, p, params: ran.append(params) or propose(m, p, {})
+        me = start(lab())
+        panel = me.step.model_panel
+        panel._rows.findChildren(QDoubleSpinBox)[0].setValue(85)
+        chosen = panel.choice().params
+        assert 85 in chosen.values()
+        me.step.compare_button.click()
+        compare = me.step.compare
+        compare.run.click()
+        me.until(lambda: not compare._waiting)
+        compare.list.setCurrentItem(compare.list.topLevelItem(0))
+        compare.take.click()
+        assert ran[0] == panel.choice().params == chosen
+
+    def test_compare_is_closed_while_models_work(self, start, lab, models):
+        models.gates["propose"] = threading.Event()
+        me = start(lab())
+        me.step.compare_button.click()
+        me.step.compare.run.click()
+        me.qtbot.wait(50)
+        me.step.compare.close_button.click()
+        models.gates["propose"].set()
+        me.step.find_objects()
+        me.until(lambda: me.count == 12)
+        layers = me.panel.viewer.napari.layers
+        assert not [x for x in layers if x.metadata.get("found")]
+
+    def test_leaving_an_image_while_a_model_works(self, start, lab, models):
+        models.gates["propose"] = threading.Event()
+        me = start(lab())
+        me.until(lambda: me.step.loop.next_up() is not None)
+        me.step.find_objects()
+        me.step.skip_image()
+        me.see(2)
+        models.gates["propose"].set()
+        me.step.find.click()
+        me.until(lambda: me.count == 12)
+        assert me.step.find.isEnabled() and "Check them" in me.says
+
+    def test_another_micro_sam_while_a_model_works(self, start, lab, models):
+        models.gates["propose"] = threading.Event()
+        me = start(lab())
+        me.step.find_objects()
+        me.qtbot.wait(50)
+        me.step.asking.use("hvit_l_cells")
+        models.gates["propose"].set()
+        me.until(lambda: me.count == 12)
+        assert me.step.find.isEnabled()
+
+    def test_what_was_undone_is_not_another_object(self, start, lab, models):
+        ts = lab()
+        me = start(ts)
+        me.click(1)
+        me.until(lambda: me.count == 1)
+        me.panel.viewer.labels.undo()
+        me.click(7)
+        me.until(lambda: me.count == 1)
+        me.panel.viewer.labels.undo()
+        me.panel.viewer.labels.selected_label = 1
+        me.step.draw.click()
+        viewer.new_label(me.panel.viewer.labels)
+        number = me.panel.viewer.labels.selected_label
+        me.panel.viewer.labels.data_setitem(np.nonzero(me.truth == 6), number)
+        assert number == 3
+        me.step.save()
+        me.see(2)
+        me.saved()
+        assert ts.rows[0].segmented_with is None  # by hand
+
+    def test_a_label_larger_than_what_micro_sam_sees(self):
+        labels = np.zeros((40, 100), np.uint32)
+        labels[10:30, 10:80] = 1
+        layer = Labels(labels)
+        mask = np.zeros(labels.shape, bool)
+        mask[10:30, 40:90] = True
+        seen = slice(0, 40), slice(40, 100)
+        viewer.change_object(layer, 1, mask, [(20, 85)], seen)
+        assert layer.data[20, 10:90].all() and (layer.data > 0).sum() == 20 * 80
 
 
 class TestOmeroGoesAway:

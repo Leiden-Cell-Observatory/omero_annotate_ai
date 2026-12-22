@@ -38,6 +38,7 @@ from ..session import NEEDS_REVIEW
 from ..words import count
 from .account import AccountButton
 from .background import Background, JobLine
+from .image_list import blind_names
 from .labels import NameLabel, plain
 from .login import close_quietly
 from .messages import MessageLine, sentence
@@ -68,6 +69,7 @@ Ref = int | Path
 def left_over(events: list[Event], ts: Any) -> tuple[str, str]:
     """What the user should know of the repair of a set that was opened, and details."""
     names = {r.annotation_id: r.image_name for r in ts.rows}
+    names |= blind_names(ts.rows, ts.config)
     waiting = {
         r.annotation_id for r in ts.rows if (r.error or "").startswith(NEEDS_REVIEW)
     }
@@ -104,7 +106,9 @@ def left_over(events: list[Event], ts: Any) -> tuple[str, str]:
         if e.action in ("kept", "damaged", "divergent")
     ]
     details += [
-        f"{r.image_name}: {r.error}" for r in ts.rows if r.annotation_id in waiting
+        f"{names[r.annotation_id]}: {r.error}"
+        for r in ts.rows
+        if r.annotation_id in waiting
     ]
     return " ".join(said), "\n".join(details)
 

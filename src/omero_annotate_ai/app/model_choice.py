@@ -154,6 +154,7 @@ class ModelPanel(QFrame):
             self.model.addItem(model.info.name, ModelChoice(model.family, model.params))
             if model.params["own_model"] == self._first.params.get("own_model"):
                 self.model.setCurrentIndex(self.model.count() - 1)
+                self._fill(self._first.params)
 
     def choose(self, title: str) -> None:
         self.model.setCurrentIndex(self.model.findText(title))

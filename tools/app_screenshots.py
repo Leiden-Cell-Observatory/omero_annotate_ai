@@ -228,7 +228,7 @@ def go_through(person: app_lab.Person, out: Path) -> None:
             compare = person.step.compare
             person.press(compare.run)
             tops = [compare.list.topLevelItem(i) for i in range(4)]
-            person.until(lambda tops=tops: all(i.text(3) for i in tops))
+            person.until(lambda tops=tops: all(i.text(2) for i in tops))
             person.pick(compare.list, tops[0])
             take(person, out, "compare")
             person.press(compare.close_button)

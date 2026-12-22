@@ -208,6 +208,22 @@ class TestPixels:
         assert set(objects["mean_intensity_DAPI"]) == {values[0]}
         assert set(objects["mean_intensity_GFP"]) == {values[1]}
 
+    def test_the_labelled_channel_has_another_name_in_one_image(self, tmp_path):
+        def change(config):
+            config.projection = "min"
+
+        ts, source, _ = make(tmp_path, n=2, channels=("BF",), change=change)
+        source.of_image[2] = ("Brightfield",)
+        for i in (1, 2):
+            source.arrays[i] = np.ones((1, 1, 2, 16, 16), np.uint16)
+            source.arrays[i][0, 0, 1] = 9
+        for row in ts.rows:
+            row.z_start, row.z_end = 0, 1
+        annotate(ts)
+        objects, _ = save(ts, tmp_path)
+        assert set(objects["mean_intensity_BF"]) == {"", "1"}
+        assert set(objects["mean_intensity_Brightfield"]) == {"", "1"}
+
     def test_volumes_are_refused(self, tmp_path):
         ts, _, _ = make(tmp_path, n=1)
         annotate(ts)

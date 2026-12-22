@@ -97,11 +97,11 @@ whether to save them.
 
 **Compare models** runs every model you tick on the image that is open: Cellpose, StarDist,
 micro-SAM, and the models you trained in step 3. Each result is a layer of its own with coloured
-edges. The table counts the objects of each model and, if you labelled some objects yourself, how many of those it found. *Use these labels*
-puts the result in your labels and chooses that model for the next images. Until then nothing
-changes.
+edges. The table counts the objects of each model and, if you labelled some objects yourself, how
+many of those it found. *Use these labels* puts the result in your labels and chooses that model
+for the next images. Until then nothing changes.
 
-![Three models on one image](images/app_compare.webp)
+![Several models on one image](images/app_compare.webp)
 
 If *Add micro-SAM* is shown, the model is not on this computer yet. The button opens a window where
 you can add it.
@@ -131,9 +131,9 @@ the app on another computer that has one, and train there. Stay in this step whi
 going to another step stops the training, after a question.
 
 **Reading the result.** The model is tried on your test images. An object counts as found when the
-label of the model and yours overlap by at least half (intersection over union). Click a test image to see it: green is
-found, red is missed, yellow is extra, where you have no label. Sometimes the model is right
-and a label was forgotten.
+label of the model and yours overlap by at least half (intersection over union). Click a test
+image to see it: green is found, red is missed, yellow is extra, where you have no label.
+Sometimes the model is right and a label was forgotten.
 
 - *Training helped* or *made no clear difference* compares with the model it started from.
 - *Expect it to miss 8 to 19 of every 100 objects* is a range, because a few images cannot say it
@@ -142,7 +142,7 @@ and a label was forgotten.
   treated wells, their counts come out too low, and that looks like an effect of the treatment. When
   no condition is named, there can still be a difference that the test images do not show.
 
-Not good enough? *Label more images* opens images of the training set that have no labels yet,
+Not good enough? *Label more images with this model* opens images of the training set that have no labels yet,
 those of the weakest condition first; when all are labelled, it adds 6 images of the same dataset
 or plate. The model you just trained is then chosen in step 2, so you only correct what it gets
 wrong. *Train another model* trains again, with more images or another model. The table keeps all

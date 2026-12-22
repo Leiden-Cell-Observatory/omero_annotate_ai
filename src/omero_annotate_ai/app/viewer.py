@@ -227,6 +227,7 @@ class Viewer:
             layer._reset_history()  # noqa: SLF001 - undo must not reach the image before
             layer._overlays["polygon"].points = []  # noqa: SLF001
         layer.selected_label = 1
+        layer.metadata["used"] = int(data.max(initial=0))
         return layer
 
     def view(self) -> tuple[float, float, float, float]:
@@ -238,6 +239,13 @@ class Viewer:
 
 
 # --- Labels -------------------------------------------------------------------------------
+
+
+def _next_number(layer: Labels) -> int:
+    """A number no label had since the image was opened: what is remembered of a label
+    that was undone must not go to another one."""
+    present = int(np.asarray(layer.data).max())
+    return max(present, layer.metadata.get("used", 0)) + 1
 
 
 def add_object(
@@ -252,24 +260,31 @@ def add_object(
     if not chosen:
         return 0
     piece = pieces == chosen
-    number = int(labels.max()) + 1
+    number = _next_number(layer)
     layer.data_setitem(np.nonzero(piece), number)
-    layer.selected_label = number
+    layer.selected_label = layer.metadata["used"] = number
     return number
 
 
 def change_object(
-    layer: Labels, number: int, mask: np.ndarray, inside: Sequence[tuple[int, int]]
+    layer: Labels,
+    number: int,
+    mask: np.ndarray,
+    inside: Sequence[tuple[int, int]],
+    seen: tuple[slice, slice],
 ) -> None:
     """Replace label ``number`` by a better outline, in one step for undo: the piece
     that covers most of the label, and those at the pixels ``inside``. Other labels stay
-    as they are."""
+    as they are, and so does what lies outside ``seen``, the part the model looked at.
+    """
     labels = np.asarray(layer.data)
     own = labels == number
-    pieces = np.asarray(
-        connected(mask.astype(bool) & (own | (labels == 0)), connectivity=1)
-    )
+    unseen = own.copy()
+    unseen[seen] = False
+    free = own | (labels == 0)
+    pieces = np.asarray(connected((mask.astype(bool) & free) | unseen, connectivity=1))
     chosen = {int(pieces[at]) for at in inside} | {_largest(pieces[own])}
+    chosen |= set(np.unique(pieces[unseen]).tolist())
     piece = np.isin(pieces, list(chosen - {0}))
     if piece.any():
         index = np.nonzero(own | piece)
@@ -299,11 +314,12 @@ def add_found(layer: Labels, found: np.ndarray) -> list[int]:
     keep = np.flatnonzero((left > 0) & (left >= 0.5 * size))
     keep = keep[keep > 0]
     new = np.zeros(size.size, np.uint32)
-    start = int(labels.max()) + 1
+    start = _next_number(layer)
     new[keep] = np.arange(start, start + keep.size)
     index = np.nonzero(new[free])
     if keep.size:
         layer.data_setitem(index, new[free[index]])
+        layer.metadata["used"] = start + keep.size - 1
     return new[keep].tolist()
 
 
@@ -316,7 +332,7 @@ def finish_polygon(layer: Labels) -> None:
 
 def new_label(layer: Labels) -> None:
     """What is drawn next is another object."""
-    layer.selected_label = int(np.asarray(layer.data).max()) + 1
+    layer.selected_label = _next_number(layer)
 
 
 def remove_label(layer: Labels, number: int) -> None:

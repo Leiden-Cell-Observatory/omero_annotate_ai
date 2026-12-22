@@ -314,6 +314,7 @@ class LabelStep(Step):
         layer.selected_label = int(self._start.max()) + 1
         layer.events.mode.connect(self._on_mode)
         self._warned, self._picked = "", False
+        self._finding = ""  # a model that still works does it for the image before
         self._shown.clear()
         if self.compare is not None:
             self.compare.new_image()
@@ -609,12 +610,15 @@ class LabelStep(Step):
             )
         point = (float(at[0]), float(at[1]), belongs)
         prompt = Prompt(points=(*known.points, point), box=known.box)
+        # Of a label drawn by hand something is remembered now too.
+        layer.metadata["used"] = max(layer.metadata["used"], number)
         self._shown[number] = prompt
         self._show_shown(number)
 
         def change(mask: np.ndarray) -> None:
             inside = [(int(y), int(x)) for y, x, good in prompt.points if good]
-            viewer.change_object(layer, number, mask, inside)
+            seen = prompt.tile(mask.shape).crop
+            viewer.change_object(layer, number, mask, inside, seen)
             self._made_by(self.asking.made_with, [number])
 
         self.asking.promise(prompt, change)
@@ -674,18 +678,33 @@ class LabelStep(Step):
         choice: ModelChoice,
         done: Callable[[tuple[np.ndarray, str]], None],
         failed: Callable[[], None],
+        wanted: Callable[[], bool] = lambda: True,
     ) -> None:
-        """What a model finds in the image on screen, and exactly which model that was."""
+        """What a model finds in the image on screen, and exactly which model that was.
+        Nothing is told of an image that was left, or when it is not ``wanted`` now."""
         image, models = self.image, self.panel.models
         assert image is not None
 
-        def find() -> tuple[np.ndarray, str]:
+        def waits() -> bool:
+            return not self.closed and self.image is image and wanted()
+
+        def find() -> tuple[np.ndarray, str] | None:
+            if not waits():
+                return None
             found = models.propose(choice.model, image.pixels, choice.params)
             return found, models.made_with(choice.model, choice.all_params)
 
         def there(_: Any) -> None:
-            if not self.closed and self.image is image:
-                self.asking.run(find, done, failed, "find objects")
+            if waits():
+                self.asking.run(find, tell, not_there, "find objects")
+
+        def tell(result: tuple[np.ndarray, str] | None) -> None:
+            if result is not None and waits():
+                done(result)
+
+        def not_there() -> None:
+            if waits():
+                failed()
 
         self.panel.run_io(
             lambda: fetch(
@@ -693,7 +712,7 @@ class LabelStep(Step):
             ),
             there,
             "get the model",
-            lambda _: failed(),
+            lambda _: not_there(),
         )
 
     def _take(self, name: str, found: np.ndarray, made_with: str) -> None:
@@ -714,10 +733,9 @@ class LabelStep(Step):
         if self.model_panel is None or self.compare is not None:
             return
         combo = self.model_panel.model
-        models = [
-            (str(combo.itemText(i)), choice)
-            for i, choice in enumerate(self.model_panel.choices())
-        ]
+        choices = self.model_panel.choices()
+        choices[combo.currentIndex()] = self.model_panel.choice()  # as it is set now
+        models = [(str(combo.itemText(i)), choice) for i, choice in enumerate(choices)]
         self.compare = compare = Compare(self, models)
         compare.closed.connect(self.close_compare)
         compare.taken.connect(self._take_compared)

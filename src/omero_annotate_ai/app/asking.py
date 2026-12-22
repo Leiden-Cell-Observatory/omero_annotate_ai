@@ -106,7 +106,8 @@ class Asking(QObject):
     def show(self, image: Shown | None) -> None:
         """Another image is on screen, or none: what was asked before is not wanted."""
         self._image = image
-        self.forget_all()
+        self._promises.clear()
+        self._others.clear()
         self._failures, self._stopped = 0, False
         self._shown_at = time.monotonic()
         if image is not None and self._tiles(image):
@@ -118,7 +119,9 @@ class Asking(QObject):
         if model != self.model:
             self.model = model
             self._read = {}  # an answer that comes still belongs to the old one
-            self.show(self._image)
+            self._promises.clear()
+            self._failures, self._stopped = 0, False
+            self.go_on()
 
     def close(self) -> None:
         self.show(None)
@@ -150,11 +153,6 @@ class Asking(QObject):
         tile = prompt.tile(image.pixels.shape)
         self._promises.append(_Question(lambda: self.outline(image, prompt), use, tile))
         self._asked()
-
-    def forget_all(self) -> None:
-        """Nothing that was asked for this image is wanted any more."""
-        self._promises.clear()
-        self._others.clear()
 
     def run(
         self, fn: Callable[[], Any], done: Done, failed: Callable[[], None], doing: str

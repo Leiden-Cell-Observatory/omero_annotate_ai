@@ -157,7 +157,7 @@ from micro_sam.v2.util import (
 )
 from micro_sam.v2.automatic_segmentation import automatic_instance_segmentation
 from micro_sam.v2.instance_segmentation import (
-    get_decoder, get_instance_segmentation_generator,
+    find_decoder_checkpoint, get_decoder, get_instance_segmentation_generator,
 )
 from micro_sam.v2.prompt_based_segmentation import promptable_segmentation_2d
 
@@ -171,7 +171,9 @@ def load(model):  # its name, or the file of a model somebody trained
         return loaded[model]
     own = model if os.path.isfile(model) else None
     if own:  # it may come from anybody, and micro-SAM would run code in it: refuse that
-        torch.load(own, map_location="cpu", weights_only=True)
+        for path in (own, find_decoder_checkpoint(own)):  # it reads that file too
+            if path:
+                torch.load(path, map_location="cpu", weights_only=True)
     sam = get_sam2_model(
         **({"checkpoint_path": own} if own else {"model_type": model}), device=device
     )
@@ -445,11 +447,16 @@ class Prompt:
     box: tuple[float, float, float, float] | None = None
 
     def tile(self, shape: tiles.Shape) -> tiles.Tile:
-        """The part of the image that answers this: where the first point is."""
-        if self.points:
-            return tiles.tile_at(shape, *self.points[0][:2])
-        assert self.box is not None
-        return tiles.tile_for_box(shape, self.box)
+        """The part of the image that answers this: where the box or first point is."""
+        if self.box is not None:
+            return tiles.tile_for_box(shape, self.box)
+        return tiles.tile_at(shape, *self.points[0][:2])
+
+
+def _tile_path(folder: Path, tile: int) -> str:
+    """Where what micro-SAM read of a tile is saved. Its process knows the tile by this
+    too: another training set can have the same image, with another channel or part."""
+    return str(folder / f"{tile}.zarr")
 
 
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
@@ -663,6 +670,7 @@ class ModelWorkers:
 
         pixels, path, model_type = self._embedded[key]
         path.mkdir(parents=True, exist_ok=True)
+        saved = _tile_path(path, tile)
         crop = _shareable(pixels[tiles.tiles(pixels.shape)[tile].crop])
         with appose.NDArray(crop.dtype.name, list(crop.shape)) as image:
             image.ndarray()[:] = crop
@@ -670,9 +678,9 @@ class ModelWorkers:
                 "microsam",
                 "embed",
                 {
-                    "key": f"{key}/{tile}",
+                    "key": saved,
                     "image": image,
-                    "path": str(path / f"{tile}.zarr"),
+                    "path": saved,
                     "model_type": model_type,
                     "keep": KEEP_TILES,
                 },
@@ -690,7 +698,8 @@ class ModelWorkers:
                 "open the image again."
             )
         self._embedded.move_to_end(key)
-        shape = self._embedded[key][0].shape
+        pixels, path, _ = self._embedded[key]
+        shape = pixels.shape
         tile = prompt.tile(shape)
         rows, columns = tile.crop
         box = None
@@ -710,7 +719,7 @@ class ModelWorkers:
         size = [rows.stop - rows.start, columns.stop - columns.start]
         with appose.NDArray("uint8", size) as out:
             inputs = {
-                "key": f"{key}/{tile.number}",
+                "key": _tile_path(path, tile.number),
                 "points": [[y, x] for y, x, _ in points],
                 "labels": [inside for _, _, inside in points],
                 "box": box,

@@ -21,7 +21,7 @@ from .step import Part
 if TYPE_CHECKING:
     from .step_label import LabelStep
 
-MODEL, OBJECTS, FOUND, EXTRA = range(4)
+MODEL, OBJECTS, FOUND = range(3)
 
 
 class Compare(Part):
@@ -43,9 +43,8 @@ class Compare(Part):
         )
         self.list = QTreeWidget()
         self.list.setRootIsDecorated(False)
-        self.list.setHeaderLabels(["Model", "Objects", "Found", "Extra"])
-        self.list.headerItem().setToolTip(FOUND, "Of the objects you labelled")
-        self.list.headerItem().setToolTip(EXTRA, "Objects you did not label")
+        self.list.setHeaderLabels(["Model", "Objects", "Of yours"])
+        self.list.headerItem().setToolTip(FOUND, "Objects you labelled that it found")
         header = self.list.header()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
@@ -74,7 +73,7 @@ class Compare(Part):
         self._found.clear()
         self._waiting = 0
         for item in self._items():
-            for column in (OBJECTS, FOUND, EXTRA):
+            for column in (OBJECTS, FOUND):
                 item.setText(column, "")
         self._show_buttons()
 
@@ -107,7 +106,6 @@ class Compare(Part):
             if mine is not None and np.any(mine.data):
                 score = match_objects(np.asarray(mine.data), found[0])
                 item.setText(FOUND, f"{score.matched:,} of {score.truth:,}")
-                item.setText(EXTRA, f"{score.extra:,}")
             if self._current() in ("", title):
                 self.list.setCurrentItem(item)
             self._look()
@@ -121,7 +119,9 @@ class Compare(Part):
             self._waiting -= 1
             self._show_buttons()
 
-        self.step.find_with(self._models[title], done, failed)
+        self.step.find_with(
+            self._models[title], done, failed, lambda: self.step.compare is self
+        )
 
     def _look(self) -> None:
         self.viewer.only_found(self._current())
