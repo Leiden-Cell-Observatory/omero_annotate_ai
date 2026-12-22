@@ -29,7 +29,7 @@ HAND, MODEL, MODEL_THEN_PERSON = "By hand", "Model only", "Model, then a person"
 NOBODY, NOT_OUTLINED = "Nobody yet", "Not outlined"
 PARTS = {
     "training": "To learn from",
-    "validation": "To steer the training",
+    "validation": "To steer",
     "test": "To test",
 }
 _FIXED_ORDER = [

@@ -213,7 +213,14 @@ class TestCounts:
     def test_no_test_images_is_said(self, make):
         dialog, _ = make(dataset(12))
         dialog.test.setValue(0)
-        assert "how good" in dialog.count.text()
+        assert "how good" in dialog.aside.text()
+
+    def test_what_the_images_set_aside_are_for(self, make):
+        dialog, _ = make(dataset(40))
+        dialog.test.setValue(11)
+        assert dialog.aside.text() == (
+            "Set aside, and never learned from: 6 to test the model and 5 to steer."
+        )
 
     def test_one_image(self, make):
         dialog, _ = make(dataset(1))

@@ -344,10 +344,7 @@ class NewSetDialog(QDialog):
         self.browser.list.setMaximumHeight(110)
         self.learn = _number(1, 100_000, 20)
         self.test = _number(0, 100_000, 10)
-        self.test.setToolTip(
-            "Never used to learn from: half of them steer the training, the other "
-            "half show afterwards how good the model is"
-        )
+        self.aside = _muted()
         self.count = _muted()
         self.spread = combo()
         self.spread_too = combo()
@@ -379,10 +376,9 @@ class NewSetDialog(QDialog):
         column.addSpacing(8)
         column.addWidget(_heading("How many to outline by hand"))
         column.addWidget(
-            _row(
-                _row(self.learn, "to learn from"), _row(self.test, "to test the model")
-            )
+            _row(_row(self.learn, "to learn from"), _row(self.test, "to set aside"))
         )
+        column.addWidget(self.aside)
         column.addWidget(self.spread_row)
         words = QHBoxLayout()
         words.addWidget(self.count, 1)
@@ -886,6 +882,13 @@ class NewSetDialog(QDialog):
         some = self.pick is not None and len(self.pick.plan.assignment) < len(images)
         self.others.setVisible(some)
         self.pick_view.setVisible(self.pick is not None and on_plate)
+        counts = self._counts()
+        self.aside.setText(
+            f"Set aside, and never learned from: {counts['test']} to test the model "
+            f"and {counts['validation']} to steer."
+            if self.test.value()
+            else "Without images set aside, nobody can tell how good a model is."
+        )
         if self.found is None or refusal:
             self.count.setText(refusal)
             return
@@ -904,8 +907,6 @@ class NewSetDialog(QDialog):
             text += f" {n} {noun} without {lacking} {verb} left out."
         if self.pick is not None:
             text += self._pieces_in_words(images, self.pick)
-        if not self.test.value():
-            text += " Without images to test on, nobody can tell how good a model is."
         if self.pick is not None:
             keys = self.stratify_by()
             conditions = per_condition(images, self.pick, keys)
@@ -975,7 +976,7 @@ class NewSetDialog(QDialog):
         noun = "image" if available == 1 else "images"
         return (
             f"There are only {available} {noun}: "
-            "lower the number to learn from or to test."
+            "lower the number to learn from or to set aside."
         )
 
     def _pieces_in_words(self, images: list[ImageInfo], pick: Pick) -> str:

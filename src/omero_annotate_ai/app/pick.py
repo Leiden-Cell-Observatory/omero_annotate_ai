@@ -59,7 +59,7 @@ class Tally:
     def words(self) -> str:
         parts = [
             f"{n} {'image' if n == 1 else 'images'} to {what}"
-            for n, what in ((self.learn, "learn from"), (self.test, "test on"))
+            for n, what in ((self.learn, "learn from"), (self.test, "set aside"))
             if n
         ]
         return " and ".join(parts) or "not used"
@@ -293,7 +293,7 @@ class PickView(QWidget):
         self._paint_conditions(painter)
         base = self.height() - 8.0
         x = 5.0
-        marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "to test")]
+        marks = [(Tally(1, 0), "to learn from"), (Tally(0, 1), "set aside")]
         if any(tally.learn and tally.test for _, tally in self._wells.values()):
             marks.append((Tally(1, 1), "both"))
         for tally, words in marks:
