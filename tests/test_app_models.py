@@ -1,5 +1,6 @@
 """Model processes through Appose: stand-in workers (numpy only), real micro-SAM opt-in."""
 
+import importlib.util
 import json
 import os
 import sys
@@ -87,6 +88,38 @@ class TestStandInWorkers:
         gone = str(tmp_path / "organoids_ab12cd34")
         with pytest.raises(ModelError, match="organoids_ab12cd34 is no longer on"):
             workers.propose("cellpose4", discs(), {"own_model": gone})
+
+    def test_a_model_file_cannot_run_code(self, tmp_path, monkeypatch):
+        """A model may come from anybody in the OMERO group, and a pickle runs code."""
+        if importlib.util.find_spec("torch") is None:
+            pytest.skip("PyTorch is not installed")
+        monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")  # the worst case
+        own, ran = tmp_path / "model", tmp_path / "ran"
+        own.touch()
+        save = f"""
+import pathlib, torch
+class Model:
+    def __reduce__(self):
+        return pathlib.Path.touch, (pathlib.Path({str(ran)!r}),)
+torch.save(Model(), own_model)
+torch.load(own_model, map_location="cpu", mmap=True)  # as Cellpose 4.2.1.1 does
+"""
+        w = ModelWorkers(
+            lambda model: Path(sys.prefix), {"cellpose4": Scripts("", {"run": save})}
+        )
+        try:
+            with pytest.raises(ModelError, match="weights_only"):
+                w.propose("cellpose4", discs(), {"own_model": str(own)})
+        finally:
+            w.close()
+        assert not ran.exists()
+
+    def test_released_processes_start_again(self, workers):
+        workers.propose("echo", discs(), {})
+        (service,) = workers._services.values()
+        workers.release()
+        service.service._process.wait(timeout=10)
+        assert np.array_equal(workers.propose("echo", discs(), {}), discs())
 
     def test_labels_come_back_unchanged(self, workers):
         image = discs()

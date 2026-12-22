@@ -21,6 +21,7 @@ nav = [
     { "Annotate with micro-SAM" = "tutorials/microsam-annotation-pipeline.md" },
     { "Annotate with Cellpose" = "tutorials/cellpose-integration.md" },
     { "Resume or repeat a run" = "tutorials/resume-and-repeat.md" },
+    { "Train a model in the app" = "training-in-the-app.md" },
     { "Prepare training data" = "tutorials/training-data-prep.md" },
     { "Measure in CellProfiler" = "tutorials/cellprofiler.md" },
     { "Training data format" = "training-data-format.md" },

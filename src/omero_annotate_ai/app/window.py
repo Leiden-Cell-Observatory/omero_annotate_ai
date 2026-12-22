@@ -254,6 +254,13 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
+    def train(self, ts: Any) -> None:
+        from .train_page import TrainPage
+
+        page = TrainPage(self, ts)
+        self.show_page(page)
+        page.refresh()
+
     def explore(self, ts: Any) -> None:
         """Look through the images and objects of a set (changes nothing)."""
         from .explore_page import ExplorePage

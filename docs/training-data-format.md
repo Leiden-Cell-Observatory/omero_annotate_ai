@@ -139,9 +139,10 @@ Parameters (defaults in brackets):
 - **microsam**: `model_name`, `model_type` (`vit_b_lm`), `epochs` (50), `n_iterations`
   (overrides `epochs`), `batch_size` (2), `learning_rate` (1e-5), `patch_shape`
   (`(512, 512)`), `n_objects_per_batch` (25), `train_instance_segmentation` (`True`).
-- **cellpose**: `model_name`, `pretrained_model` (`cpsam`), `epochs` (100),
+- **cellpose**: `model_name`, `pretrained_model` (`cpsam_v2`), `epochs` (100),
   `learning_rate` (1e-5), `batch_size` (1), `weight_decay` (0.1), `min_train_masks` (1: images
-  with fewer objects are left out and named in `extras["left_out"]`), `seed` (0).
+  with fewer objects are left out and named in `extras["left_out"]`), `images_per_epoch` (every image
+  once; more or fewer to compare trainings of equal length), `seed` (0).
 - **biapy**: `model_name`, `epochs` (100), `patch_size` (spatial only; `(256, 256)` in
   2D, `(16, 128, 128)` in 3D), `architecture` (`unet`), `config` (a nested dict merged
   over the generated BiaPy config, which is saved as `<output>/biapy.yaml`).

@@ -340,16 +340,30 @@ class Prompt:
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
 
 
-def worker_env(model: str = "") -> dict[str, str | None]:
+def worker_env(model: str) -> dict[str, str | None]:
     """Environment changes for a model process: no library folders of the app's
     environment (a worker would load the app's libraries instead of its own), no
     plotting backend it does not have, its weights where the installer put them, and
-    TensorFlow not taking all memory of a GPU it shares with the other models."""
+    TensorFlow not taking all memory of a GPU it shares with the other models.
+
+    A Cellpose model file may come from anybody in the OMERO group, and a pickle can run
+    code: PyTorch is told to read weights only, whatever its version or the user's
+    environment says (Cellpose 4.2 leaves it to that default when it looks up which
+    network a file holds).
+
+    A model that computes wrongly on this computer's GPU does not see it, so that a
+    training stays away from it too.
+    """
     changes: dict[str, str | None] = {
         "MPLBACKEND": "Agg",
         "TF_FORCE_GPU_ALLOW_GROWTH": "true",
         **envs.weights(model),
     }
+    if envs.processor_only(model):
+        changes["CUDA_VISIBLE_DEVICES"] = "-1"
+    if model.startswith("cellpose"):
+        changes["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+        changes["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = None
     paths = os.environ.get("LD_LIBRARY_PATH")
     if paths is not None:
         host = os.path.realpath(sys.prefix)
@@ -568,8 +582,12 @@ class ModelWorkers:
 
     def close(self) -> None:
         """Stop every model process, for good: no call starts one again."""
+        self._closed = True
+        self.release()
+
+    def release(self) -> None:
+        """End the model processes, for their memory; the next call starts one again."""
         with self._lock:
-            self._closed = True
             services = list(self._services.values())
             self._services.clear()
         for service in services:

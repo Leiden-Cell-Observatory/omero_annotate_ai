@@ -65,6 +65,7 @@ a new file per feature.
 | `omero/model_files.py` | `test_model_files.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
+| `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
 | `app/explore_*.py` | `test_app_explore.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |

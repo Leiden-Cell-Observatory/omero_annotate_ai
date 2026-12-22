@@ -1277,6 +1277,24 @@ class TestCellposeTrainer:
         assert environment["python"] == platform.python_version()
         assert environment["packages"]["numpy"] == np.__version__
 
+    def test_starts_from_the_model_the_app_proposes_with(self, tmp_path, monkeypatch):
+        from omero_annotate_ai.app.models import defaults
+
+        calls = _stub_cellpose(monkeypatch, {})
+        monkeypatch.chdir(tmp_path)
+        train(_export(tmp_path), "cellpose", tmp_path / "out")
+        variant = defaults("cellpose4")["variant"]
+        assert calls["model"]["pretrained_model"] == variant
+
+    def test_a_training_on_fewer_images_can_take_as_many_steps(
+        self, tmp_path, monkeypatch
+    ):
+        calls = _stub_cellpose(monkeypatch, {})
+        monkeypatch.chdir(tmp_path)
+        r = train(_export(tmp_path), "cellpose", tmp_path / "out", images_per_epoch=9)
+        assert calls["train_seg"]["nimg_per_epoch"] == 9
+        assert r.params["images_per_epoch"] == 9
+
     def test_images_cellpose_leaves_out_are_named(self, tmp_path, monkeypatch):
         _stub_cellpose(monkeypatch, {})
         root = _export(tmp_path)  # two objects per image

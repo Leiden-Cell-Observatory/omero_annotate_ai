@@ -240,7 +240,10 @@ class TestNextStep:
         page.check_all.click()
         assert window.asked == [{"review": True}]
 
-    def test_other_pages_show_when_the_window_has_them(self, qtbot, window, shared):
+    def test_other_pages_show_when_the_window_has_them(
+        self, qtbot, window, shared, monkeypatch
+    ):
+        monkeypatch.delattr(MainWindow, "train")
         assert "train" not in shown(qtbot, window, shared.ben).elsewhere
         opened = []
         window.train = opened.append
