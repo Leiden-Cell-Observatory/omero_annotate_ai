@@ -15,11 +15,12 @@ from omero_annotate_ai.app.opengl import missing_opengl  # noqa: E402
 APP = QApplication.instance() or QApplication([])
 PROBLEM = missing_opengl()
 
+from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.step_label import LabelStep  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, read_tiff  # noqa: E402
 from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
-from tests.app_lab import KEY, Person, stand_in_models  # noqa: E402
+from tests.app_lab import IDENTIFY, KEY, MODELS, Person, stand_in_models  # noqa: E402
 from tests.fakes import FakeImageSource, create_set, omero_set  # noqa: E402
 
 pytestmark = [pytest.mark.napari, pytest.mark.canvas]
@@ -37,6 +38,8 @@ def lab(tmp_path, monkeypatch):
     close = QMessageBox.StandardButton.Close
     monkeypatch.setattr(QMessageBox, "question", lambda *_: close)
     monkeypatch.setattr(LabelStep, "ask_to_save", lambda self: False)
+    # Not the real ones: micro-SAM would download its weights to say what it is.
+    monkeypatch.setattr(models_module, "IDENTIFY", dict.fromkeys(MODELS, IDENTIFY))
     config, _, omero = omero_set(tmp_path)
     config.name, config.storage = "Nuclei", "local"
     pixels = {i: np.full((1, 1, 1, *SHAPE), 100 + i, np.uint16) for i in (1, 2, 3)}
