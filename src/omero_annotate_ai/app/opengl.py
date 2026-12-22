@@ -35,8 +35,8 @@ def missing_opengl() -> str:
             return ""
     return (
         "Images cannot be drawn on this screen: that needs OpenGL 2.1. Install the driver "
-        "of the graphics card. Over a remote desktop it may be missing; then work at the "
-        "computer itself."
+        "of the graphics card, or Mesa. Over a remote desktop it may be missing; then "
+        "work at the computer itself."
     )
 
 
