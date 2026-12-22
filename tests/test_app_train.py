@@ -86,6 +86,7 @@ class Models:
 def window(qtbot, tmp_path, monkeypatch):
     monkeypatch.setenv("OMERO_ANNOTATE_AI_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(envs, "has_nvidia", lambda: True)
+    monkeypatch.setattr(envs, "processor_only", lambda model: False)
     monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
     # A test that fails while training must not leave a question on the screen.
     close = QMessageBox.StandardButton.Close
@@ -206,6 +207,30 @@ class TestReady:
         page._show_form(page.facts)
         assert "open this set in OMERO Annotate and press Train" in page.about.text()
 
+    @pytest.mark.parametrize(
+        "platform, nvidia, wrong, words",
+        [
+            ("linux", False, False, "this computer has none"),
+            ("darwin", False, False, "does not train on the Mac's own graphics chip"),
+            ("darwin", False, True, "gave wrong results on the one in this computer"),
+            ("win32", True, True, "gave wrong results on the one in this computer"),
+        ],
+    )
+    def test_says_why_training_here_is_slow(
+        self, qtbot, window, tmp_path, monkeypatch, platform, nvidia, wrong, words
+    ):
+        ts = make_set(tmp_path)
+        with monkeypatch.context() as patch:
+            patch.setattr(training.sys, "platform", platform)
+            patch.setattr(envs, "has_nvidia", lambda: nvidia)
+            patch.setattr(envs, "processor_only", lambda model: wrong)
+            facts = training.read(ts)
+        assert words in facts.no_gpu
+        page = shown(qtbot, window, ts)
+        page._show_form(facts)
+        assert words in page.about.text()
+        assert page.train_button.text() == "Train here anyway, slowly"
+
     def test_without_cellpose_it_says_how_to_get_it(
         self, qtbot, window, tmp_path, monkeypatch
     ):
@@ -244,10 +269,11 @@ class TestTraining:
         page.train_button.click()
         trained(qtbot, page)
         asked = window.models.asked
-        assert len(asked) == 6  # untrained, half and all, on 2 images
+        # untrained, half and all on 2 images; all also on 5 it learned from
+        assert len(asked) == 6 + 5
         settings = [{**p, "own_model": None} for _, p in asked]
         assert all(s == settings[0] for s in settings)
-        assert [p["own_model"] for _, p in asked] == [False] * 2 + [True] * 4
+        assert [p["own_model"] for _, p in asked] == [False] * 2 + [True] * 9
         info = page.facts.models[0].info
         assert training.untrained(info) == {
             "images": 2,
@@ -257,6 +283,7 @@ class TestTraining:
         }
         assert info.score_half["extra"] == 2 and info.score["extra"] == 0
         assert info.record["scoring"]["params"] == training.SETTINGS
+        assert info.record["scoring"]["learned"]["images"] == 5
         # what "before training" means: the model the training started from
         params = info.record["training"]["params"]
         assert params["pretrained_model"] == training.SETTINGS["variant"]
@@ -494,7 +521,7 @@ class TestHalf:
         )
 
 
-def model(score, half=None, before=None, images=(), **changes) -> ModelInfo:
+def model(score, /, half=None, before=None, images=(), **changes) -> ModelInfo:
     def counts(s, n=5):
         return None if s is None else {"images": n, **asdict(Score(*s))}
 
@@ -533,6 +560,31 @@ class TestWords:
         assert "no clear difference" in words and run
         words, run = first((91, 40, 20), (91, 83, 6))
         assert "do not use it" in words and not run
+
+    def test_a_model_that_finds_nothing_at_all_is_broken(self):
+        def words(score, learned, before=(91, 50, 5)):
+            info = model(score, before=before)
+            info.record["scoring"]["learned"] = {
+                "images": 5,
+                **asdict(Score(*learned)),
+            }
+            result = training.advice(info, [])
+            assert not result.run
+            return result.words
+
+        (broken,) = words((91, 0, 0), (88, 0, 0))
+        assert "broken: it finds none of the 88 objects in 5 images it" in broken
+        assert "some graphics cards compute wrongly" in broken
+        (strange,) = words((91, 0, 3), (88, 80, 2))
+        assert "In images it learned from it finds 80 of 88" in strange
+        assert "broken" not in strange
+
+    def test_a_broken_model_is_noticed_without_test_images(self):
+        info = replace(model((0, 0, 0)), score={"images": 0, **asdict(Score())})
+        assert training.advice(info, []).run
+        info.record["scoring"]["learned"] = {"images": 5, **asdict(Score(9, 0, 0))}
+        advice = training.advice(info, [])
+        assert "broken" in advice.words[0] and not advice.run and not advice.outline
 
     def test_what_to_expect_gets_surer_with_more_objects(self):
         few = training.advice(model((9, 8, 1)), []).words[0]
@@ -625,6 +677,16 @@ class TestModels:
         self.save(ts, b"other", record={"images": [{"score": 3}]})
         self.save(ts, b"third", record={})
         assert [m.info for m in training.read(ts).models] == [good]
+
+    def test_a_broken_model_offers_another_training(self, qtbot, window, tmp_path):
+        ts = make_set(tmp_path, extra=2)
+        learned = {"images": 5, **asdict(Score(9, 0, 0))}
+        record = {"images": [], "scoring": {"learned": learned}}
+        self.save(ts, record=record, score={"images": 2, **asdict(Score(9, 0, 0))})
+        page = shown(qtbot, window, ts)
+        assert "broken" in page.words.text()
+        assert not visible(page, "more")
+        assert page.again.property("primary") == "true"
 
     def test_delete_and_run(self, qtbot, window, tmp_path, monkeypatch):
         ts = make_set(tmp_path)

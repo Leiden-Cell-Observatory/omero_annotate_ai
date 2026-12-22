@@ -292,15 +292,16 @@ def train(
     ts = _made_up_set(window)
     window.run_model = lambda ts: None  # type: ignore[attr-defined]
     page = TrainPage(window, ts)
-    facts = training.Facts(
-        ts.units(), 20, 5, 5, "", "", (), True, True, True, models=()
-    )
+    facts = training.Facts(ts.units(), 20, 5, 5, "", "", (), True, "", True, models=())
     page.facts = replace(facts, models=models, **changes)
     page.shown = models[0].info.digest if models else ""
     page.name.setText(f"{ts.name} {len(models) + 1}")
     page._show()  # noqa: SLF001 - without the IO worker
     window.show_page(page)
     return window
+
+
+NO_GPU = "That takes an NVIDIA graphics card, and this computer has none."
 
 
 def train_refused(window: MainWindow) -> QWidget:
@@ -342,7 +343,7 @@ def train_failed(window: MainWindow) -> QWidget:
 def train_away(window: MainWindow) -> QWidget:
     folder = Path("/data/groups/organoids/organoids-brightfield-1-training-20261221")
     with patch.object(TrainPage, "_waiting", return_value=folder):
-        return train(window, gpu=False)
+        return train(window, no_gpu=NO_GPU)
 
 
 def train_result(window: MainWindow, **changes: Any) -> QWidget:
@@ -353,6 +354,15 @@ def train_result(window: MainWindow, **changes: Any) -> QWidget:
     return train(
         window, models=(Model(second, True, True, ""), Model(first, False, True, ""))
     )
+
+
+def train_broken(window: MainWindow) -> QWidget:
+    from omero_annotate_ai.app.training import Model
+
+    model = _trained("Organoids, brightfield 1", (91, 0, 0), score_half=None)
+    learned = {"images": 5, "truth": 88, "matched": 0, "extra": 0}
+    model.record["scoring"]["learned"] = learned
+    return train(window, models=(Model(model, True, True, ""),))
 
 
 def models(window: MainWindow) -> QWidget:
@@ -393,11 +403,12 @@ SHOTS: dict[str, Shot] = {
     "overview-look-only": lambda window: overview(window, look_only=True),
     "train-refused": train_refused,
     "train-ready": train,
-    "train-no-gpu": lambda window: train(window, gpu=False),
+    "train-no-gpu": lambda window: train(window, no_gpu=NO_GPU),
     "train-elsewhere": train_away,
     "train-running": train_running,
     "train-failed": train_failed,
     "train-result": train_result,
+    "train-broken": train_broken,
     "new-set": new_set,
     "new-set-more": new_set_more,
 }

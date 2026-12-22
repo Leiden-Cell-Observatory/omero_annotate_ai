@@ -121,11 +121,13 @@ class TrainPage(QWidget):
         self.outline_tests = _button("Outline test images", self._outline)
         self.name = QLineEdit()
         self.name.setMaxLength(60)
+        self.name.setMinimumWidth(320)
         self.name.setAccessibleName("Name of the model")
         self.halve = QCheckBox("Would more images help?")
         self.halve_words = _text(
             "Also trains on half of the images, to compare. Takes twice as long.",
             "muted",
+            wrap=False,
         )
         self.train_button = _button("Train", self.train)
         self.elsewhere = _button("Train on another computer", self._open_away)
@@ -257,13 +259,11 @@ class TrainPage(QWidget):
                 "\n\nCellpose 4 is not installed on this computer. Add it under Models "
                 "in the menu."
             )
-        elif not facts.gpu:
-            text += (
-                "\n\nThat takes an NVIDIA graphics card, and this computer has none. "
-            )
+        elif facts.no_gpu:
+            text += f"\n\n{facts.no_gpu} "
             if not self.ts.is_local:
                 text += (
-                    "On a computer that has one, open this set in OMERO Annotate and "
+                    "On a computer with an NVIDIA card, open this set in OMERO Annotate and "
                     "press Train there: the outlines are on OMERO, and the model will "
                     "be too. "
                 )
@@ -277,7 +277,7 @@ class TrainPage(QWidget):
         self.outline_tests.setVisible(bool(facts.warning and facts.outline))
         for widget in (self.halve, self.halve_words):
             widget.setVisible(facts.can_halve and bool(facts.test))
-        direct = facts.gpu and here
+        direct = here and not facts.no_gpu
         self.train_button.setText("Train" if direct else "Train here anyway, slowly")
         self.train_button.setVisible(here)
         _fill(self.train_button, direct)
@@ -319,7 +319,9 @@ class TrainPage(QWidget):
         )
         filled = not self._again and self._waiting() is None
         _fill(self.run_all, filled and advice.run)
-        _fill(self.more, filled and not (advice.run and can_run))
+        outline = not self.more.isHidden() and not (advice.run and can_run)
+        _fill(self.more, filled and outline)
+        _fill(self.again, filled and not outline and not (advice.run and can_run))
 
     # --- training here ------------------------------------------------------------------
 
@@ -491,7 +493,7 @@ class TrainPage(QWidget):
         self.how_far.setText(
             f"{done / 1e6:.0f} of {total / 1e6:.0f} MB"
             if size
-            else f"{done + 1} of {total}: each model on each test image"
+            else f"{done + 1} of {total}: every model on the same images"
         )
 
     def _tick(self) -> None:
@@ -663,7 +665,8 @@ class TrainPage(QWidget):
             self._annotate(self.facts.outline)
 
     def _annotate(self, ids: tuple[str, ...]) -> None:
-        window, ts = self.window_, self.ts
+        window: Any = self.window_
+        ts = self.ts
         window.annotate(ts, ids=list(ids), back=lambda: window.train(ts))
 
     def _copy_details(self) -> None:
@@ -874,6 +877,7 @@ class _Models(QFrame):
             if not page.ts.read_only:
                 actions.append(("Delete", page.delete))
             buttons = QWidget()
+            buttons.setProperty("role", "panel")
             layout = QHBoxLayout(buttons)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addStretch(1)

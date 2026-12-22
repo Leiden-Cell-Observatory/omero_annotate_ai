@@ -17,6 +17,9 @@ Newest first. The full list of pull requests per version is on
 - **Train from the Jupyter training-data widget**: a **Train** box (trainer, epochs,
   model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
   micro-SAM, Cellpose or BiaPy on the export.
+- **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
+  computer. It is tested against the same model before training, with the same settings.
+- **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
 - **Trained models stay with their training set.** `model_files.attach` puts a model on
   OMERO next to the set's table, with a record of the images it learned from (and their
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get

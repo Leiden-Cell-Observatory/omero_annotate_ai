@@ -108,6 +108,10 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _total_if(scores: Mapping[str, Score] | None) -> dict[str, int] | None:
+    return None if scores is None else total(scores)
+
+
 def total(scores: Mapping[str, Score]) -> dict[str, int]:
     """The scores of several images as one (see :class:`ModelInfo`)."""
     return {"images": len(scores), **asdict(sum(scores.values(), Score()))}
@@ -122,6 +126,7 @@ def describe_model(
     scores_half: Mapping[str, Score] | None = None,
     *,
     scores_untrained: Mapping[str, Score] | None = None,
+    scores_learned: Mapping[str, Score] | None = None,
     scored_with: Mapping[str, Any] | None = None,
 ) -> ModelInfo:
     """Describe a model right after its training.
@@ -134,6 +139,7 @@ def describe_model(
         scores: The model's score on each test image, by annotation ID.
         scores_half: The same for a model trained on half of the images.
         scores_untrained: The same for the model the training started from.
+        scores_learned: The model's score on some images it learned from.
         scored_with: The settings all of them were run with on the test images.
 
     The ``record`` has the ``set`` (with its server, channels and seed), every image
@@ -150,7 +156,7 @@ def describe_model(
         created=datetime.now(UTC).isoformat(timespec="seconds"),
         trained_on=sum(i["split"] == "training" and i["used"] for i in images),
         score=total(scores),
-        score_half=None if scores_half is None else total(scores_half),
+        score_half=_total_if(scores_half),
         digest=file_sha256(Path(result["model_path"])),
         record={
             "set": {
@@ -183,9 +189,8 @@ def describe_model(
             "environment": result["environment"],
             "scoring": {
                 "params": dict(scored_with or {}),
-                "untrained": None
-                if scores_untrained is None
-                else total(scores_untrained),
+                "untrained": _total_if(scores_untrained),
+                "learned": _total_if(scores_learned),
             },
             "images": images,
         },

@@ -304,12 +304,17 @@ def worker_env(model: str) -> dict[str, str | None]:
     code: PyTorch is told to read weights only, whatever its version or the user's
     environment says (Cellpose 4.2 leaves it to that default when it looks up which
     network a file holds).
+
+    A model that computes wrongly on this computer's GPU does not see it, so that a
+    training stays away from it too.
     """
     changes: dict[str, str | None] = {
         "MPLBACKEND": "Agg",
         "TF_FORCE_GPU_ALLOW_GROWTH": "true",
         **envs.weights(model),
     }
+    if envs.processor_only(model):
+        changes["CUDA_VISIBLE_DEVICES"] = "-1"
     if model.startswith("cellpose"):
         changes["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
         changes["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = None

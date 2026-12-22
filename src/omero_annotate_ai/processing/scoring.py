@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -29,8 +30,8 @@ class Score:
 def chance(a: tuple[int, int], b: tuple[int, int]) -> float:
     """How likely two (yes, no) counts differ this much by chance alone (Fisher's
     exact test). Objects of one image resemble each other, so it is a lower limit."""
-    _, probability = fisher_exact([a, b])
-    return float(probability)
+    result: Any = fisher_exact([a, b])  # its type does not say what it has
+    return float(result.pvalue)
 
 
 def compare(ours: Score, theirs: Score) -> int:

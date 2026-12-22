@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import shutil
+import sys
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -55,6 +56,9 @@ SETTINGS = defaults(MODEL)
 training starts from, so that "before training" is what the app proposes with."""
 
 LEAST_TRAINING = 5
+LEARNED = 5
+"""How many of the images it learned from a new model is also run on: one that finds
+nothing in those either is broken, not just in need of more images."""
 FEW_TESTS = 3
 """With fewer test images than this, the page says that the score means little."""
 
@@ -102,7 +106,8 @@ class Facts:
     outline: tuple[str, ...]
     """Images to outline to solve the problem or the warning."""
     can_halve: bool
-    gpu: bool
+    no_gpu: str
+    """Why training here would be slow; empty with an NVIDIA GPU that computes well."""
     installed: bool
     models: tuple[Model, ...]
 
@@ -129,10 +134,28 @@ def read(ts: Any) -> Facts:
         warning,
         outline,
         len({r.image_uri for r in drawn if r.category == "training"}) > 3,
-        envs.has_nvidia(),
+        _no_gpu(),
         envs.prefix(MODEL) is not None,
         tuple(_models(ts, rows)),
     )
+
+
+def _no_gpu() -> str:
+    """The trainer uses NVIDIA GPUs only. Cellpose could train on a Mac's GPU too (in
+    32 bits, unlike its default for running), but nobody has checked what it learns."""
+    if envs.processor_only(MODEL):
+        return (
+            "That takes a graphics card, and Cellpose 4 gave wrong results on the one "
+            "in this computer."
+        )
+    if envs.has_nvidia():
+        return ""
+    if sys.platform == "darwin":
+        return (
+            "That takes an NVIDIA graphics card, which a Mac does not have. The app "
+            "does not train on the Mac's own graphics chip."
+        )
+    return "That takes an NVIDIA graphics card, and this computer has none."
 
 
 def _open(rows: Sequence[Row], category: str) -> list[str]:
@@ -496,23 +519,30 @@ def results(folder: Path) -> dict[str, dict[str, Any]]:
 
 Propose = Callable[[str, np.ndarray, Mapping[str, Any]], np.ndarray]
 Scores = dict[str, dict[str, Score]]
-"""Per model (``untrained``, ``half``, ``all``): the score of each test image."""
+"""Per model (``untrained``, ``half``, ``all``): the score of each test image; under
+``learned`` that of the model ``all`` on some of the images it learned from."""
 
 
 def score(folder: Path, propose: Propose, told: Told) -> Scores:
     """Run every model on the test images, with the same settings, and count."""
-    models = {
-        "untrained": "",
-        **{name: result["model_path"] for name, result in results(folder).items()},
-    }
-    pairs = load_training_data(folder / "images").pairs("test")
-    scores: Scores = {}
-    for model, path in models.items():
-        scores[model] = {}
+    data = load_training_data(folder / "images")
+    tests = data.pairs("test")
+    learned = [pair for pair in data.pairs("train") if np.any(imread(pair[1]))]
+    paths = {name: result["model_path"] for name, result in results(folder).items()}
+    todo = [
+        ("untrained", "", tests),
+        *((name, path, tests) for name, path in paths.items()),
+        ("learned", paths["all"], learned[:LEARNED]),
+    ]
+    total = sum(len(pairs) for _, _, pairs in todo)
+    done, scores = 0, {}
+    for name, path, pairs in todo:
+        scores[name] = {}
         for image, mask in pairs:
-            told("Testing", sum(map(len, scores.values())), len(models) * len(pairs))
+            told("Testing", done, total)
             found = propose(MODEL, imread(image), {**SETTINGS, "own_model": path})
-            scores[model][image.stem] = match_objects(imread(mask), found)
+            scores[name][image.stem] = match_objects(imread(mask), found)
+            done += 1
     return scores
 
 
@@ -528,6 +558,7 @@ def keep(ts: Any, folder: Path, scores: Scores) -> ModelInfo:
         scores["all"],
         scores.get("half"),
         scores_untrained=scores["untrained"],
+        scores_learned=scores["learned"],
         scored_with=SETTINGS,
     )
     model_files.save_model(folder_of_models(ts), Path(result["model_path"]), info)
@@ -598,7 +629,7 @@ class Advice:
     run: bool
     """Running it on all images is the first step to offer, not outlining more."""
     outline: tuple[str, ...]
-    """The images to outline next."""
+    """The images to outline next; none when only another training helps."""
     outline_words: str
 
 
@@ -610,15 +641,20 @@ def advice(info: ModelInfo, rows: Sequence[Row]) -> Advice:
     """
     waiting = [r for r in rows if not r.processed]
     more = tuple(r.annotation_id for r in waiting)
-    ours, words = as_score(info.score), []
-    run = bool(ours.matched)
+    ours, words, run = as_score(info.score), [], True
+    nothing, broken = _finds_nothing(info)
+    if broken:
+        return Advice((nothing,), False, (), "")
     if not info.score["images"]:
         tests = tuple(_open(rows, "test"))
-        return Advice((), not tests, tests or more, "Outline test images")
+        label = "Outline test images" if tests else "Outline more images"
+        return Advice((), not tests, tests or more, label)
+    if nothing:
+        return Advice((nothing,), False, more, "Outline more images")
     before, half = untrained(info), info.score_half
     if before is not None:
         change = compare(ours, as_score(before))
-        run = run and change >= 0
+        run = change >= 0
         words.append(
             {
                 1: "Training helped.",
@@ -657,6 +693,31 @@ def advice(info: ModelInfo, rows: Sequence[Row]) -> Advice:
                 "model more about it, make a set with more of them."
             )
     return Advice(tuple(words), run, more, label)
+
+
+def _finds_nothing(info: ModelInfo) -> tuple[str, bool]:
+    """What to say of a model that finds none of the objects, and whether it does not
+    even find those it learned from."""
+    learned = info.record.get("scoring", {}).get("learned") or {"images": 0}
+    known = as_score(learned) if learned["images"] else Score()
+    if known.truth and not known.matched:
+        return (
+            f"This model is broken: it finds none of the {known.truth} objects in "
+            f"{_images(learned['images'])} it learned from either. Do not use it. Look "
+            "at the outlines it learned from, and train again, on another computer if "
+            "you can: some graphics cards compute wrongly without an error.",
+            True,
+        )
+    if as_score(info.score).truth and not info.score["matched"]:
+        text = "This model finds none of the objects, so do not use it."
+        if known.truth:
+            text += (
+                f" In images it learned from it finds {known.matched} of "
+                f"{known.truth}, so it did learn: the test images look different to "
+                "it. Outline more images, of more kinds."
+            )
+        return text, False
+    return "", False
 
 
 def _expect(score: Score) -> str:
