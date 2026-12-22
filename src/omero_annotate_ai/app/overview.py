@@ -38,6 +38,7 @@ from ..history import Event
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from ..trainingset import needs_omero
+from ..words import count
 from . import training
 from .account import AccountButton
 from .explore_cache import count_objects
@@ -146,10 +147,6 @@ def has_good_model(ts: Any, units: Sequence[Row]) -> bool:
 
 
 # --- Words --------------------------------------------------------------------------
-
-
-def count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
 def objects_words(number: int | None) -> str:
@@ -445,7 +442,7 @@ class OverviewPage(QWidget):
         images = len({r.image_uri for r in facts.rows})
         of_images = f" of {count(images, 'image')}" if self._noun != "image" else ""
         self.summary.setText(
-            f"{total.done} of {self._count(total.images)}{of_images} outlined, "
+            f"{total.done:,} of {self._count(total.images)}{of_images} outlined, "
             f"{objects_words(total.objects)}"
             + (f", {facts.unchecked} not checked" if facts.unchecked else "")
         )
@@ -534,7 +531,7 @@ class OverviewPage(QWidget):
             self.conditions.add(
                 NameLabel(tally.name),
                 bar,
-                QLabel(f"{tally.done} of {self._count(tally.images)}"),
+                QLabel(f"{tally.done:,} of {self._count(tally.images)}"),
                 QLabel(objects_words(tally.objects) if tally.done else ""),
                 NameLabel(
                     ", ".join(

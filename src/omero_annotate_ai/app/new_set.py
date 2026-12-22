@@ -58,6 +58,7 @@ from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
+from ..words import count
 from . import theme, training
 from .account import switch_group
 from .flow import FlowLayout
@@ -893,17 +894,17 @@ class NewSetDialog(QDialog):
             return
         available, wanted = len(images), self.learn.value() + self.test.value()
         if wanted < available:
-            text = f"{wanted} of {available} images, picked at random"
+            text = f"{wanted:,} of {count(available, 'image')}, picked at random"
         elif available == 1:
             text = "The only image"
         else:
-            text = f"All {available} images, divided at random"
+            text = f"All {count(available, 'image')}, divided at random"
         if keys := ["the wells" if k == WELL else k for k in self.stratify_by()]:
             text += f" and spread over {' and '.join(keys)}"
         text += "."
         for lacking, n in Counter(self._left_out().values()).items():
-            noun, verb = ("image", "is") if n == 1 else ("images", "are")
-            text += f" {n} {noun} without {lacking} {verb} left out."
+            verb = "is" if n == 1 else "are"
+            text += f" {count(n, 'image')} without {lacking} {verb} left out."
         if self.pick is not None:
             text += self._pieces_in_words(images, self.pick)
         if self.pick is not None:

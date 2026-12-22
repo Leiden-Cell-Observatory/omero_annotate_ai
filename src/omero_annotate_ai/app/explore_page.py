@@ -38,6 +38,7 @@ from qtpy.QtWidgets import (
 
 from ..rows import apart
 from ..trainingset import needs_omero
+from ..words import count
 from . import theme
 from .explore_cache import Thumb, count_objects, drop_outdated, name_of, objects_path
 from .explore_data import (
@@ -56,8 +57,6 @@ from .explore_data import (
     arrange,
     entries_of,
     facet_label,
-    images,
-    objects,
     others,
     shared_conditions,
     shown_names,
@@ -662,7 +661,7 @@ class ExplorePage(QWidget):
         elif view.objects:
             self._show_measured_words()
         elif view.filter.active:
-            self.summary.setText(f"Showing {len(kept):,} of {images(total)}")
+            self.summary.setText(f"Showing {len(kept):,} of {count(total, 'image')}")
         else:
             self.summary.setText(tally(self.entries, self.counts))
         if not view.objects:
@@ -696,7 +695,7 @@ class ExplorePage(QWidget):
             button.setCheckable(bool(values))
             button.setChecked(bool(values))
         n = len(self.remarks)
-        self.odd.setText(f"{n} images stand out" if n != 1 else "1 image stands out")
+        self.odd.setText(f"{count(n, 'image')} stand{'s' if n == 1 else ''} out")
         self.odd.setVisible(bool(n) or view.odd)
         chip = view.of_objects
         self.of_objects.setVisible(chip is not None)
@@ -847,16 +846,20 @@ class ExplorePage(QWidget):
         self.progress.setValue(total - left)
         n, every = len(self.object_wall.order), len(self.population)
         if left:
-            self.summary.setText(f"{total - left:,} of {images(total)} measured")
+            self.summary.setText(
+                f"{total - left:,} of {count(total, 'image')} measured"
+            )
         elif self.view.kind == "whole" and not (
             self.view.filter.active or self.view.narrowed
         ):
             cut = f", {every - n:,} cut off by the edge left out" if n < every else ""
-            self.summary.setText(f"{objects(n)} in {images(total)}{cut}")
+            self.summary.setText(
+                f"{count(n, 'object')} in {count(total, 'image')}{cut}"
+            )
         elif n < every:
-            self.summary.setText(f"Showing {n:,} of {objects(every)}")
+            self.summary.setText(f"Showing {n:,} of {count(every, 'object')}")
         else:
-            self.summary.setText(f"{objects(every)} in {images(total)}")
+            self.summary.setText(f"{count(every, 'object')} in {count(total, 'image')}")
 
     def _tell_unmeasured(self) -> None:
         self.retry.show()
@@ -864,7 +867,7 @@ class ExplorePage(QWidget):
         reasons = {str(e).splitlines()[0] for e in errors.values() if str(e)}
         files = {e.id: e.row.image_name for e in self.entries}
         self.window_.say(
-            f"{images(len(errors))} could not be measured and "
+            f"{count(len(errors), 'image')} could not be measured and "
             f"{'is' if len(errors) == 1 else 'are'} not among the objects. "
             + (f"{reasons.pop()}." if len(reasons) == 1 else ""),
             "\n".join(
@@ -1180,9 +1183,9 @@ class ExplorePage(QWidget):
             told = [place, second_line(entry), self._remark(key)]
         else:
             self.about.setText(place)
-            count = self.counts.get(entry.id)
+            n = self.counts.get(entry.id)
             told = [
-                "" if count is None else objects(count),
+                "" if n is None else count(n, "object"),
                 self.remarks.get(entry.id, ""),
                 second_line(entry),
                 entry.made if entry.state == DONE else "",
@@ -1210,7 +1213,13 @@ class ExplorePage(QWidget):
     def _show_check(self) -> None:
         ids, review, _ = self._to_check()
         verb = "Check" if review or not ids else "Outline"
-        what = "this image" if len(ids) == 1 else images(len(ids)) if ids else "images"
+        what = (
+            "this image"
+            if len(ids) == 1
+            else count(len(ids), "image")
+            if ids
+            else "images"
+        )
         self.check.setText(f"{verb} {what}")
         self.check.setEnabled(bool(ids) and self.ts.may_write)
         self.check.setToolTip(

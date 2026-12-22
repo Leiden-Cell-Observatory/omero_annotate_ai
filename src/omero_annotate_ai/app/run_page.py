@@ -296,13 +296,13 @@ class RunJob(Background):
     def words(self) -> str:
         if self.stopping:
             return "Stopping after the image the model is working on"
-        text = f"Running on {self.target.name}: {self.done} of {self.total} images"
+        text = f"Running on {self.target.name}: {self.done:,} of {count(self.total, 'image')}"
         more = self.waiting or self.left_words()
         return f"{text}. {_sentence(more)}" if more else text
 
     def closing_words(self) -> str:
         return (
-            f"The model has done {self.done} of {self.total} images. It can go on with "
+            f"The model has done {self.done:,} of {count(self.total, 'image')}. It can go on with "
             "the others when you open the app again."
         )
 
@@ -882,7 +882,7 @@ class RunPage(QWidget):
         elif plan is not None:
             may = not target.read_only
             open_ = unchecked(rows, target.config, run_model.looked_at(target))
-            self.check.setText(f"Check at a glance ({len(open_)})")
+            self.check.setText(f"Check at a glance ({len(open_):,})")
             for button in (self.check, self.one):
                 button.setVisible(may and not planned and bool(open_))
             self.run.setVisible(may and bool(left) and plan.info is not None)
@@ -1014,7 +1014,7 @@ class RunPage(QWidget):
                 else "Keep the computer awake."
             )
         )
-        self.summary.setText(f"{job.done} of {count(job.total, 'image')} so far")
+        self.summary.setText(f"{job.done:,} of {count(job.total, 'image')} so far")
         self.progress.setMaximum(max(job.total, 1))
         self.progress.setValue(job.done)
         self.cost.setText(
@@ -1031,8 +1031,8 @@ class RunPage(QWidget):
         done = sum(r.processed for r in rows)
         out = sum(r.excluded for r in rows)
         self.summary.setText(
-            f"{done - out} of {count(len(rows), 'image')} outlined"
-            + (f", {out} left out by a person" if out else "")
+            f"{done - out:,} of {count(len(rows), 'image')} outlined"
+            + (f", {out:,} left out by a person" if out else "")
         )
         self.progress.setMaximum(max(len(rows), 1))
         self.progress.setValue(done)
@@ -1116,7 +1116,7 @@ class RunPage(QWidget):
             middle = f"{statistics.median(counts):g} (median)" if counts else ""
             table.add(
                 NameLabel(name),
-                QLabel(f"{len(done)} of {len(rows)}"),
+                QLabel(f"{len(done):,} of {len(rows):,}"),
                 QLabel(middle),
                 QLabel(str(counts.count(0)) if counts else ""),
                 QLabel(
@@ -1294,7 +1294,7 @@ def _sample_words(sample: Sample | None) -> str:
         return ""
     low, high = sample.of_100()
     return (
-        f"Of {len(sample.ids)} images drawn at random, a person corrected "
+        f"Of {count(len(sample.ids), 'image')} drawn at random, a person corrected "
         f"{sample.corrected or 'none'}. Of every 100 images the model outlined, "
         f"between {low} and {high} are likely to need correcting (95% confidence)."
     )

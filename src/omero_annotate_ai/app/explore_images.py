@@ -24,9 +24,10 @@ from qtpy.QtGui import (
 )
 from qtpy.QtWidgets import QToolTip, QWidget
 
+from ..words import count
 from . import theme
 from .explore_cache import Thumb
-from .explore_data import DONE, NOW, OPEN, OUT, Entry, Group, View, objects, tally
+from .explore_data import DONE, NOW, OPEN, OUT, Entry, Group, View, tally
 from .explore_wall import INK, Wall, gray_image
 from .labels import tip
 
@@ -217,8 +218,8 @@ class ImageWall(Wall):
 
     def describe(self, index: int) -> str:
         entry = self.entries[index]
-        count = self.counts.get(entry.id)
-        told = [entry.title, entry.state, "" if count is None else objects(count)]
+        n = self.counts.get(entry.id)
+        told = [entry.title, entry.state, "" if n is None else count(n, "object")]
         return ", ".join(t for t in told if t)
 
     # --- painting -----------------------------------------------------------------------
@@ -472,8 +473,8 @@ class Skyline(QWidget):
         if event.buttons() & Qt.MouseButton.LeftButton:
             self._pick(event.position().x())
         entry = self._entries[index]
-        count = self._counts.get(entry.id) if entry.state == DONE else None
-        told = [entry.title, entry.state if count is None else objects(count)]
+        n = self._counts.get(entry.id) if entry.state == DONE else None
+        told = [entry.title, entry.state if n is None else count(n, "object")]
         QToolTip.showText(event.globalPosition().toPoint(), tip(", ".join(told)), self)
 
 

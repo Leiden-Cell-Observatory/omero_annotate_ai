@@ -47,6 +47,7 @@ from ..processing.scoring import Score, compare, match_objects, unmatched
 from ..processing.trainers import load_training_data
 from ..processing.training_functions import default_export_dir, export_training_set
 from ..rows import Row
+from ..words import count
 from . import envs
 from .models import ModelWorkers, defaults
 
@@ -194,7 +195,7 @@ def _test_warning(rows: Sequence[Row], test: int) -> tuple[str, tuple[str, ...]]
     if test >= FEW_TESTS:
         return "", ()
     text = (
-        f"With {_images(test, 'test image')} outlined, the score will say little."
+        f"With {count(test, 'test image')} outlined, the score will say little."
         if test
         else "No test images are outlined, so nobody will know how well the model does."
     )
@@ -689,10 +690,6 @@ def delete(ts: Any, model: Model) -> None:
 # --- Words ---------------------------------------------------------------------------------
 
 
-def _images(number: int, noun: str = "image") -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
 def as_score(counts: Mapping[str, int]) -> Score:
     return Score(counts["truth"], counts["matched"], counts["extra"])
 
@@ -707,8 +704,8 @@ def sentence(info: ModelInfo) -> str:
     if not counts["images"]:
         return "No test images were outlined, so nobody knows how well this model does."
     return (
-        f"On {_images(counts['images'], 'test image')}: {counts['matched']} of "
-        f"{counts['truth']} objects found; {counts['extra']} drawn, but not there."
+        f"On {count(counts['images'], 'test image')}: {counts['matched']:,} of "
+        f"{count(counts['truth'], 'object')} found; {counts['extra']:,} drawn, but not there."
     )
 
 
@@ -718,7 +715,7 @@ def learned_from(info: ModelInfo) -> str:
     splits = Counter(i["split"] for i in images)
     empty = splits["training"] - info.trained_on
     return (
-        f"It learned from {_images(info.trained_on)}"
+        f"It learned from {count(info.trained_on, 'image')}"
         + (f" ({empty} more had no objects in them)" if empty > 0 else "")
         + f". {set_aside(splits['validation'], splits['test'])}"
     )
@@ -823,8 +820,8 @@ def _finds_nothing(info: ModelInfo) -> tuple[str, bool]:
     known = as_score(learned) if learned["images"] else Score()
     if known.truth and not known.matched:
         return (
-            f"This model is broken: it finds none of the {known.truth} objects in "
-            f"{_images(learned['images'])} it learned from either. Do not use it. Look "
+            f"This model is broken: it finds none of the {count(known.truth, 'object')} in "
+            f"{count(learned['images'], 'image')} it learned from either. Do not use it. Look "
             "at the outlines it learned from, and train again, on another computer if "
             "you can: some graphics cards compute wrongly without an error.",
             True,

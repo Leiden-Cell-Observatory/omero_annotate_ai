@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from qtpy.QtCore import QObject, Qt, Signal
 from qtpy.QtWidgets import QFrame, QHBoxLayout, QProgressBar, QPushButton
 
+from ..words import count
 from .labels import wrapped
 
 if TYPE_CHECKING:
@@ -103,7 +104,7 @@ def duration(seconds: float) -> str:
     if minutes < 1:
         return "less than a minute"
     if minutes < 90:
-        return "about 1 minute" if minutes == 1 else f"about {minutes} minutes"
+        return f"about {count(minutes, 'minute')}"
     return f"about {round(minutes / 60)} hours"
 
 

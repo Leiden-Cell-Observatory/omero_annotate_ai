@@ -65,6 +65,7 @@ a new file per feature.
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
 | `omero/model_files.py` | `test_model_files.py` |
+| `words.py` | `test_words.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
 | `app/run_model.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |

@@ -34,6 +34,7 @@ from qtpy.QtWidgets import (
 
 from ..schema_export import annotation_set, write_ro_crate
 from ..sharing import copying, public_names
+from ..words import count
 from . import theme
 from .labels import wrapped
 from .save_cellprofiler import SaveJob, open_folder
@@ -117,7 +118,7 @@ class CopyJob(SaveJob):
             super()._stepped(result)
             return
         self.window_.say(
-            f"The copy for others is in {self.folder}: {_images(self.total)} with their "
+            f"The copy for others is in {self.folder}: {count(self.total, 'image')} with their "
             "outlines, the table, the history, and a description that archives can "
             "read. No login names are in it.",
             action=("Open folder", lambda: open_folder(self.folder)),
@@ -139,25 +140,21 @@ class CopyJob(SaveJob):
             return "Stopping after this image"
         text = f"Making the copy of {self.ts.name} for others"
         if self.total:
-            text += f": {self.done} of {self.total} images"
+            text += f": {self.done:,} of {count(self.total, 'image')}"
         left = self.left_words()
         return f"{text}, {left}" if left else text
 
     def stopped_words(self) -> str:
         return (
-            f"Stopped after {self.done} of {_images(self.total)}. The copy in "
+            f"Stopped after {self.done:,} of {count(self.total, 'image')}. The copy in "
             f"{self.folder} is not complete: make it again before you share it."
         )
 
     def closing_words(self) -> str:
         return (
-            f"The copy for others is being made: {self.done} of {self.total} images. "
+            f"The copy for others is being made: {self.done:,} of {count(self.total, 'image')}. "
             "If you close now, make it again later."
         )
-
-
-def _images(n: int) -> str:
-    return "1 image" if n == 1 else f"{n} images"
 
 
 class PublishDialog(QDialog):

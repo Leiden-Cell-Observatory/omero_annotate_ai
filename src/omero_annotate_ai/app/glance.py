@@ -163,7 +163,7 @@ class GlancePage(QWidget):
         shown = self.sheet_ids()
         last = self.first + len(shown)
         self.heading.setText(
-            f"{self.title}: {self.first + 1} to {last} of {len(self.ids)}"
+            f"{self.title}: {self.first + 1:,} to {last:,} of {len(self.ids):,}"
             if len(self.ids) > 1
             else self.title
         )
@@ -173,9 +173,9 @@ class GlancePage(QWidget):
         self.good.setText(
             "Next"
             if not good
-            else f"Save the other {len(good)} as checked"
+            else f"Save the other {len(good):,} as checked"
             if marked
-            else f"Save all {len(good)} as checked"
+            else f"Save all {len(good):,} as checked"
             if len(good) > 1
             else "Save as checked"
         )

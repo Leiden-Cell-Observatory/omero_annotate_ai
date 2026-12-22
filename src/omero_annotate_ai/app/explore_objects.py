@@ -23,8 +23,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ..words import count
 from . import theme
-from .explore_data import WELL, View, facet_label, images, objects
+from .explore_data import WELL, View, facet_label
 from .explore_wall import INK, Wall, gray_image
 from .labels import tip, wrapped
 from .population import MEASURE, MEASURES, Cut, Group, Population
@@ -244,7 +245,7 @@ class Histogram(QWidget):
         QToolTip.showText(
             event.globalPosition().toPoint(),
             f"{text(self.key, self.edges[at])} to {text(self.key, self.edges[at + 1])}:"
-            f" {objects(int(self.counts[at]))}\n{MEASURE[self.key].explanation}",
+            f" {count(int(self.counts[at]), 'object')}\n{MEASURE[self.key].explanation}",
             self,
         )
 
@@ -332,7 +333,7 @@ class GroupChart(QWidget):
             painter.setFont(small)
             metrics = painter.fontMetrics()
             number = self.population.text(self.key, median)
-            facts = f"median {number}, {images(group.images)}"
+            facts = f"median {number}, {count(group.images, 'image')}"
             wide = metrics.horizontalAdvance(facts)
             painter.setPen(QColor(colors.muted))
             painter.drawText(QPointF(self.width() - MARGIN - wide, top + line), facts)
@@ -369,11 +370,11 @@ class GroupChart(QWidget):
         row = int(event.position().y() // self.row)
         if row < len(self.groups):
             group = self.groups[row]
-            n = objects(int(group.members.sum()))
+            n = count(int(group.members.sum()), "object")
             QToolTip.showText(
                 event.globalPosition().toPoint(),
                 tip(
-                    f"{group.name}: {n} in {images(group.images)}.\n"
+                    f"{group.name}: {n} in {count(group.images, 'image')}.\n"
                     f"{ALIKE}\nEach row is scaled to its own highest bar."
                 ),
                 self,

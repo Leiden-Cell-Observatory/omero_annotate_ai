@@ -16,6 +16,7 @@ from .. import claims
 from ..core.annotation_config import SessionRecord
 from ..history import Event, in_words
 from ..rows import Row, condition, drawn_by, natural
+from ..words import count
 
 if TYPE_CHECKING:
     from .overview import Facts
@@ -358,25 +359,17 @@ def stand_out(
     return found
 
 
-def objects(n: int) -> str:
-    return "1 object" if n == 1 else f"{n:,} objects"
-
-
-def images(n: int) -> str:
-    return "1 image" if n == 1 else f"{n:,} images"
-
-
 def tally(entries: Sequence[Entry], counts: dict[str, int]) -> str:
     """``24 images, 18 outlined, 312 objects, 17 per image``."""
     done = [e for e in entries if e.state == DONE]
     counted = [counts[e.id] for e in done if e.id in counts]
-    words = [images(len(entries))]
+    words = [count(len(entries), "image")]
     if len(done) != len(entries):
         words.append(f"{len(done):,} outlined")
     if counted:
         # Colleagues' outlines are counted one by one after opening: say how far.
         known = "" if len(counted) == len(done) else f" in {len(counted):,} of them"
-        words.append(f"{objects(sum(counted))}{known}")
+        words.append(f"{count(sum(counted), 'object')}{known}")
         if len(counted) > 1:
             words.append(f"{sum(counted) / len(counted):.0f} per image")
     return ", ".join(words)

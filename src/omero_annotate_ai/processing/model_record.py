@@ -28,6 +28,7 @@ from ..bundle import pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, rows_from_frame
 from ..sharing import without_paths
+from ..words import count
 from .scoring import RULE, Score, chance
 from .trainers import load_training_data
 
@@ -313,7 +314,7 @@ def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
         if k in now and now[k].mask_digest != i["mask_digest"]
     }
     parts = [
-        text.format("1 image" if number == 1 else f"{number} images")
+        text.format(count(number, "image"))
         for text, number in (
             ("{} added", new),
             ("outlines changed in {}", len(changed & learned)),

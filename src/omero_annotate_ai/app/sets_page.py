@@ -31,6 +31,7 @@ from ..core.annotation_config import AnnotationConfig
 from ..omero.omero_utils import set_access
 from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, on_server, summarize
+from ..words import count
 from . import theme
 from .account import AccountButton
 from .labels import NameLabel, plain
@@ -72,9 +73,9 @@ def progress_words(summary: TrainingSetSummary) -> str:
     model outlines them, and how many of its outlines nobody has checked."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
-    left = f", {summary.unchecked} not checked" if summary.unchecked else ""
+    left = f", {summary.unchecked:,} not checked" if summary.unchecked else ""
     model = ", outlined by a model" if summary.by_model else ""
-    return f"{done} of {total} {summary.noun}{'' if total == 1 else 's'}{model}{left}"
+    return f"{done:,} of {count(total, summary.noun)}{model}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
