@@ -200,7 +200,7 @@ task.outputs["weights"] = own_model
         workers._services["microsam"].service.kill()
         workers._services["microsam"].service.wait_for()
         workers.outline("a", Prompt(points=((10, 10, True),)))
-        log = (tmp_path / "a.zarr.log").read_text().split()
+        log = (tmp_path / "a.zarr" / "0.zarr.log").read_text().split()
         assert log == ["vit_b_own", "vit_b_own"]
 
     def test_a_process_that_died_idle_is_replaced_and_the_call_done(
@@ -246,6 +246,18 @@ task.outputs["weights"] = own_model
         workers._services["microsam"].service.wait_for()
         mask = workers.outline("a", Prompt(points=((10, 10, True),)))
         assert np.array_equal(mask, discs() == 3)
+
+    def test_a_large_image_is_read_tile_by_tile(self, workers, tmp_path):
+        image = np.zeros((600, 1300), np.uint16)
+        image[530:580, 1000:1060] = 7  # over the border of a core
+        workers.embed("a", image, tmp_path / "a", tile=1)
+        mask = workers.outline("a", Prompt(points=((540, 1010, True),)))
+        assert np.array_equal(mask, image == 7)
+        # The tile below holds that one; it was not read before, but is for the answer.
+        assert sorted(f.name for f in (tmp_path / "a").iterdir()) == [
+            "1.zarr.log",
+            "4.zarr.log",
+        ]
 
     def test_prepared_images_are_kept_up_to_a_size(
         self, workers, tmp_path, monkeypatch
@@ -362,12 +374,14 @@ class TestMicroSamScript:
     """The micro-SAM worker script, run here on a stand-in for micro_sam."""
 
     @pytest.fixture
-    def script(self, monkeypatch):
-        built, computed, closed = [], [], []
+    def script(self, monkeypatch, tmp_path):
+        built, computed = [], []
 
         def precompute(predictor, pixels, save_path, **_):
             computed.append((predictor.model, save_path))
-            return SimpleNamespace(close=lambda: closed.append(save_path))
+            if save_path.endswith("half") and not (tmp_path / "ok").exists():
+                (tmp_path / "ok").touch()
+                raise KeyError("features")
 
         util = ModuleType("micro_sam.v2.util")
 
@@ -379,11 +393,9 @@ class TestMicroSamScript:
         util.get_sam2_model = build
         util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
         util.precompute_image_embeddings = precompute
-        util.resolve_default_tiling = lambda *_: (None, None)
         util.set_precomputed = lambda *_: None
         prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
         prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
-        prompts.tiled_promptable_segmentation_2d = None
         mps = SimpleNamespace(is_available=lambda: False)
         torch = SimpleNamespace(backends=SimpleNamespace(mps=mps))
         monkeypatch.setitem(sys.modules, "torch", torch)
@@ -403,7 +415,6 @@ class TestMicroSamScript:
             embed=scope["embed"],
             built=built,
             computed=computed,
-            closed=closed,
             device=scope["task"].outputs["device"],
         )
 
@@ -418,7 +429,12 @@ class TestMicroSamScript:
         for model in ("one", "one", "two", "two"):
             script.embed("a", pixels, "p", model, 4)
         assert script.computed == [("one", "p"), ("two", "p")]
-        assert script.closed == ["p"]  # the first one's file, before it is written
+
+    def test_a_file_that_was_half_written_is_made_again(self, script, tmp_path):
+        half = tmp_path / "half"
+        half.mkdir()
+        script.embed("a", np.zeros((4, 4)), str(half), "one", 4)
+        assert script.computed == 2 * [("one", str(half))] and not half.exists()
 
 
 @pytest.mark.unit

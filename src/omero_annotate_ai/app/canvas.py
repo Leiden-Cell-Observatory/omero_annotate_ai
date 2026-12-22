@@ -35,6 +35,7 @@ from vispy.scene.visuals import create_visual_node
 from vispy.visuals import Visual
 
 from . import theme
+from .objects import holes_in
 
 Tool = Literal["click", "brush", "erase"]
 Box = tuple[slice, slice]
@@ -60,6 +61,7 @@ _FRAGMENT = """
 uniform sampler2D u_labels;    // object ids, 0 is background
 uniform vec2 u_shape;          // width, height of the image
 uniform vec2 u_texels;         // width, height of u_labels (smaller for huge images)
+uniform sampler2D u_waiting;   // suggested objects, as u_labels
 uniform float u_selected;
 uniform float u_under;         // the object under the mouse
 uniform vec3 u_color;
@@ -71,10 +73,10 @@ uniform vec3 u_ring;           // x, y, radius of the brush; radius 0: none
 uniform float u_ratio;         // device pixels per screen pixel
 varying vec2 v_pos;
 
-float label_at(vec2 p) {
+float label_at(sampler2D l, vec2 p) {
     if (p.x < 0.0 || p.y < 0.0 || p.x >= u_shape.x || p.y >= u_shape.y) return 0.0;
     vec2 texel = floor(p * u_texels / u_shape) + 0.5;
-    return floor(texture2D(u_labels, texel / u_texels).r * 65535.0 + 0.5);
+    return floor(texture2D(l, texel / u_texels).r * 65535.0 + 0.5);
 }
 
 float mask_at(vec2 p) {
@@ -90,12 +92,12 @@ vec4 over(vec4 below, vec3 color, float alpha) {
 }
 
 // Whether another label (or the end of the outline) lies `r` away in some direction.
-bool label_ends(float id, float r) {
+bool label_ends(sampler2D l, float id, float r) {
     float s = 0.7071 * r;
-    return label_at(v_pos + vec2(r, 0.0)) != id || label_at(v_pos - vec2(r, 0.0)) != id
-        || label_at(v_pos + vec2(0.0, r)) != id || label_at(v_pos - vec2(0.0, r)) != id
-        || label_at(v_pos + vec2(s, s)) != id || label_at(v_pos - vec2(s, s)) != id
-        || label_at(v_pos + vec2(s, -s)) != id || label_at(v_pos - vec2(s, -s)) != id;
+    return label_at(l, v_pos + vec2(r, 0.0)) != id || label_at(l, v_pos - vec2(r, 0.0)) != id
+        || label_at(l, v_pos + vec2(0.0, r)) != id || label_at(l, v_pos - vec2(0.0, r)) != id
+        || label_at(l, v_pos + vec2(s, s)) != id || label_at(l, v_pos - vec2(s, s)) != id
+        || label_at(l, v_pos + vec2(s, -s)) != id || label_at(l, v_pos - vec2(s, -s)) != id;
 }
 
 bool mask_ends(float r) {
@@ -107,9 +109,9 @@ bool mask_ends(float r) {
 }
 
 // Opacity of an outline this wide, along the inside: half at its inner edge.
-float label_edge(float id, float width, float px) {
-    if (!label_ends(id, (width + 0.3) * px)) return 0.0;
-    return label_ends(id, (width - 0.3) * px) ? 1.0 : 0.5;
+float label_edge(sampler2D l, float id, float width, float px) {
+    if (!label_ends(l, id, (width + 0.3) * px)) return 0.0;
+    return label_ends(l, id, (width - 0.3) * px) ? 1.0 : 0.5;
 }
 
 float mask_edge(float width, float px) {
@@ -122,15 +124,22 @@ void main() {
     vec4 color = vec4(0.0);
     vec3 white = vec3(1.0), dark = vec3(0.04, 0.06, 0.1);
 
-    float id = label_at(v_pos);
+    float id = label_at(u_labels, v_pos);
     if (id > 0.0) {
         color = over(color, u_color, id == u_under ? 0.3 : 0.2);
         if (id == u_selected) {  // white with a dark rim: brightfield is bright
-            color = over(color, dark, 0.6 * label_edge(id, 4.0, px));
-            color = over(color, white, label_edge(id, 3.0, px));
+            color = over(color, dark, 0.6 * label_edge(u_labels, id, 4.0, px));
+            color = over(color, white, label_edge(u_labels, id, 3.0, px));
         } else {
-            color = over(color, u_color, label_edge(id, 2.0, px));
+            color = over(color, u_color, label_edge(u_labels, id, 2.0, px));
         }
+    }
+    float waiting = label_at(u_waiting, v_pos);
+    if (waiting > 0.0) {  // dashes along the screen: one size, whatever the outline
+        vec2 cell = floor(gl_FragCoord.xy / (5.0 * u_ratio));
+        float dash = mod(cell.x + cell.y, 2.0);
+        float edge = label_edge(u_waiting, waiting, 1.5, px);
+        color = over(color, mix(dark, white, dash), edge);
     }
     if (u_mask_box.z > 0.0 && mask_at(v_pos) > 0.5) {
         vec2 from_middle = v_pos - u_mask_box.xy - 0.5 * u_mask_box.zw;
@@ -169,6 +178,7 @@ class _ObjectsVisual(Visual):
         color = QColor(theme.DARK.object)
         self.set(
             labels=_texture((1, 1), "r16"),
+            waiting=_texture((1, 1), "r16"),
             mask=_texture((1, 1), "r8"),
             arc=_texture((1, _ARC_BINS), "r32f", "linear"),
             color=(color.redF(), color.greenF(), color.blueF()),
@@ -190,7 +200,8 @@ class _ObjectsVisual(Visual):
         left, top, right, bottom = -margin, -margin, width + margin, height + margin
         corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
         self.shared_program["a_position"] = np.array(corners, np.float32)
-        self.shared_program["u_labels"].resize((*texels, 1))
+        for name in ("u_labels", "u_waiting"):
+            self.shared_program[name].resize((*texels, 1))
         self.shared_program["u_shape"] = (width, height)
         self.shared_program["u_texels"] = (texels[1], texels[0])
 
@@ -259,12 +270,17 @@ class Canvas(QWidget):
     """y, x of the pixel under the mouse, for tool ``click`` only."""
     clicked = Signal(float, float, bool)
     """y, x, and whether Alt was held."""
+    discarded = Signal(float, float)
+    """y, x of a right click, with any tool."""
     boxed = Signal(float, float, float, float)
     """y0, x0, y1, x1: first and last pixel of a dragged box."""
     stroked = Signal(object, object)
     """Labels before (the array given to ``show_labels``) and after a stroke."""
     left = Signal()
     """The mouse left the image: an outline still being computed is not wanted."""
+    view_changed = Signal()
+    """What is drawn over the canvas must follow: the camera moved, or H was pressed or
+    released (see :attr:`bare`)."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -293,10 +309,12 @@ class Canvas(QWidget):
 
         self._tool: Tool = "click"
         self._object_id = 0
+        self._new_id = 1
         self._brush_size = 20
         self._pixels: Any = None
         self._labels = np.zeros((1, 1), np.uint32)
         self._shown = np.zeros((1, 1), np.uint16)  # what the texture holds
+        self._waiting = np.zeros((1, 1), np.uint16)
         self._step = 1
         self._stroke: _Stroke | None = None
         self._press: tuple[QPointF, bool] | None = None  # position, Alt
@@ -340,13 +358,19 @@ class Canvas(QWidget):
         self._objects.set(band=(0.0, 0.0, 0.0, 0.0), selected=0.0, under=0.0)
         self._labels = np.zeros(shape, np.uint32)
         self._shown = np.zeros(shape, np.uint16)
-        self._upload((slice(0, shape[0]), slice(0, shape[1])))
+        self._waiting = np.zeros(shape, np.uint16)
+        whole = slice(0, shape[0]), slice(0, shape[1])
+        self._upload(whole)
+        self._upload(whole, "waiting", self._waiting)
         self.show_outline(None)
         self.fit()
 
-    def show_labels(self, labels: np.ndarray, selected: int = 0) -> None:
-        """Show the objects, ``selected`` in white. Only changed pixels are uploaded,
-        so call it after every change."""
+    def show_labels(
+        self, labels: np.ndarray, selected: int = 0, new_id: int = 1
+    ) -> None:
+        """Show the objects, ``selected`` in white; what the brush paints next to them
+        becomes object ``new_id``. Only changed pixels are uploaded, so call it after
+        every change."""
         if self._closed:
             return
         self._check_shape(labels)
@@ -355,9 +379,21 @@ class Canvas(QWidget):
         if changed is not None:
             self._upload(changed)
         if self._stroke is not None:  # a change that arrived while drawing
+            if self._stroke.value == self._new_id:  # which may have taken that ID
+                self._stroke.value = new_id
             self._draw_stroke(self._stroke.box)
+        self._new_id = new_id
         self._objects.set(selected=float(_compact_id(selected)))
         self._update_under()
+
+    def show_waiting(self, labels: np.ndarray) -> None:
+        """Show suggested objects, as thin dashed outlines (0: none)."""
+        if self._closed:
+            return
+        self._check_shape(labels)
+        changed = _update(self._waiting, labels)
+        if changed is not None:
+            self._upload(changed, "waiting", self._waiting)
 
     def show_outline(self, mask: np.ndarray | None) -> None:
         """Show what a click would keep, as a dashed white outline."""
@@ -403,6 +439,36 @@ class Canvas(QWidget):
         zoom = min(self._native.width() / width, self._native.height() / height)
         self._look_at((height - 1) / 2, (width - 1) / 2, zoom * 0.96)
 
+    def center_on(self, y: float, x: float, size: float) -> None:
+        """Bring a place of about ``size`` pixels into the middle, large enough to
+        judge its edge. Never zooms out."""
+        if self._pixels is None:
+            return
+        self._whole = False
+        view = min(self._native.width(), self._native.height())
+        zoom = min(view / max(4 * size, 1), MAX_ZOOM)
+        self._look_at(y, x, max(zoom, self._viewer.scene.camera.zoom))
+
+    def to_widget(self, y: float, x: float) -> QPointF:
+        """Where a position in the image is on this widget."""
+        camera = self._viewer.scene.camera
+        cy, cx = camera.center[-2:]
+        return QPointF(
+            (x - cx) * camera.zoom + self._native.width() / 2,
+            (y - cy) * camera.zoom + self._native.height() / 2,
+        )
+
+    @property
+    def view(self) -> tuple[float, float, float, float]:
+        """The part of the image that is on screen: ``y0, x0, y1, x1``."""
+        size = QPointF(self._native.width(), self._native.height())
+        return *self._position(QPointF(0, 0)), *self._position(size)
+
+    @property
+    def bare(self) -> bool:
+        """Whether H is held: only the image is shown."""
+        return not self._objects.visible
+
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
         self._release()
         super().closeEvent(event)
@@ -415,7 +481,7 @@ class Canvas(QWidget):
         self._native.removeEventFilter(self)
         self._stroke = self._press = self._pixels = None
         self._labels = np.zeros((1, 1), np.uint32)
-        self._shown = np.zeros((1, 1), np.uint16)
+        self._shown = self._waiting = np.zeros((1, 1), np.uint16)
         self._objects.parent = None
         self._viewer.layers.clear()
         self._canvas._scene_canvas.close()  # noqa: SLF001 - napari only deletes the widget
@@ -446,12 +512,14 @@ class Canvas(QWidget):
             elif e.key() == Qt.Key.Key_Space:
                 self._hold_space(kind == types.KeyPress)
             else:  # the bare image for as long as H is held, to check the edges
-                self._objects.visible = kind == types.KeyRelease
+                self._show_bare(kind == types.KeyPress)
         else:
             # Another screen may have other pixels.
             self._objects.set(ratio=self._native.devicePixelRatioF())
-            if kind == types.Resize and self._whole:
-                self.fit()
+            if kind == types.Resize:
+                if self._whole:
+                    self.fit()
+                self.view_changed.emit()
             elif kind == types.Enter:
                 # So that the space bar pans instead of pressing the last button.
                 self._native.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -460,7 +528,7 @@ class Canvas(QWidget):
                 self._track_mouse()
             elif kind == types.FocusOut:
                 self._hold_space(False)
-                self._objects.visible = True
+                self._show_bare(False)
             return False
         event.accept()
         return True
@@ -483,6 +551,10 @@ class Canvas(QWidget):
                 self._press = (pos, alt)
             else:
                 self._start_stroke(self._position(pos))
+        elif button == Qt.MouseButton.RightButton:
+            pixel = self._pixel(pos)
+            if pixel is not None:
+                self.discarded.emit(float(pixel[0]), float(pixel[1]))
 
     def _on_move(self, pos: QPointF) -> None:
         self._mouse = pos
@@ -534,6 +606,11 @@ class Canvas(QWidget):
         ys = sorted(min(max(round(y), 0), height - 1) for y in (y0, y1))
         xs = sorted(min(max(round(x), 0), width - 1) for x in (x0, x1))
         return ys[0], xs[0], ys[1], xs[1]
+
+    def _show_bare(self, bare: bool) -> None:
+        if bare != self.bare:
+            self._objects.visible = not bare
+            self.view_changed.emit()
 
     def _hold_space(self, held: bool) -> None:
         self._space = held
@@ -608,6 +685,7 @@ class Canvas(QWidget):
         camera = self._viewer.scene.camera
         camera.zoom = zoom
         camera.center = (0.0, min(max(y, 0.0), height), min(max(x, 0.0), width))
+        self.view_changed.emit()
 
     def _zoom_at(self, pos: QPointF, factor: float) -> None:
         """Zoom with the pixel under the mouse staying where it is."""
@@ -630,7 +708,7 @@ class Canvas(QWidget):
     def _start_stroke(self, at: tuple[float, float]) -> None:
         value = only = 0
         if self._tool == "brush":
-            value = self._object_id or int(self._labels.max()) + 1
+            value = self._object_id or self._new_id
         else:
             only = self._object_id
         shape = self._labels.shape
@@ -693,12 +771,15 @@ class Canvas(QWidget):
                 f"Labels of shape {array.shape} for an image of {self._labels.shape}"
             )
 
-    def _upload(self, box: Box) -> None:
+    def _upload(
+        self, box: Box, name: str = "labels", array: np.ndarray | None = None
+    ) -> None:
         """Send the changed part of the labels to the graphics card."""
+        array = self._shown if array is None else array
         n = self._step
         top, left = box[0].start // n, box[1].start // n
-        part = self._shown[top * n : box[0].stop : n, left * n : box[1].stop : n]
-        self._objects.set_pixels("labels", part, (top, left))
+        part = array[top * n : box[0].stop : n, left * n : box[1].stop : n]
+        self._objects.set_pixels(name, part, (top, left))
 
     def _add_visual(self, event: Any) -> None:
         layer = event.value
@@ -794,19 +875,12 @@ def _fill_loop(before: np.ndarray, after: np.ndarray, value: int) -> Box | None:
     painted = (after == value).view(np.uint8)
     x, y, width, height = cv2.boundingRect(painted)
     box = slice(y, y + height), slice(x, x + width)
-    holes = _holes(painted[box])
+    holes = holes_in(painted[box])
     if not holes.any():
         return None
-    holes &= ~_holes((before[box] == value).view(np.uint8))
+    holes &= ~holes_in((before[box] == value).view(np.uint8))
     after[box][holes & (after[box] == 0)] = value
     return box
-
-
-def _holes(mask: np.ndarray) -> np.ndarray:
-    """What cannot be reached from outside ``mask`` (0 and 1)."""
-    padded = np.pad(mask, 1)
-    cv2.floodFill(padded, None, (0, 0), 1)
-    return padded[1:-1, 1:-1] == 0
 
 
 def _length_by_angle(mask: np.ndarray) -> np.ndarray:

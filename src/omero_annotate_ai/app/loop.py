@@ -32,10 +32,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-import tifffile
 from qtpy.QtCore import QObject, QTimer, Signal
 
-from ..bundle import atomic_write, conflict_path, mask_path, pixel_digest, read_tiff
+from ..bundle import (
+    conflict_path,
+    mask_path,
+    pixel_digest,
+    read_made_with,
+    read_tiff,
+    write_mask,
+)
 from ..errors import ConnectionFailed
 from ..session import NEEDS_REVIEW
 from .window import sentence
@@ -72,6 +78,8 @@ class Shown:
     context: Mapping[str, np.ndarray]
     labels: np.ndarray | None
     embedding: Path
+    made_with: str | None = None
+    """The models that took part in outlines an earlier run could not save."""
 
 
 State = Literal["open", "skipped", "accepted", "excluded", "theirs"]
@@ -90,6 +98,7 @@ class _Image:
     pixels: np.ndarray | None  # None: not in memory any more
     context: Mapping[str, np.ndarray]
     labels: np.ndarray | None = None  # as accepted last (or to start from)
+    made_with: str | None = None
     draft: np.ndarray | None = None  # drawn, not accepted
     state: State = "open"
     saved: bool = False  # the set has outlines of it: the next ones are a correction
@@ -121,10 +130,6 @@ class _Ended:
     kept: list[_Job] = field(default_factory=list[_Job])
     theirs: list[_Job] = field(default_factory=list[_Job])
     problem: BaseException | None = None
-
-
-def _write_mask(path: Path, labels: np.ndarray) -> None:
-    atomic_write(path, lambda tmp: tifffile.imwrite(tmp, labels, compression="zlib"))
 
 
 def _images(n: int) -> str:
@@ -225,7 +230,8 @@ class AnnotateLoop(QObject):
     def accept(self, labels: np.ndarray, segmented_with: str | None = None) -> None:
         """Save ``labels`` as the outlines of the image shown, and go on.
 
-        ``segmented_with``: the model that proposed outlines, if one did.
+        ``segmented_with``: the models that took part, as ``Row.segmented_with`` has
+        them; None when all is drawn by hand.
         """
         image = self._current()
         if image is None or image.pixels is None:
@@ -253,7 +259,7 @@ class AnnotateLoop(QObject):
         else:  # where opening the set again finds it
             path = mask_path(self._ts.bundle_dir, image.id)
         try:
-            _write_mask(path, labels)
+            write_mask(path, labels, segmented_with)
         except Exception as exc:  # noqa: BLE001 - told; nothing is lost, it stays on screen
             logger.exception("Could not write %s", path)
             self.problem.emit(
@@ -414,6 +420,7 @@ class AnnotateLoop(QObject):
             context=image.context,
             labels=None if labels is None else labels.copy(),
             embedding=image.embedding,
+            made_with=image.made_with,
         )
 
     def _say_why(self) -> None:
@@ -531,14 +538,14 @@ class AnnotateLoop(QObject):
             return exc
 
     def _io_image(self, batch: Batch, item: BatchItem) -> _Image:
-        labels = item.initial_mask
+        labels, made_with = item.initial_mask, None
         if labels is None:
             # Accepted in an earlier run that could not save it: not to be drawn twice.
             left = mask_path(self._ts.bundle_dir, item.annotation_id)
             with contextlib.suppress(Exception):
-                labels = (
-                    read_tiff(left, lambda: item.pixels.size) if left.exists() else None
-                )
+                if left.exists():
+                    labels = read_tiff(left, lambda: item.pixels.size)
+                    made_with = read_made_with(left)
             if labels is not None and labels.shape != item.pixels.shape[:2]:
                 labels = None
         name, well, condition = item.annotation_id, "", ""
@@ -559,6 +566,7 @@ class AnnotateLoop(QObject):
             pixels=item.pixels,
             context=item.context,
             labels=None if labels is None else labels.astype(np.uint32),
+            made_with=made_with,
             saved=self._review,
         )
 
@@ -634,7 +642,7 @@ class AnnotateLoop(QObject):
                     job.outcome = "excluded"
             else:
                 if not job.path.exists():  # a failed attempt moved it
-                    _write_mask(job.path, job.labels)
+                    write_mask(job.path, job.labels, job.segmented_with)
                 job.outcome = session.save(
                     image.batch, image.id, job.path, segmented_with=job.segmented_with
                 )
@@ -783,7 +791,7 @@ class AnnotateLoop(QObject):
             if job.labels is not None:
                 try:
                     if not job.path.exists():
-                        _write_mask(job.path, job.labels)
+                        write_mask(job.path, job.labels, job.segmented_with)
                     job.path = session.keep(
                         job.image.id, job.path, segmented_with=job.segmented_with
                     )

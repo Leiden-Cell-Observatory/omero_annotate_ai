@@ -90,7 +90,7 @@ jobs:
 
     - name: Integration tests against OMERO (Linux only)
       if: matrix.os == 'ubuntu-latest'
-      run: pixi run -e dev test-omero
+      run: QT_QPA_PLATFORM=xcb xvfb-run -a pixi run -e dev test-omero
 
     - name: Stop test OMERO
       if: always() && matrix.os == 'ubuntu-latest'

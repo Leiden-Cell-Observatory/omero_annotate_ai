@@ -123,6 +123,22 @@ def write_tiff(
     )
 
 
+def write_mask(path: Path, labels: np.ndarray, made_with: str | None = None) -> None:
+    """Write accepted outlines, atomically, with the models that took part in them
+    (``Row.segmented_with``): the file can be all that is left after a crash."""
+    about = {"made_with": made_with} if made_with else {}
+    atomic_write(
+        path,
+        lambda tmp: tifffile.imwrite(tmp, labels, compression="zlib", metadata=about),
+    )
+
+
+def read_made_with(path: Path) -> str | None:
+    """The models :func:`write_mask` wrote into a file."""
+    with tifffile.TiffFile(path) as tif:
+        return (tif.shaped_metadata or ({},))[0].get("made_with")
+
+
 def read_pixel_size(path: Path) -> PixelSize:
     """The pixel size :func:`write_tiff` wrote into a TIFF."""
     with tifffile.TiffFile(path) as tif:

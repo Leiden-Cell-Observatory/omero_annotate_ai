@@ -161,6 +161,8 @@ QFrame[role="float"] {{
 QFrame[role="float"] QLabel, QFrame[role="float"] QPushButton,
 QFrame[role="bar-top"] QLabel, QFrame[role="bar-bottom"] QLabel,
 QFrame[role="panel"] QLabel {{ background: transparent; }}
+QFrame[role="float"] QPushButton:hover,
+QFrame[role="float"] QPushButton:checked {{ background: {p.hover}; }}
 QWidget[role="stage"] {{ background: {STAGE}; }}
 QLabel {{ background: transparent; }}
 QLabel[role="muted"] {{ color: {p.muted}; }}
