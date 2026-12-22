@@ -1,106 +1,147 @@
 # ruff: noqa
-"""Where does Cellpose 4 go wrong on a Mac's GPU? Compares it with the processor."""
+"""Cellpose 4: which way of writing a linear layer is right on a Mac's GPU, and which
+number type is fastest on which processor?"""
 
-import gc
 import platform
 import sys
 import time
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from cellpose import models
 
-SIZE, CENTRES = 256, [(y, x) for y in (45, 128, 211) for x in (45, 128, 211)]
-yy, xx = np.mgrid[:SIZE, :SIZE]
-image = np.random.default_rng(0).normal(300, 30, (SIZE, SIZE))
-for cy, cx in CENTRES:
-    image += 2500 / (1 + np.exp((np.hypot(yy - cy, xx - cx) - 20) / 1.5))
-image = image.astype(np.float32)
+yy, xx = np.mgrid[:256, :256]
+image = np.random.default_rng(0).normal(300, 30, (256, 256))
+for cy in (45, 128, 211):
+    for cx in (45, 128, 211):
+        image += 2500 / (1 + np.exp((np.hypot(yy - cy, xx - cx) - 20) / 1.5))
 low, high = np.percentile(image, (1, 99))
-tile = torch.tensor((image - low) / (high - low), dtype=torch.float32)[
-    None, None
-].repeat(1, 3, 1, 1)
-print(
-    platform.mac_ver()[0], torch.__version__, "mps", torch.backends.mps.is_available()
-)
-if torch.backends.mps.is_available():
-    print("limit GB", torch.mps.recommended_max_memory() / 1e9, flush=True)
+tile = torch.tensor((image - low) / (high - low), dtype=torch.float32)
+tile = tile[None, None].repeat(1, 3, 1, 1)
 
 
-def run(device, bf16, hooks=False, math=False, autocast_off=False):
-    model = models.CellposeModel(
+def net_on(device, bf16):
+    return models.CellposeModel(
         device=torch.device(device), pretrained_model="cpsam_v2", use_bfloat16=bf16
-    )
-    net, seen, handles = model.net.eval(), [], []
-
-    def note(name):
-        def hook(module, inputs, output):
-            out = output[0] if isinstance(output, (tuple, list)) else output
-            if torch.is_tensor(out) and out.is_floating_point():
-                seen.append((name, out.detach().float().cpu().flatten()[::97].numpy()))
-
-        return hook
-
-    if hooks:
-        for name, module in net.named_modules():
-            handles.append(module.register_forward_hook(note(name)))
-    x = tile.to(device).to(net.dtype if hasattr(net, "dtype") else torch.float32)
-    started = time.time()
-    with torch.no_grad():
-        if math:
-            with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
-                y = net(x)[0]
-        else:
-            y = net(x)[0]
-    y = y.float().cpu().numpy()
-    seconds = time.time() - started
-    for handle in handles:
-        handle.remove()
-    del model, net
-    gc.collect()
-    if device == "mps":
-        torch.mps.empty_cache()
-    return y, seen, seconds
+    ).net.eval()
 
 
-truth, layers, seconds = run("cpu", False, hooks=True)
+def off(a, b):
+    a, b = a.detach().float().cpu(), b.detach().float().cpu()
+    return f"{float((a - b).abs().mean() / a.abs().mean()):.5f}"
+
+
+torch.set_grad_enabled(False)
 print(
-    f"cpu f32: {seconds:.1f} s, cellprob>0 in {(truth[0, 2] > 0).mean():.3f}",
-    flush=True,
+    "system",
+    platform.platform(),
+    torch.__version__,
+    torch.backends.cpu.get_cpu_capability(),
 )
-y, _, seconds = run("cpu", False)
-print(f"cpu f32 again: {seconds:.1f} s", flush=True)
-y, _, seconds = run("cpu", True)
-r = np.corrcoef(truth.ravel(), y.ravel())[0, 1]
-print(f"cpu bf16: {seconds:.1f} s, r={r:.4f}", flush=True)
+for bf16 in (False, True):
+    net = net_on("cpu", bf16)
+    x = tile.to(torch.bfloat16 if bf16 else torch.float32)
+    net(x)
+    started = time.time()
+    y = net(x)[0].float()
+    print(f"cpu {'bf16' if bf16 else 'f32'}: {time.time() - started:.1f} s", flush=True)
+    if not bf16:
+        truth, cpu = y, net
 if not torch.backends.mps.is_available():
     sys.exit(0)
-for label, options in {
-    "mps f32": {"bf16": False, "hooks": True},
-    "mps f32 math attention": {"bf16": False, "math": True},
-    "mps bf16": {"bf16": True},
-}.items():
+
+gpu = net_on("mps", False)
+print(
+    "weights that differ on the GPU:",
+    [
+        n
+        for (n, a), b in zip(cpu.named_parameters(), gpu.parameters())
+        if not torch.equal(a.detach(), b.detach().cpu())
+    ][:5],
+    flush=True,
+)
+
+taken = {}
+layer = cpu.encoder.blocks[0].attn.qkv
+layer.register_forward_hook(lambda m, i, o: taken.update(x=i[0].clone(), y=o.clone()))
+cpu(tile)
+x, y, w, b = taken["x"], taken["y"], layer.weight, layer.bias
+X, W, B = x.contiguous().to("mps"), w.contiguous().to("mps"), b.to("mps")
+print(
+    "layer",
+    tuple(x.shape),
+    "->",
+    tuple(y.shape),
+    "weight",
+    tuple(w.shape),
+    "contiguous",
+    x.is_contiguous(),
+    w.is_contiguous(),
+    "max",
+    float(x.abs().max()),
+)
+flat, n = X.reshape(-1, X.shape[-1]), y.shape
+ways = {
+    "linear": lambda: F.linear(X, W, B),
+    "the net's own weights": lambda: gpu.encoder.blocks[0].attn.qkv(X),
+    "without bias": lambda: F.linear(X, W) + B,
+    "2-D": lambda: F.linear(flat, W, B).reshape(n),
+    "3-D": lambda: F.linear(flat[None], W, B).reshape(n),
+    "matmul": lambda: (flat @ W.T + B).reshape(n),
+    "matmul, copied transpose": lambda: (flat @ W.T.contiguous() + B).reshape(n),
+    "addmm": lambda: torch.addmm(B, flat, W.T.contiguous()).reshape(n),
+    "transposed": lambda: ((W @ flat.T.contiguous()).T + B).reshape(n),
+    "rows of 128": lambda: torch.cat(
+        [F.linear(p, W, B) for p in flat.split(128)]
+    ).reshape(n),
+    "outputs of 1024": lambda: (
+        torch.cat([F.linear(flat, p) for p in W.split(1024)], -1).add(B).reshape(n)
+    ),
+    "outputs of 256": lambda: (
+        torch.cat([F.linear(flat, p) for p in W.split(256)], -1).add(B).reshape(n)
+    ),
+    "einsum": lambda: (torch.einsum("nd,od->no", flat, W) + B).reshape(n),
+    "conv1d": lambda: F.conv1d(flat.T[None], W[..., None], B)[0].T.reshape(n),
+    "random numbers": None,
+}
+for name, way in ways.items():
     try:
-        y, seen, seconds = run("mps", **options)
-    except Exception as error:  # noqa: BLE001
-        print(label, "FAILED", repr(error)[:500], flush=True)
-        continue
-    r = np.corrcoef(truth.ravel(), np.nan_to_num(y).ravel())[0, 1]
+        if way is None:
+            r, s = torch.randn(1024, 1024), torch.randn(3072, 1024)
+            print(
+                f"way {name}: off by",
+                off(F.linear(r, s), F.linear(r.to("mps"), s.to("mps"))),
+            )
+        else:
+            print(f"way {name}: off by", off(y, way()), flush=True)
+    except Exception as error:
+        print(f"way {name}: failed {error!r}"[:200])
+
+own = F.linear
+
+
+def conv(x, weight, bias=None):
+    f = x.reshape(-1, x.shape[-1])
+    return F.conv1d(f.T[None], weight[..., None], bias)[0].T.reshape(*x.shape[:-1], -1)
+
+
+def rows(x, weight, bias=None):
+    f = x.reshape(-1, x.shape[-1])
+    return torch.cat([own(p, weight, bias) for p in f.split(128)]).reshape(
+        *x.shape[:-1], -1
+    )
+
+
+for name, way in {"as it is": own, "conv1d": conv, "rows of 128": rows}.items():
+    for module in gpu.modules():
+        if isinstance(module, torch.nn.Linear):
+            module.forward = lambda x, m=module: way(x, m.weight, m.bias)
+    gpu(tile.to("mps"))
+    started = time.time()
+    out = gpu(tile.to("mps"))[0].float().cpu()
     print(
-        f"{label}: {seconds:.1f} s, r={r:.4f}, nan={np.isnan(y).mean():.3f}, "
-        f"cellprob>0 in {(y[0, 2] > 0).mean():.3f}",
+        f"whole net, {name}: {time.time() - started:.1f} s, off by",
+        off(truth, out),
         flush=True,
     )
-    wrong = 0
-    for (name, a), (_, b) in zip(layers, seen):
-        error = (
-            np.abs(a - b).mean() / (np.abs(a).mean() + 1e-9)
-            if a.shape == b.shape
-            else 9
-        )
-        if not error < 0.05:
-            print(f"   {name or 'whole'}: off by {error:.3f}")
-            wrong += 1
-            if wrong == 8:
-                break
-sys.exit(0)

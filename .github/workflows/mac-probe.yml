@@ -12,16 +12,22 @@ jobs:
   probe:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      ONEDNN_MAX_CPU_ISA: ${{ matrix.isa }}
+      ATEN_CPU_CAPABILITY: ${{ matrix.aten }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest]
-        torch: ["2.14.1", "2.8.0"]
         include:
-          - { os: ubuntu-latest, torch: "2.14.1" }
-          - { os: ubuntu-24.04-arm, torch: "2.14.1" }
+          - { os: macos-latest, isa: DEFAULT, aten: "" }
+          - { os: macos-15, isa: DEFAULT, aten: "" }
+          - { os: ubuntu-latest, isa: AVX2, aten: avx2 }
+          - { os: windows-latest, isa: DEFAULT, aten: "" }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - run: pipx install uv
-      - run: uv venv --python 3.12 env && uv pip install --python env "torch==${{ matrix.torch }}" torchvision "cellpose==4.2.1.1"
-      - run: env/bin/python -I .github/probe/mac_gpu.py 2>/dev/null
+      - run: uv venv --python 3.12 env && uv pip install --python env torch==2.14.1 torchvision cellpose==4.2.1.1
+      - run: if [ -z "$ATEN_CPU_CAPABILITY" ]; then unset ATEN_CPU_CAPABILITY; fi; $(ls env/bin/python env/Scripts/python.exe 2>/dev/null | head -1) -I .github/probe/mac_gpu.py 2>err.txt || { tail -c 1500 err.txt; exit 1; }
