@@ -286,17 +286,22 @@ class TrainPage(QWidget):
         self.elsewhere.setVisible(direct and not self._away_open)
 
     def _show_away(self, folder: Path) -> None:
-        self.where.setText(f"Training on another computer, with the folder {folder}")
         _empty(self.steps)
-        for number, (words, command) in enumerate(training.steps(folder), 1):
-            self.steps.addWidget(_text(f"{number}. {words}"))
-            self.steps.addWidget(_Command(command))
-        there = training.finished(folder)
-        self.arrived.setText(
-            "The training in the folder is finished."
-            if there
-            else "5. Then take the model back here. It is tested on this computer first."
-        )
+        if training.finished(folder):
+            self.where.setText(f"There is a trained model in {folder}")
+            self.arrived.setText("It still has to be tested and saved with the set.")
+            self.take.setText("Test and save the model")
+        else:
+            self.where.setText(
+                f"Training on another computer, with the folder {folder}"
+            )
+            for number, (words, command) in enumerate(training.steps(folder), 1):
+                self.steps.addWidget(_text(f"{number}. {words}"))
+                self.steps.addWidget(_Command(command))
+            self.arrived.setText(
+                "5. Then take the model back here. It is tested on this computer first."
+            )
+            self.take.setText("Take the model back")
         _fill(self.take, True)
 
     def _show_result(self, model: Model, facts: Facts) -> None:
@@ -404,8 +409,8 @@ class TrainPage(QWidget):
         def kept(info: ModelInfo) -> None:
             self.shown, self._again = info.digest, False
             self.name.clear()  # the next one gets the next number
+            self._remember(None)
             if not self._ours:
-                self._forget()
                 self.window_.say(
                     f"The model is with the set. You can delete the folder "
                     f"{self._folder}."
@@ -503,7 +508,7 @@ class TrainPage(QWidget):
         )
 
     def cancel(self) -> None:
-        """Stop the training; nothing of it is kept."""
+        """Stop: no model is kept with the set."""
         self._stop.set()
         self.stop.setText("Stopping")
         self.stop.setEnabled(False)
@@ -535,8 +540,13 @@ class TrainPage(QWidget):
         self.refresh()
 
     def _clean_up(self) -> None:
+        """No model was kept. When the training itself was done, its folder stays, to
+        go on from: that was hours of work, and testing or saving can be repeated."""
         folder = self._folder
-        self.window_.io.run(lambda: training.remove(folder), _ignore, _ignore)
+        if training.finished(folder):
+            self._remember(folder)
+        else:
+            self.window_.io.run(lambda: training.remove(folder), _ignore, _ignore)
 
     # --- on another computer ----------------------------------------------------------------
 
@@ -548,9 +558,18 @@ class TrainPage(QWidget):
         return f"training/{self.ts.bundle_dir.name}"
 
     def _waiting(self) -> Path | None:
-        """The folder made for another computer whose model did not come back yet."""
+        """The folder of a training whose model is not with the set yet: made for
+        another computer, or trained here and not tested."""
         text = str(theme.settings().value(self._key(), "") or "")
         return Path(text) if text else None
+
+    def _remember(self, folder: Path | None) -> None:
+        store = theme.settings()
+        if folder is None:
+            store.remove(self._key())
+        else:
+            store.setValue(self._key(), str(folder))
+        store.sync()
 
     def make_folder(self) -> None:
         name, halve = self._name(), self.halve.isChecked() and not self.halve.isHidden()
@@ -568,9 +587,7 @@ class TrainPage(QWidget):
             training.write_script(folder)
 
         def made(_: Any) -> None:
-            store = theme.settings()
-            store.setValue(self._key(), str(folder))
-            store.sync()
+            self._remember(folder)
             self._end()
 
         self._begin("Making a training folder", folder, ours=True)
@@ -591,7 +608,8 @@ class TrainPage(QWidget):
             self._folder = complete
             self._test()
 
-        self._begin("Taking the model back", folder, ours=False)
+        ours = folder == training.folder_here(self.ts)
+        self._begin("Testing the model", folder, ours=ours)
         chosen_folder = folder
         self._step(
             "Checking the folder",
@@ -601,9 +619,10 @@ class TrainPage(QWidget):
         )
 
     def _forget(self) -> None:
-        store = theme.settings()
-        store.remove(self._key())
-        store.sync()
+        folder = self._waiting()
+        self._remember(None)
+        if folder is not None and folder == training.folder_here(self.ts):
+            self.window_.io.run(lambda: training.remove(folder), _ignore, _ignore)
         self._show()
 
     def _open_folder(self) -> None:

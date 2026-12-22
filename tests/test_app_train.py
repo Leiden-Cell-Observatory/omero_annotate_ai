@@ -330,6 +330,35 @@ class TestTraining:
         assert "train_loss" in page._details
         qtbot.waitUntil(lambda: not training.folder_here(ts).exists(), timeout=5000)
 
+    @pytest.mark.parametrize("how", ["fails", "stopped"])
+    def test_a_finished_training_outlives_a_failed_test(
+        self, qtbot, window, tmp_path, trainer, monkeypatch, how
+    ):
+        """Hours of training are not thrown away because the last minute went wrong."""
+        ts = make_set(tmp_path)
+        page = shown(qtbot, window, ts)
+        propose = window.models.propose
+
+        def broken(*args):
+            if how == "fails":
+                raise MemoryError("no memory left")
+            page.cancel()
+            return propose(*args)
+
+        window.models.propose = broken
+        page.train_button.click()
+        qtbot.waitUntil(lambda: not page.busy, timeout=60000)
+        assert model_files.local_models(training.folder_of_models(ts)) == []
+        assert training.finished(training.folder_here(ts))
+        assert page.take.text() == "Test and save the model" and visible(page, "away")
+
+        window.models.propose = propose
+        page = shown(qtbot, window, ts)  # also after a restart of the app
+        page.take.click()
+        trained(qtbot, page)
+        assert "2 of 2 objects found" in page.title.text()
+        assert not training.folder_here(ts).exists() and page._waiting() is None
+
     def test_closing_asks_first(self, qtbot, window, tmp_path, trainer, monkeypatch):
         trainer("wait")
         ts = make_set(tmp_path)
@@ -422,7 +451,8 @@ class TestAnotherComputer:
         # The app was closed meanwhile: the page still knows.
         self.train_there(folder, tmp_path / "cluster" / folder.name)
         page = shown(qtbot, window, ts)
-        assert page.arrived.text() == "The training in the folder is finished."
+        assert "still has to be tested" in page.arrived.text()
+        assert "scp" not in text(page.away)
         page.take.click()
         trained(qtbot, page)
         assert "2 of 2 objects found" in page.title.text()
