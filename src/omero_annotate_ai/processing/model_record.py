@@ -15,6 +15,7 @@ import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,7 @@ import tifffile
 from ..bundle import pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, rows_from_frame
-from .scoring import Score, chance
+from .scoring import RULE, Score, chance
 from .trainers import load_training_data
 
 FORMAT = "omero-annotate-ai model record 1"
@@ -128,6 +129,8 @@ def describe_model(
     scores_untrained: Mapping[str, Score] | None = None,
     scores_learned: Mapping[str, Score] | None = None,
     scored_with: Mapping[str, Any] | None = None,
+    scored_by: str | None = None,
+    found: Mapping[str, np.ndarray] | None = None,
     mistakes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ModelInfo:
     """Describe a model right after its training.
@@ -142,6 +145,10 @@ def describe_model(
         scores_untrained: The same for the model the training started from.
         scores_learned: The model's score on some images it learned from.
         scored_with: The settings all of them were run with on the test images.
+        scored_by: The model that was run, as ``ModelWorkers.made_with`` tells it: with
+            its package's version, device and number type.
+        found: The outlines it found on each test image, by annotation ID. Their
+            digests go into the record; ``model_files.save_model`` keeps them.
         mistakes: What the model got wrong on each test image, by annotation ID; kept
             with the image in the record.
 
@@ -152,7 +159,11 @@ def describe_model(
     """
     extras = dict(result["extras"])
     images = _images(
-        export_dir, set(extras.get("left_out", ())), scores, mistakes or {}
+        export_dir,
+        set(extras.get("left_out", ())),
+        scores,
+        found or {},
+        mistakes or {},
     )
     params = dict(result["params"])
     return ModelInfo(
@@ -193,6 +204,9 @@ def describe_model(
             },
             "environment": result["environment"],
             "scoring": {
+                "rule": RULE,
+                "software": f"omero-annotate-ai {version('omero-annotate-ai')}",
+                "model": scored_by,
                 "params": dict(scored_with or {}),
                 "untrained": _total_if(scores_untrained),
                 "learned": _total_if(scores_learned),
@@ -223,6 +237,7 @@ def _images(
     export_dir: Path,
     left_out: set[str],
     scores: Mapping[str, Score],
+    found: Mapping[str, np.ndarray],
     mistakes: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     tables = [*export_dir.glob("table_*.csv"), export_dir / "tracking_table.csv"]
@@ -240,6 +255,11 @@ def _images(
             **(
                 {"score": asdict(scores[image_path.stem])}
                 if image_path.stem in scores
+                else {}
+            ),
+            **(
+                {"found_digest": pixel_digest(found[image_path.stem])}
+                if image_path.stem in found
                 else {}
             ),
             **(
