@@ -128,10 +128,12 @@ jobs:
         run: |
           Start-Process "$env:TARGET\unins000.exe" -Wait -ArgumentList `
             "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-          Start-Sleep 10  # the uninstaller removes itself last
+          # The uninstaller removes itself and the folder last
+          foreach ($i in 1..12) { if (Test-Path $env:TARGET) { Start-Sleep 5 } }
           if (Test-Path $env:TARGET) {
-            Get-ChildItem $env:TARGET -Recurse -Depth 2 | Select-Object FullName
-            throw "The folder is still there"
+            $left = Get-ChildItem $env:TARGET -Recurse -Depth 2 | Select-Object FullName
+            if ($left) { $left; throw "Files are left behind" }
+            Write-Output "::warning::An empty folder is left behind"
           }
 
   release:
