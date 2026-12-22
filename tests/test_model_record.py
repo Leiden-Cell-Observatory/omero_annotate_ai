@@ -2,7 +2,7 @@
 
 import json
 import shlex
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ import pytest
 from omero_annotate_ai.cli import _build_parser, parse_set
 from omero_annotate_ai.processing.model_record import (
     ModelInfo,
+    Weakest,
     describe_model,
     file_sha256,
     outdated,
@@ -143,6 +144,36 @@ class TestModelInfo:
         with pytest.raises(ValueError):
             ModelInfo.from_json(text)
 
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"digest": "/../../y"},  # part of the file name: out of the folder
+            {"digest": "0" * 63},
+            {"digest": 7},
+            {"name": None},
+            {"created": "yesterday"},
+            {"created": None},
+            {"score": {"images": 1}},
+            {"score": {"images": 1, "truth": "9", "matched": 1, "extra": 0}},
+            {"score_half": [1]},
+            {"score_half": {}},
+            {"score": {"images": 1, "truth": 2, "matched": -1, "extra": 0}},
+            {"record": []},
+        ],
+    )
+    def test_a_record_somebody_tampered_with_is_refused(self, tmp_path, changes):
+        _, info = described(tmp_path)
+        data = {**json.loads(info.to_json()), **changes}
+        with pytest.raises(ValueError):
+            ModelInfo.from_json(json.dumps(data))
+
+    @pytest.mark.parametrize("name", ["../../x", "..", "C:\\x", "a/b\0c", "n" * 999])
+    def test_no_name_leads_out_of_the_folder(self, tmp_path, name):
+        _, info = described(tmp_path)
+        file_name = replace(info, name=name).file_name
+        assert Path(file_name).name == file_name and len(file_name) < 100
+        assert not set(file_name) & set("/\\:\0")
+
     def test_the_file_name_says_which_file_it_is(self, tmp_path):
         _, info = described(tmp_path)
         digest = file_sha256(tmp_path / "out" / "models" / "m")
@@ -197,16 +228,50 @@ class TestWeakestCondition:
             ({"drug": "10 µM", "day": "3"}, Score(8, 5, 0)),
             ({"drug": "10 µM", "day": "5"}, Score(12, 7, 1)),
         )
-        assert weakest_condition(info) == (
+        weakest = weakest_condition(info)
+        assert weakest.words == (
             "Fewest found where drug is 10 µM: 12 of 20 in 2 test images, against "
             "70 of 71 in the others."
         )
+        assert weakest.condition == ("drug", "10 µM")
 
-    def test_says_when_it_rests_on_one_image(self):
+    @pytest.mark.parametrize(
+        "images",
+        [
+            [({"drug": "none"}, Score(4, 4, 0)), ({"drug": "B"}, Score(4, 1, 0))],
+            # however large the gap: another image of B may be quite different
+            [({"drug": "none"}, Score(40, 40, 0))] * 3
+            + [({"drug": "B"}, Score(40, 1, 0))],
+            [({"drug": "none"}, Score(20, 20, 0))] * 2
+            + [({"drug": "B"}, Score(1, 0, 0))] * 2,
+        ],
+    )
+    def test_too_few_test_images_to_tell(self, images):
+        weakest = weakest_condition(tested_on(*images))
+        assert weakest.words.startswith("Too few test images to tell")
+        assert weakest.condition is None
+
+    def test_a_gap_that_may_be_chance_is_not_told(self):
         info = tested_on(
-            ({"drug": "none"}, Score(4, 4, 0)), ({"drug": "B"}, Score(4, 1, 0))
+            *[({"drug": "none"}, Score(20, 19, 0))] * 2,
+            *[({"drug": "B"}, Score(20, 18, 0))] * 2,
         )
-        assert "1 of 4 in 1 test image, against" in weakest_condition(info)
+        assert weakest_condition(info) == Weakest()
+
+    def test_many_conditions_make_one_gap_more_likely_by_chance(self):
+        def info(others: int):
+            return tested_on(
+                *[({"drug": "B"}, Score(10, 7, 0))] * 2,
+                *[({"drug": f"A{i % others}"}, Score(10, 10, 0)) for i in range(12)],
+            )
+
+        assert weakest_condition(tested_on()).condition is None
+        few, many = weakest_condition(info(1)), weakest_condition(info(6))
+        assert few.condition == many.condition == ("drug", "B")
+        close = [({"drug": "B"}, Score(10, 8, 0))] * 2
+        rest = [Score(10, 9, 0), Score(10, 10, 0)] * 6
+        one = tested_on(*close, *[({"drug": "A"}, s) for s in rest])
+        assert weakest_condition(one) == Weakest()
 
     @pytest.mark.parametrize(
         "images",
@@ -214,9 +279,8 @@ class TestWeakestCondition:
             (),
             (({}, Score(4, 1, 0)), ({}, Score(4, 4, 0))),  # no conditions known
             (({"drug": "A"}, Score(4, 1, 0)), ({"drug": "A"}, Score(4, 4, 0))),
-            (({"drug": "A"}, Score(4, 2, 0)), ({"drug": "B"}, Score(2, 1, 0))),
-            (({"drug": "A"}, Score(4, 4, 0)), ({"drug": "B"}, Score(0, 0, 3))),
+            [({"drug": d}, Score(10, 9, 0)) for d in ("A", "A", "B", "B")],
         ],
     )
     def test_nothing_to_say(self, images):
-        assert weakest_condition(tested_on(*images)) == ""
+        assert weakest_condition(tested_on(*images)) == Weakest()

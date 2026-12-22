@@ -404,12 +404,13 @@ class CellposeTrainer:
         output_dir: Path,
         *,
         model_name: str = "",
-        pretrained_model: str = "cpsam",
+        pretrained_model: str = "cpsam_v2",
         epochs: int = 100,
         learning_rate: float = 1e-5,
         batch_size: int = 1,
         weight_decay: float = 0.1,
         min_train_masks: int = 1,
+        images_per_epoch: int | None = None,
         seed: int = 0,
     ) -> TrainingResult:
         """Train Cellpose on ``data`` with ``cellpose.train.train_seg``.
@@ -420,7 +421,9 @@ class CellposeTrainer:
 
         Cellpose leaves out images with fewer than ``min_train_masks`` objects (its own
         default is 5, which drops most images of large objects); ``extras["left_out"]``
-        names them. ``seed`` fixes the layers dropped at random; Cellpose seeds its
+        names them. ``images_per_epoch`` (default: every image once) draws that many
+        per epoch, so trainings on fewer images can be compared after as many steps.
+        ``seed`` fixes the layers dropped at random; Cellpose seeds its
         augmentation itself.
 
         Raises:
@@ -507,6 +510,7 @@ class CellposeTrainer:
                 batch_size=batch_size,
                 weight_decay=weight_decay,
                 min_train_masks=min_train_masks,
+                nimg_per_epoch=images_per_epoch,
                 normalize=normalize,
                 save_path=str(output_dir),
                 model_name=model_name,
@@ -528,6 +532,7 @@ class CellposeTrainer:
                 "batch_size": batch_size,
                 "weight_decay": weight_decay,
                 "min_train_masks": min_train_masks,
+                "images_per_epoch": images_per_epoch,
                 "seed": seed,
                 "normalize": normalize,
             },

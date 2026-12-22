@@ -1,4 +1,4 @@
-# Temporary: finds out why Cellpose 4 finds nothing on a Mac's GPU. Removed afterwards.
+# Temporary: micro-SAM on a Mac's GPU. Removed afterwards.
 name: Mac GPU probe
 
 on:
@@ -12,22 +12,17 @@ jobs:
   probe:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      ONEDNN_MAX_CPU_ISA: ${{ matrix.isa }}
-      ATEN_CPU_CAPABILITY: ${{ matrix.aten }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, isa: DEFAULT, aten: "" }
-          - { os: macos-15, isa: DEFAULT, aten: "" }
-          - { os: ubuntu-latest, isa: AVX2, aten: avx2 }
-          - { os: windows-latest, isa: DEFAULT, aten: "" }
-    defaults:
-      run:
-        shell: bash
+        os: [macos-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
       - run: pipx install uv
-      - run: uv venv --python 3.12 env && uv pip install --python env torch==2.14.1 torchvision cellpose==4.2.1.1
-      - run: if [ -z "$ATEN_CPU_CAPABILITY" ]; then unset ATEN_CPU_CAPABILITY; fi; $(ls env/bin/python env/Scripts/python.exe 2>/dev/null | head -1) -I .github/probe/mac_gpu.py 2>err.txt || { tail -c 1500 err.txt; exit 1; }
+      - run: |
+          mkdir -p bundle/installer
+          uv build --wheel --out-dir bundle . && rm -f bundle/.gitignore
+          cp installer/install.py installer/check.py installer/pyproject.toml installer/uv.lock bundle/installer/
+          cp install.sh bundle/
+          sh bundle/install.sh --target "$PWD/t" --models microsam
+      - run: env -u GITHUB_ACTIONS t/envs/microsam/bin/python -I .github/probe/mac_sam.py

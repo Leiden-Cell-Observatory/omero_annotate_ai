@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 import numpy as np
 
 SIZE = 256
+MINUTES = 60  # for one model, with downloading its weights
 CENTRES = [(y, x) for y in (45, 128, 211) for x in (45, 128, 211)]
 RADIUS = 20
 
@@ -136,13 +138,24 @@ def main() -> int:
         from omero_annotate_ai.app.models import ModelError, ModelWorkers
 
         workers = ModelWorkers()
+
+        def give_up(model: str) -> None:
+            problem = f"it did not answer in {MINUTES} minutes."
+            report(model, {"ok": False, "problem": problem})
+            workers.close()
+            os._exit(1)
+
         try:
             for model in models:
+                limit = threading.Timer(MINUTES * 60, give_up, [model])
+                limit.daemon = True
+                limit.start()
                 try:
                     outcome = try_model(workers, model)
                 except ModelError as error:
                     print(error.details, file=sys.stderr)
                     outcome = {"ok": False, "problem": str(error)}
+                limit.cancel()
                 works = report(model, outcome) and works
         finally:
             workers.close()

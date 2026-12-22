@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -24,7 +25,7 @@ import tifffile
 from ..bundle import pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, rows_from_frame
-from .scoring import Score
+from .scoring import Score, chance
 from .trainers import load_training_data
 
 FORMAT = "omero-annotate-ai model record 1"
@@ -34,6 +35,8 @@ DIGESTS = {
     "images": "SHA-256 of an image's data type, shape and pixel values, as "
     "omero_annotate_ai.bundle.pixel_digest computes it",
 }
+
+_COUNTED = ("images", "truth", "matched", "extra")
 
 _SPLITS = {"training": "train", "validation": "val", "test": "test"}
 
@@ -61,7 +64,7 @@ class ModelInfo:
     def file_name(self) -> str:
         """The model's file name everywhere: two models never share one, and an
         outline's ``segmented_with`` says exactly which file drew it."""
-        return f"{slug(self.name)}_{self.digest[:8]}"
+        return f"{slug(self.name)[:80]}_{self.digest[:8]}"
 
     def to_json(self) -> str:
         """The record as people and programs read it."""
@@ -73,12 +76,28 @@ class ModelInfo:
 
     @classmethod
     def from_json(cls, text: str) -> ModelInfo:
-        """Read :meth:`to_json`; raises ``ValueError`` for anything else."""
+        """Read :meth:`to_json`; raises ``ValueError`` for anything else.
+
+        Everybody in an OMERO group can attach a record, and name and digest become a
+        file name on the computers of the others, so they are checked here.
+        """
         try:
             data = json.loads(text)
             if data["format"] != FORMAT:
                 raise ValueError(f"Not a model record this version reads: {data}")
-            return cls(**{name: data[name] for name in cls.__dataclass_fields__})
+            info = cls(**{name: data[name] for name in cls.__dataclass_fields__})
+            if not re.fullmatch("[0-9a-f]{64}", info.digest):
+                raise ValueError(f"Not a SHA-256 digest: {info.digest!r}")
+            datetime.fromisoformat(info.created)
+            half = info.score if info.score_half is None else info.score_half
+            for score in (info.score, half):
+                counts = [score[key] for key in _COUNTED]
+                if not all(type(n) is int and 0 <= n < 2**31 for n in counts):
+                    raise ValueError(f"Not a score: {score!r}")
+            kinds = (info.name, str), (info.trained_on, int), (info.record, dict)
+            if not all(isinstance(value, kind) for value, kind in kinds):
+                raise ValueError("Not a model record: name, trained_on or record")
+            return info
         except (KeyError, TypeError) as error:
             raise ValueError(f"Not a model record: {error!r}") from error
 
@@ -87,6 +106,10 @@ def file_sha256(path: Path) -> str:
     """SHA-256 of a file, whatever its size."""
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _total_if(scores: Mapping[str, Score] | None) -> dict[str, int] | None:
+    return None if scores is None else total(scores)
 
 
 def total(scores: Mapping[str, Score]) -> dict[str, int]:
@@ -101,6 +124,11 @@ def describe_model(
     result: Mapping[str, Any],
     scores: Mapping[str, Score],
     scores_half: Mapping[str, Score] | None = None,
+    *,
+    scores_untrained: Mapping[str, Score] | None = None,
+    scores_learned: Mapping[str, Score] | None = None,
+    scored_with: Mapping[str, Any] | None = None,
+    mistakes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ModelInfo:
     """Describe a model right after its training.
 
@@ -111,6 +139,11 @@ def describe_model(
         result: The content of ``training_result.json``.
         scores: The model's score on each test image, by annotation ID.
         scores_half: The same for a model trained on half of the images.
+        scores_untrained: The same for the model the training started from.
+        scores_learned: The model's score on some images it learned from.
+        scored_with: The settings all of them were run with on the test images.
+        mistakes: What the model got wrong on each test image, by annotation ID; kept
+            with the image in the record.
 
     The ``record`` has the ``set`` (with its server, channels and seed), every image
     with where it is, how it was used and the digests of the pixels trained on, the
@@ -118,7 +151,9 @@ def describe_model(
     its ``environment``. Paths on this computer are left out.
     """
     extras = dict(result["extras"])
-    images = _images(export_dir, set(extras.get("left_out", ())), scores)
+    images = _images(
+        export_dir, set(extras.get("left_out", ())), scores, mistakes or {}
+    )
     params = dict(result["params"])
     return ModelInfo(
         name=name,
@@ -126,7 +161,7 @@ def describe_model(
         created=datetime.now(UTC).isoformat(timespec="seconds"),
         trained_on=sum(i["split"] == "training" and i["used"] for i in images),
         score=total(scores),
-        score_half=None if scores_half is None else total(scores_half),
+        score_half=_total_if(scores_half),
         digest=file_sha256(Path(result["model_path"])),
         record={
             "set": {
@@ -157,6 +192,11 @@ def describe_model(
                 },
             },
             "environment": result["environment"],
+            "scoring": {
+                "params": dict(scored_with or {}),
+                "untrained": _total_if(scores_untrained),
+                "learned": _total_if(scores_learned),
+            },
             "images": images,
         },
     )
@@ -180,7 +220,10 @@ def _command(trainer: str, params: Mapping[str, Any]) -> str:
 
 
 def _images(
-    export_dir: Path, left_out: set[str], scores: Mapping[str, Score]
+    export_dir: Path,
+    left_out: set[str],
+    scores: Mapping[str, Score],
+    mistakes: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     tables = [*export_dir.glob("table_*.csv"), export_dir / "tracking_table.csv"]
     frame = pd.read_csv(tables[0], keep_default_na=False)
@@ -197,6 +240,11 @@ def _images(
             **(
                 {"score": asdict(scores[image_path.stem])}
                 if image_path.stem in scores
+                else {}
+            ),
+            **(
+                {"mistakes": dict(mistakes[image_path.stem])}
+                if image_path.stem in mistakes
                 else {}
             ),
         }
@@ -255,12 +303,26 @@ def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
     return " ".join(told)
 
 
-def weakest_condition(info: ModelInfo) -> str:
-    """Where the model finds the smallest part of the objects, as a sentence with the
-    numbers; empty when it does as well under every condition of the test images.
+@dataclass(frozen=True)
+class Weakest:
+    """The condition a model does worst under, if the test images show one."""
+
+    words: str = ""
+    condition: tuple[str, str] | None = None
+
+
+ENOUGH_IMAGES, ENOUGH_OBJECTS = 2, 10
+"""Test images and objects a condition needs before it is compared with the others."""
+
+
+def weakest_condition(info: ModelInfo) -> Weakest:
+    """The condition under which the model finds a smaller part of the objects than
+    under the others, in a sentence with the numbers.
 
     A model that misses more objects in treated wells than in untreated ones looks like
     an effect of the treatment, and the score over all test images does not show it.
+    Only a gap that chance hardly gives is named (corrected for the number of
+    conditions looked at); with too few test images it says that instead.
     """
     groups: dict[tuple[str, str], list[Score]] = {}
     tested = [
@@ -272,21 +334,34 @@ def weakest_condition(info: ModelInfo) -> str:
         for condition in conditions.items():
             groups.setdefault(condition, []).append(score)
     everything = sum((score for _, score in tested), Score())
-    worst: tuple[float, str] = (0.0, "")
-    for (key, value), scores in groups.items():
-        here = sum(scores, Score())
+    compared = {
+        condition: (len(scores), sum(scores, Score()))
+        for condition, scores in groups.items()
+        if len(scores) < len(tested)
+    }
+    worst, gap = Weakest(), 0.0
+    for (key, value), (images, here) in compared.items():
         truth = everything.truth - here.truth
         matched = everything.matched - here.matched
-        if not here.truth or not truth:
+        if (
+            min(images, len(tested) - images) < ENOUGH_IMAGES
+            or min(here.truth, truth) < ENOUGH_OBJECTS
+        ):
+            if worst.condition is None:
+                worst = Weakest(
+                    "Too few test images to tell whether the model does worse under "
+                    "some conditions than under others."
+                )
             continue
-        gap = matched / truth - here.matched / here.truth
-        if gap > worst[0]:
-            images = (
-                "1 test image" if len(scores) == 1 else f"{len(scores)} test images"
-            )
-            worst = (
-                gap,
+        here_gap = matched / truth - here.matched / here.truth
+        likely = chance(
+            (here.matched, here.truth - here.matched), (matched, truth - matched)
+        )
+        if here_gap > gap and likely * len(compared) < 0.05:
+            gap = here_gap
+            worst = Weakest(
                 f"Fewest found where {key} is {value}: {here.matched} of {here.truth} "
-                f"in {images}, against {matched} of {truth} in the others.",
+                f"in {images} test images, against {matched} of {truth} in the others.",
+                (key, value),
             )
-    return worst[1]
+    return worst
