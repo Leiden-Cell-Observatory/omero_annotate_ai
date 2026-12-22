@@ -723,11 +723,19 @@ class ModelWorkers:
         for service in services:
             service.close()
 
+    def stop(self, model: str) -> None:
+        """End the process of ``model``, also in the middle of a call, which then fails;
+        the next call starts it again."""
+        with self._lock:
+            service = self._services.pop(model, None)
+        if service is not None:
+            service.close()
+
     def _service(self, model: str) -> _Service:
         name = envs.NAMES.get(model, model)
         service = self._services.get(model)
         if service is not None and not service.alive():
-            self._drop(model)
+            self.stop(model)
             service = None
         if service is not None and service.loaded:
             return service
@@ -761,7 +769,7 @@ class ModelWorkers:
                 service.scripts.load, {"gpu": not envs.processor_only(model)}
             )
         except _WorkerError as error:
-            self._drop(model)
+            self.stop(model)
             if isinstance(error, _Crashed | _Lost):  # Appose's text is then "<none>"
                 why = "it stopped, perhaps because the computer ran out of memory."
             else:
@@ -789,11 +797,11 @@ class ModelWorkers:
                 return service.run(service.scripts.calls[call], inputs)
             except _Lost:
                 logger.info("The %s process was gone; starting it again", model)
-                self._drop(model)
+                self.stop(model)
                 service = self._service(model)
                 return service.run(service.scripts.calls[call], inputs)
         except (_Crashed, _Lost) as error:
-            self._drop(model)
+            self.stop(model)
             raise ModelError(
                 f"{name} stopped while trying to {doing}, perhaps because the "
                 "computer ran out of memory. Your outlines are kept; try again to "
@@ -802,16 +810,10 @@ class ModelWorkers:
             ) from None
         except _Failed as error:
             if not service.alive():
-                self._drop(model)
+                self.stop(model)
             raise ModelError(
                 f"{name} could not {doing}: {_last_line(str(error))}", str(error)
             ) from None
-
-    def _drop(self, model: str) -> None:
-        with self._lock:
-            service = self._services.pop(model, None)
-        if service is not None:
-            service.close()
 
 
 def _shareable(pixels: np.ndarray) -> np.ndarray:

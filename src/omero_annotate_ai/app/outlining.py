@@ -10,6 +10,7 @@ image that is, and what becomes of the outlines, is up to
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,9 @@ if TYPE_CHECKING:
 
 HOVER_MS = 40
 """micro-SAM is asked for the outline under the mouse at most this often."""
+PATIENCE_SECONDS = 30
+"""After Accept has waited so long for a model, the user can go on without it."""
+
 HOW_TO_ADD = "To add {}, open Models on the start page."
 WHOLE = 0.8
 """An outline of more than this share of an object is that object, not a part of it."""
@@ -62,6 +66,7 @@ class Outlining(AnnotateView):
         self._outline: np.ndarray | None = None  # what a click would keep
         self._waiting: list[Suggestion] = []  # suggested, and shown now
         self._proposing = self._accept_waits = False
+        self._waits_since = 0.0  # when Accept first had to wait for a model
         self._asked = ""  # what kind of question Accept asked before it saves this
         self._note = ""  # about what the user did last
 
@@ -163,6 +168,7 @@ class Outlining(AnnotateView):
         self.image, self.selected, self._box = None, 0, None
         self._waiting = []
         self._proposing = self._accept_waits = False
+        self._waits_since = 0.0
         self._asked = ""
         self._drop_outline()
         self.asking.show(None)
@@ -178,11 +184,15 @@ class Outlining(AnnotateView):
         """The number of objects, and what goes on in this image."""
         if self.image is None:
             return
+        if not (self._proposing or self.asking.owed):
+            self._waits_since = 0.0
         kind, question = self._question()
         if self._asked != kind:
             self._asked = ""  # answered in another way
         owed = self.asking.owed
-        if self._accept_waits:
+        if self._takes_long():
+            text = f"{self._late_words()}. Accept again to go on without"
+        elif self._accept_waits:
             clicks = "your click is" if owed == 1 else f"your {owed} clicks are"
             text = f"Accepted as soon as {clicks} answered"
         elif self._asked:
@@ -202,6 +212,26 @@ class Outlining(AnnotateView):
         self.keep_button.setText(f"Keep {more} more like these")
         self.keep_button.setVisible(more > 0)
         self.place()
+
+    def _takes_long(self) -> bool:
+        """Whether Accept has waited so long for a model that it need not any more."""
+        waits = self._waits_since and (self._proposing or self.asking.owed)
+        return bool(waits) and time.monotonic() - self._waits_since > PATIENCE_SECONDS
+
+    def _late_words(self) -> str:
+        if self._proposing and self.choice is not None:
+            return f"{self.choice.name} is still looking for objects"
+        clicks = "click" if self.asking.owed == 1 else "clicks"
+        return f"micro-SAM has not answered your {clicks}"
+
+    def _go_on_without(self) -> None:
+        """Give up on a model, which may never answer: its process ends, so that the
+        next question gets a new one."""
+        by = self.choice.model if self._proposing and self.choice else "microsam"
+        self._proposing = self._accept_waits = False
+        self._waits_since = 0.0
+        self.asking.forget_all()
+        self.window_.models.stop(by)
 
     def _on_paced(self) -> None:
         self._drop_outline()

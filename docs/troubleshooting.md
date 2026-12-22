@@ -62,6 +62,10 @@ desktop session (VNC or similar), not via SSH or JupyterHub only.
 **The notebook cell keeps running.**
 It waits until you close the last napari window of the batch. That is normal.
 
+**In the desktop app, Accept waits for a model that does not answer.**
+After half a minute of waiting, *Accept* once more goes on without it. The model is started again
+when it is needed.
+
 **micro-SAM is very slow.**
 Each image needs an embedding before you can click. Without a graphics card this takes tens of
 seconds per image. Use `hvit_t_cells` (the default), switch on patches, and keep batches

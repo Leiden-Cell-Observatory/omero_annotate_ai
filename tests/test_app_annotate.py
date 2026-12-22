@@ -70,6 +70,7 @@ class FakeModels:
         self.gates: dict[str, threading.Event] = {}  # a call waits for its gate
         self.fails: dict[str, list[Exception]] = {}  # raised by the next calls
         self.running: list[str] = []
+        self.stopped: list[str] = []
         self.delay = 0.0
         self.answer: np.ndarray | None = None  # this, whatever is asked
         self.starting = ""
@@ -117,6 +118,13 @@ class FakeModels:
     def made_with(self, model, params) -> str:
         assert self.running, "It did nothing yet"
         return f"{describe(model, params)} version=1"
+
+    def stop(self, model) -> None:
+        """The call that hangs fails, as when its process ends."""
+        self.stopped.append(model)
+        for name, gate in self.gates.items():
+            self.fails[name] = [ModelError(f"{model} stopped")]
+            gate.set()
 
     def close(self) -> None:
         for gate in self.gates.values():
@@ -545,6 +553,37 @@ class TestProposals:
         models.gates["propose"].set()
         me.until(lambda: me.count == len(CENTRES))
         assert me.says == ""
+
+    @pytest.mark.parametrize("what", ["propose", "outline"])
+    def test_accept_goes_on_without_a_model_that_never_answers(
+        self, start, monkeypatch, what
+    ):
+        models = FakeModels("microsam", "cellpose4")
+        me = start(models)
+        me.wait_ready()
+        me.outline(1)
+        models.gates[what] = threading.Event()
+        if what == "propose":
+            me.key(KEY.Key_C)
+        else:
+            me.click(81, 90)
+        me.key(KEY.Key_N)
+        me.rest()
+        me.key(KEY.Key_N)
+        assert me.image == 1 and "go on without" not in me.says and not models.stopped
+        monkeypatch.setattr(outlining, "PATIENCE_SECONDS", 0.1)
+        me.rest()
+        me.until(lambda: "Accept again to go on without" in me.says)
+        me.key(KEY.Key_N)
+        assert models.stopped == ["cellpose4" if what == "propose" else "microsam"]
+        me.wait_image(2)
+        me.wait_ready()
+        me.settle(200)
+        assert me.count == 0 and not me.window.message.isVisible()
+        me.click(31, 31)  # and it answers again
+        me.until(lambda: me.count == 1)
+        me.key(KEY.Key_N)
+        me.wait_image(3)
 
     def test_a_proposal_for_an_earlier_image_is_dropped(self, start):
         models = FakeModels("microsam", "cellpose4")

@@ -243,12 +243,16 @@ class AnnotatePage(Outlining):
         now = time.monotonic()
         burst = now - self._last_accept < BURST_SECONDS
         self._last_accept = now
-        if self._proposing and self.choice is not None:
+        if self._takes_long() and not burst:
+            self._go_on_without()
+        elif self._proposing and self.choice is not None:
+            self._waits_since = self._waits_since or now
             self._say(
                 f"{self.choice.name} is still looking for objects. Accept when it is done"
             )
             return
-        if self.asking.owed:  # a clicked object must not be forgotten
+        elif self.asking.owed:  # a clicked object must not be forgotten
+            self._waits_since = self._waits_since or now
             self._accept_waits = True
             self._tell()
             return
