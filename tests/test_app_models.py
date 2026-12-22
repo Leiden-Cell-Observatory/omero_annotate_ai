@@ -193,6 +193,15 @@ task.outputs["weights"] = own_model
         finally:
             workers.close()
 
+    def test_a_crash_while_loading_says_the_likely_cause(self):
+        ends = {"cellpose4": Scripts("import os\nos._exit(1)", {"run": ""})}
+        w = ModelWorkers(lambda model: Path(sys.prefix), ends)
+        try:
+            with pytest.raises(ModelError, match="loaded: .* ran out of memory"):
+                w.propose("cellpose4", discs(), {})
+        finally:
+            w.close()
+
     def test_a_restart_uses_the_model_the_image_was_prepared_with(
         self, workers, tmp_path
     ):

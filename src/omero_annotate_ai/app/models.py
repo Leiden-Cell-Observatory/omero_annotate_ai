@@ -761,8 +761,12 @@ class ModelWorkers:
             )
         except _WorkerError as error:
             self._drop(model)
+            if isinstance(error, _Crashed | _Lost):  # Appose's text is then "<none>"
+                why = "it stopped, perhaps because the computer ran out of memory."
+            else:
+                why = _last_line(str(error))
             raise ModelError(
-                f"{name} could not be loaded: {_last_line(str(error))}",
+                f"{name} could not be loaded: {why}",
                 str(error),
             ) from None
         service.device = str(outputs.get("device", ""))
