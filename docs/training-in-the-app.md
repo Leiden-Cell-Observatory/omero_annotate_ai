@@ -46,7 +46,8 @@ treated wells, its counts there come out too low, and that can look like an effe
 treatment. The page names that condition with the numbers, says whether counts come out too low or
 too high when the test images show it, and offers more images of that condition to outline. The
 same sentence stands above the table of [a run on all images](run-on-all-images.md), in the message
-of *Save for CellProfiler* and in its `methods.txt`, until a person has checked those outlines.
+of *Save for CellProfiler* and in its `methods.txt`, until a person has checked those outlines. A
+copy of that set for others (RO-Crate, Croissant, BioImage Archive) always says it, under `notes`.
 
 A condition is named only when chance hardly explains the difference, corrected for the number of
 comparisons, and when it stays without any single one of its test images. That takes at least 2

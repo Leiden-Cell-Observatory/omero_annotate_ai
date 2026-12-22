@@ -147,6 +147,15 @@ def public_uri(uri: str, stores: Mapping[str, str]) -> str:
 # --- the set's own files, for others ---------------------------------------------------
 
 
+def _known_issue(config: AnnotationConfig) -> str:
+    """What the model that outlined the set does worse under one condition. Others
+    cannot see it in the outlines, so every description of the set says it."""
+    from .processing.model_record import weakest_kept  # which imports this module
+
+    words = weakest_kept(config).words
+    return words and f"{words} This concerns images whose outlines no person checked."
+
+
 def public_config(config: AnnotationConfig) -> AnnotationConfig:
     """The config as others get it."""
     names, stores = public_names(config), public_uris(config)
@@ -163,6 +172,8 @@ def public_config(config: AnnotationConfig) -> AnnotationConfig:
             public_uri(normalize_zarr_uri(uri), stores) for uri in config.zarr.uris
         ]
     data["extensions"].get(OWN_EXTENSION, {}).pop("publish", None)
+    if (issue := _known_issue(config)) and issue not in (config.notes or ""):
+        data["notes"] = f"{config.notes or ''}\n\n{issue}".strip()
     joined = list(names)
     people = [p for user, p in named_people(config).items() if user in joined]
     listed = data["methodology"].setdefault("annotators", [])

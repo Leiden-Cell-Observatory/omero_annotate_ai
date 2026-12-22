@@ -37,7 +37,7 @@ Newest first. The full list of pull requests per version is on
 - **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
   computer. It is tested against the same model before training, with the same settings. The
   page says when the model does worse under one condition, which can look like an effect of a
-  treatment; *Save for CellProfiler* and its `methods.txt` repeat it.
+  treatment; *Save for CellProfiler*, its `methods.txt` and the copy for others repeat it.
 - **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
 - **Trained models stay with their training set.** `model_files.attach` puts a model on
   OMERO next to the set's table, with a record of the images it learned from (and their

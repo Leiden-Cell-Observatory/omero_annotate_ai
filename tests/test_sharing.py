@@ -20,7 +20,12 @@ from omero_annotate_ai.errors import ConfigError, IntegrityError
 from omero_annotate_ai.history import read_file
 from omero_annotate_ai.processing.model_record import ModelInfo
 from omero_annotate_ai.rows import read_rows
-from omero_annotate_ai.sharing import public_names, public_uris, without_paths
+from omero_annotate_ai.sharing import (
+    public_config,
+    public_names,
+    public_uris,
+    without_paths,
+)
 from tests.fakes import annotate, create_set, omero_set, reopen
 
 pytestmark = pytest.mark.unit
@@ -255,6 +260,34 @@ class TestSharedFolder:
         with pytest.raises(ConfigError, match="licence"):
             ts.write_ro_crate()
         assert not ts.shared_dir().exists()
+
+
+class TestKnownIssue:
+    WORDS = "The model misses most where drug is /home/aexample/plates/taxol."
+
+    def test_a_condition_the_model_does_worse_under_is_told(self, two_people):
+        ts, _, _ = two_people
+        ts.describe(notes="Plate 3 was seeded late.")
+        ts._config.extensions["omero_annotate_ai"] = {
+            "run": {"weakest": {"words": self.WORDS, "condition": ["drug", "taxol"]}}
+        }
+        folder = ts.write_ro_crate().parent
+        told = read_set(folder).notes
+        assert told == (
+            "Plate 3 was seeded late.\n\nThe model misses most where drug is taxol. "
+            "This concerns images whose outlines no person checked."
+        )
+        shared = AnnotationConfig.from_yaml(folder / "config.yaml")
+        assert shared.notes == told
+        assert public_config(shared).notes == told  # not twice in a copy of a copy
+        for name, text in _texts(folder).items():
+            for private in ("aexample", "btest"):
+                assert private not in text, (private, name)
+        assert ts.config.notes == "Plate 3 was seeded late."
+
+    def test_nothing_is_said_without_one(self, two_people):
+        ts, _, _ = two_people
+        assert read_set(ts.write_ro_crate().parent).notes is None
 
 
 class TestModels:
