@@ -16,11 +16,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest]
-        torch: ["2.14.1", "2.10.0", "2.8.0"]
+        torch: ["2.14.1", "2.8.0"]
         include:
-          - { os: macos-15, torch: "2.14.1" }
+          - { os: ubuntu-latest, torch: "2.14.1" }
+          - { os: ubuntu-24.04-arm, torch: "2.14.1" }
     steps:
       - uses: actions/checkout@v7
       - run: pipx install uv
       - run: uv venv --python 3.12 env && uv pip install --python env "torch==${{ matrix.torch }}" torchvision "cellpose==4.2.1.1"
-      - run: env/bin/python -I .github/probe/mac_gpu.py
+      - run: env/bin/python -I .github/probe/mac_gpu.py 2>/dev/null

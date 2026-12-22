@@ -17,11 +17,14 @@ for cy, cx in CENTRES:
     image += 2500 / (1 + np.exp((np.hypot(yy - cy, xx - cx) - 20) / 1.5))
 image = image.astype(np.float32)
 low, high = np.percentile(image, (1, 99))
-tile = torch.tensor((image - low) / (high - low))[None, None].repeat(1, 3, 1, 1)
+tile = torch.tensor((image - low) / (high - low), dtype=torch.float32)[
+    None, None
+].repeat(1, 3, 1, 1)
 print(
     platform.mac_ver()[0], torch.__version__, "mps", torch.backends.mps.is_available()
 )
-print("limit GB", torch.mps.recommended_max_memory() / 1e9, flush=True)
+if torch.backends.mps.is_available():
+    print("limit GB", torch.mps.recommended_max_memory() / 1e9, flush=True)
 
 
 def run(device, bf16, hooks=False, math=False, autocast_off=False):
@@ -62,9 +65,16 @@ def run(device, bf16, hooks=False, math=False, autocast_off=False):
 
 truth, layers, seconds = run("cpu", False, hooks=True)
 print(
-    f"cpu f32: {seconds:.0f} s, cellprob>0 in {(truth[0, 2] > 0).mean():.3f}",
+    f"cpu f32: {seconds:.1f} s, cellprob>0 in {(truth[0, 2] > 0).mean():.3f}",
     flush=True,
 )
+y, _, seconds = run("cpu", False)
+print(f"cpu f32 again: {seconds:.1f} s", flush=True)
+y, _, seconds = run("cpu", True)
+r = np.corrcoef(truth.ravel(), y.ravel())[0, 1]
+print(f"cpu bf16: {seconds:.1f} s, r={r:.4f}", flush=True)
+if not torch.backends.mps.is_available():
+    sys.exit(0)
 for label, options in {
     "mps f32": {"bf16": False, "hooks": True},
     "mps f32 math attention": {"bf16": False, "math": True},
