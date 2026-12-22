@@ -39,13 +39,7 @@ from ..core.annotation_config import (
 )
 from ..errors import ConfigError
 from ..omero import model_files
-from ..processing.model_record import (
-    ModelInfo,
-    Weakest,
-    outdated,
-    weakest_condition,
-    weakest_kept,
-)
+from ..processing.model_record import ModelInfo, outdated, weakest_condition
 from ..rows import (
     EXTERNAL_TOOL,
     Row,
@@ -61,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 TRIES = 2
 """How often an image is read, outlined or saved before it is given up."""
+
+
 # --- The set of a run ----------------------------------------------------------------
 
 
@@ -315,21 +311,6 @@ def cover(target: TrainingSet, source: TrainingSet | None) -> Cover:
     return found
 
 
-def used_by(info: ModelInfo, rows: Iterable[Row]) -> tuple[set[str], set[str]]:
-    """Which of ``rows`` the model has learned from, and which it was tested on."""
-    learned: set[str] = set()
-    tested: set[str] = set()
-    for image in info.record["images"]:
-        if image["split"] == "test":
-            tested.add(image["image"])
-        elif image["used"]:
-            learned.add(image["image"])
-    return (
-        {r.annotation_id for r in rows if r.image_uri in learned},
-        {r.annotation_id for r in rows if r.image_uri in tested},
-    )
-
-
 # --- One image ------------------------------------------------------------------------
 
 
@@ -577,6 +558,13 @@ def outline(
     return item
 
 
+def read_for(target: TrainingSet, row: Row, settings: Mapping[str, Any]) -> Item:
+    """An image as a run of ``settings`` reads it, to try the model on (IO worker)."""
+    target.ensure_connected()
+    pixels = read_unit(target.image_source, row, settings["channel"])
+    return Item(row.annotation_id, row.image_name, pixels)
+
+
 def drop_image(ts: TrainingSet, annotation_id: str) -> None:
     """Delete this computer's copy of an image that is on OMERO."""
     path = input_path(ts.bundle_dir, annotation_id)
@@ -604,13 +592,11 @@ class Plan:
     info: ModelInfo | None
     settings: dict[str, Any]
     cover: Cover
-    learned: set[str]
-    tested: set[str]
-    weakest: Weakest = field(default_factory=Weakest)
     verdict: str = ""
     usable: bool = True
     old: str = ""
     path: Path | None = None
+    """The model's file on this computer, once it is there."""
 
     @property
     def planned(self) -> bool:
@@ -657,14 +643,8 @@ def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
             settings = run_settings(info, ts.config)
             target = plan(ts, settings, [e.config.name for e in found.earlier])
     settings = target.config.own_extension()["run"]
-    made = Plan(target, info, settings, cover(target, source), set(), set())
-    made.weakest = weakest_kept(target.config)
+    made = Plan(target, info, settings, cover(target, source))
     if info is not None:
-        made.learned, made.tested = used_by(info, target.rows)
-        made.weakest = weakest_condition(info)
         made.verdict, made.usable = training.verdict(info)
         made.old = outdated(info, source.units()) if source is not None else ""
     return made
-
-
-# --- What to look at first ----------------------------------------------------------------

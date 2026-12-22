@@ -80,6 +80,12 @@ class Viewer:
             self.napari.layers.selection.active = self.labels
         self.napari.reset_view()
 
+    def show_labels(self, labels: np.ndarray) -> None:
+        """Other labels, only to look at, on the image that is shown."""
+        self.labels = self._show_labels(LABELS, np.array(labels, np.uint32))
+        self.labels.editable = False
+        self.napari.layers.selection.active = self.labels
+
     def clear(self) -> None:
         """No image."""
         for layer in list(self.napari.layers):
@@ -101,7 +107,9 @@ class Viewer:
         if layer is not None or points:
             places = np.array([p[:2] for p in points], float).reshape(-1, 2)
             if layer is None:
-                layer = self._add_on_top(Points(places, name=POINTS, size=6))
+                layer = self._add_on_top(
+                    Points(places, name=POINTS, size=1, canvas_size_limits=(10, 10))
+                )
             layer.data = places
             layer.face_color = ["lime" if p[2] else "red" for p in points] or "lime"
             layer.selected_data = set()
@@ -111,8 +119,12 @@ class Viewer:
                 layer = self._add_on_top(Shapes(ndim=2, name=BOX))
             layer.data = []
             if rectangle:
+                wide = max(1, self.napari.dims.range[-1].stop / 400)
                 layer.add_rectangles(
-                    rectangle, edge_color="lime", face_color="transparent", edge_width=1
+                    rectangle,
+                    edge_color="lime",
+                    face_color="transparent",
+                    edge_width=wide,
                 )
 
     def show_found(self, name: str, labels: np.ndarray) -> None:
@@ -339,12 +351,13 @@ def count(labels: np.ndarray) -> int:
 
 def read_pixels(ts: Any, row: Row) -> np.ndarray:
     """The channel that is labelled: the folder's copy if it is the labelled one, else
-    from where the images are."""
-    path = input_path(ts.bundle_dir, row.annotation_id)
-    if path.exists():
-        pixels = read_tiff(path, lambda: path.stat().st_size)  # saved uncompressed
-        if row.input_digest is None or pixel_digest(pixels) == row.input_digest:
-            return pixels
+    from where the images are. One only planned for OMERO has no folder."""
+    if ts.is_local or ts.table_id is not None:
+        path = input_path(ts.bundle_dir, row.annotation_id)
+        if path.exists():
+            pixels = read_tiff(path, lambda: path.stat().st_size)  # saved uncompressed
+            if row.input_digest is None or pixel_digest(pixels) == row.input_digest:
+                return pixels
     ts.ensure_connected()
     return read_unit(ts.image_source, row, ts.config.label_channel())
 

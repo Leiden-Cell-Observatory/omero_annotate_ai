@@ -32,7 +32,12 @@ NORMALIZATION = (
     ("Keep native bit depth (record the normalisation)", False),
     ("Apply the normalisation at export (float32)", True),
 )
-TRAINER_LABELS = {"microsam": "micro-SAM", "cellpose": "Cellpose", "biapy": "BiaPy"}
+TRAINER_LABELS = {
+    "microsam": "micro-SAM (SAM 1)",
+    "microsam2": "micro-SAM (SAM 2)",
+    "cellpose": "Cellpose",
+    "biapy": "BiaPy",
+}
 
 
 class TrainingDataWidget:

@@ -23,7 +23,13 @@ import Ice  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtGui import QPixmap  # noqa: E402
 from qtpy.QtTest import QTest  # noqa: E402
-from qtpy.QtWidgets import QFileDialog, QMessageBox, QWidget  # noqa: E402
+from qtpy.QtWidgets import (  # noqa: E402
+    QFileDialog,
+    QLabel,
+    QMessageBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from omero_annotate_ai.app import account, run_job, sets, step_images  # noqa: E402
 from omero_annotate_ai.app import panel as panel_module  # noqa: E402
@@ -653,6 +659,20 @@ class TestMessages:
         label = wrapped(name)
         qtbot.addWidget(label)
         assert label.text() == name and label.sizeHint().height() < 500
+
+    def test_a_longer_text_moves_what_is_below_it_at_once(self, qtbot):
+        """That was painted over its last lines until Qt laid it out again."""
+        window, label, below = QWidget(), wrapped("Short"), QLabel("Below")
+        qtbot.addWidget(window)
+        QVBoxLayout(window).addWidget(label)
+        window.layout().addWidget(below, 1)
+        window.resize(300, 300)
+        window.show()
+        label.setText("Many words " * 20)
+        assert label.height() == label.heightForWidth(label.width()) > 40
+        assert below.y() > label.geometry().bottom()
+        label.setText("Short")
+        assert label.height() < 40
 
 
 class TestWaitingForOmero:

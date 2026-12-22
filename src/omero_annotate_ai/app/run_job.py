@@ -87,6 +87,8 @@ class RunJob(Background):
         self.target = run.target
         self.waiting = ""  # why nothing happens now
         self.trouble = ""  # why it stopped by itself
+        self.last: Item | None = None
+        """The image the model labelled last, to show it without reading it again."""
         self._loaded: deque[Item] = deque()
         self._outlined: deque[tuple[Item, BaseException | None]] = deque()
         self._on_io = False
@@ -218,6 +220,7 @@ class RunJob(Background):
 
     def _saved(self, item: Item) -> None:
         self._outlined.popleft()
+        self.last = item
         self.one_done()
 
     def _given_back(self) -> None:

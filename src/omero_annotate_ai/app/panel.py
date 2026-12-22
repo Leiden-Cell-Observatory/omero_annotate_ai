@@ -354,14 +354,15 @@ class Panel(QWidget):
         self.say("Opening the training set")
         events: list[Event] = []
 
-        def open_it() -> tuple[TrainingSet, bool]:
+        def open_it() -> tuple[TrainingSet, TrainingSet | None]:
             enter_group_of(conn, ref)
             ts = TrainingSet.open(ref, conn, home=home, events=events.append)
             ts.events = log_events
-            by_model = outlined_in(ts.config) is not None
-            return (open_first(ts) if by_model else ts), by_model
+            if outlined_in(ts.config) is None:
+                return ts, None
+            return open_first(ts), ts
 
-        def opened(result: tuple[TrainingSet, bool]) -> None:
+        def opened(result: tuple[TrainingSet, TrainingSet | None]) -> None:
             ts, by_model = result
             self._opening = False
             if self.conn is not conn and needs_omero(ts.config):  # logged out since
@@ -372,9 +373,10 @@ class Panel(QWidget):
                 return
             self.say(*left_over(events, ts))
             self.use_set(ts)
-            if by_model:
+            if by_model is not None:
                 from .step_run import RunStep
 
+                self.all_images = by_model
                 self.show_step("run", RunStep(self, go_on=go_on))
             else:
                 self.go_to("label")

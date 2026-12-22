@@ -85,13 +85,18 @@ class _Wrapped(QLabel):
     def _fit(self) -> None:
         if self.text() and self.width() < 100:  # not laid out yet
             return
-        height = self.heightForWidth(self.width()) if self.text() else 0
-        if height != self.minimumHeight():
-            self.setMinimumHeight(height)
+        self.setMinimumHeight(0)  # or a shorter text would stay as high as this one
+        if self.text():
+            self.setMinimumHeight(self.heightForWidth(self.width()))
 
     def setText(self, text: str) -> None:  # noqa: N802
         super().setText(text)
         self._fit()
+        # It grows at once, the widgets below it move only when Qt lays them out again:
+        # until then they would cover its last lines.
+        parent = self.parentWidget()
+        if parent is not None and (layout := parent.layout()) is not None:
+            layout.activate()
 
     def resizeEvent(self, event: Any) -> None:  # noqa: N802
         super().resizeEvent(event)
