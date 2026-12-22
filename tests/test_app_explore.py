@@ -61,6 +61,7 @@ from omero_annotate_ai.app.explore_reader import Reader  # noqa: E402
 from omero_annotate_ai.app.models import ModelWorkers  # noqa: E402
 from omero_annotate_ai.app.overview import Facts, read  # noqa: E402
 from omero_annotate_ai.app.population import NotMeasurable  # noqa: E402
+from omero_annotate_ai.app.run_model import far_more  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
@@ -371,6 +372,23 @@ class TestStandOut:
         assert stand_out(entries, WELL + "Drug", counts) == {
             "DMSO0": "Others here about 41"
         }
+
+    def test_a_run_and_explore_name_the_same_images(self):
+        numbers = [100, 101, 99, 100, 102, 98, 160, 40]
+        entries = [entry(str(i), n) for i, n in enumerate(numbers)]
+        counts = dict(enumerate(numbers))
+        found = stand_out(entries, "", {str(i): n for i, n in counts.items()})
+        assert found == {"6": "Others about 100", "7": "Others about 100"}
+        assert far_more([e.row for e in entries], "") == ["6"]
+
+    def test_a_small_group_is_compared_with_all(self):
+        drugs = {str(i): "DMSO" for i in range(6)} | {"6": "Taxol"}
+        entries = [
+            entry(name, 20 + 70 * (drug == "Taxol"), well_metadata={"Drug": drug})
+            for name, drug in drugs.items()
+        ]
+        counts = {e.id: e.row.n_objects for e in entries}
+        assert stand_out(entries, WELL + "Drug", counts) == {"6": "Others about 20"}
 
     def test_few_images_say_nothing(self):
         counts = {"a": 1, "b": 50, "c": 50, "d": 50}

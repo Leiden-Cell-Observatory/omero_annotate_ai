@@ -5,7 +5,7 @@ which one, which a filter keeps, how they are grouped, and which ones stand out.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -338,25 +338,50 @@ def others(grouped: bool) -> str:
     return "Others here" if grouped else "Others"
 
 
+def unusual_counts(
+    counts: Mapping[str, int], group_of: Mapping[str, str]
+) -> dict[str, tuple[float, bool]]:
+    """Of the images with far fewer or more objects than others in their group: what is
+    usual there, and whether that is said of the group (or of all images, for a group of
+    fewer than :data:`MIN_GROUP`).
+
+    Explore and the page of a run both ask here, so they name the same images. Far is
+    more than 3 usual spreads, and a spread is at least what counting alone gives (the
+    square root of the count). So it follows how much the images of a group differ. A
+    fixed factor, such as twice the median, does not: it misses an image with half as
+    many again among very even ones.
+    """
+    groups: dict[str, list[str]] = {}
+    for key in counts:
+        groups.setdefault(group_of[key], []).append(key)
+    found: dict[str, tuple[float, bool]] = {}
+    for members in groups.values():
+        enough = len(members) >= MIN_GROUP
+        peers = members if enough else list(counts)
+        if len(peers) < MIN_GROUP:
+            continue
+        reference = np.array([counts[key] for key in peers], float)
+        least = max(float(np.median(reference)) ** 0.5, 1.0)
+        n = np.array([counts[key] for key in members], float)
+        distance, usual = far(n, reference, least)
+        for key, off in zip(members, distance, strict=True):
+            if off > 3:
+                found[key] = usual, enough
+    return found
+
+
 def stand_out(
     entries: Iterable[Entry], by: str, counts: dict[str, int]
 ) -> dict[str, str]:
-    """``{id: why}`` of the images with far fewer or more objects than is usual among
-    the other outlined images of their group: more than 3 usual spreads, which are at
-    least what counting alone gives (the square root of the count)."""
-    groups: dict[str, list[Entry]] = {}
-    for entry in entries:
-        if entry.state == DONE and entry.id in counts:
-            groups.setdefault(entry.value(by), []).append(entry)
-    found: dict[str, str] = {}
-    for members in groups.values():
-        if len(members) < MIN_GROUP:
-            continue
-        n = np.array([counts[e.id] for e in members], float)
-        distance, usual = far(n, n, max(float(np.median(n)) ** 0.5, 1.0))
-        for entry in np.array(members, object)[distance > 3]:
-            found[entry.id] = f"{others(bool(by))} about {usual:.0f}"
-    return found
+    """``{id: why}`` of the outlined images :func:`unusual_counts` names."""
+    group_of = {
+        e.id: e.value(by) for e in entries if e.state == DONE and e.id in counts
+    }
+    unusual = unusual_counts({key: counts[key] for key in group_of}, group_of)
+    return {
+        key: f"{others(bool(by) and grouped)} about {usual:.0f}"
+        for key, (usual, grouped) in unusual.items()
+    }
 
 
 def tally(entries: Sequence[Entry], counts: dict[str, int]) -> str:

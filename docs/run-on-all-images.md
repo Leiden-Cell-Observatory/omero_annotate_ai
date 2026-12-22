@@ -40,8 +40,9 @@ and stays open; after three failures in a row the run stops.
 ## After the run: what to look at first
 
 - **No objects found.** An empty well, an image out of focus, or a model that failed.
-- **Far more objects than others with the same condition.** At least twice the median, and more
-  than the images of that condition usually differ. Often dirt or background taken for objects.
+- **Far more objects than others with the same condition.** More than the images of
+  that condition usually differ, by the rule *Explore* also uses for images that stand out. Often dirt or
+  background taken for objects.
 - **A condition where the model did worst on the test images.** Shown only when chance hardly
   explains the gap. Fewer or more objects there may be the model, not your treatment. The numbers
   stand above the table with the counts for as long as outlines of that condition are not checked

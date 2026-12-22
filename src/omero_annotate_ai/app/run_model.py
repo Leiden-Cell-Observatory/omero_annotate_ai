@@ -61,6 +61,7 @@ from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs
+from .explore_data import unusual_counts
 from .models import PARAMS, ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
@@ -751,30 +752,12 @@ class Group:
     ids: tuple[str, ...]
 
 
-ENOUGH = 5
-"""Images a condition needs before one of them can stand out from the others."""
-
-
 def far_more(rows: Sequence[Row], key: str) -> list[str]:
-    """Images with far more objects than the others of their condition: twice the
-    median at least, and beyond what the condition spreads by itself. In a condition
-    with few images they are compared with all of them."""
-    groups: dict[str, list[Row]] = {}
-    counted = [r for r in rows if r.n_objects is not None]
-    for row in counted:
-        groups.setdefault(condition(row, key), []).append(row)
-    found: list[str] = []
-    for group in groups.values():
-        others = [
-            r.n_objects or 0 for r in (group if len(group) >= ENOUGH else counted)
-        ]
-        if len(others) < ENOUGH:
-            continue
-        middle = statistics.median(others)
-        spread = 1.4826 * statistics.median(abs(n - middle) for n in others)
-        limit = max(2 * middle, middle + 3 * max(spread, math.sqrt(max(middle, 1))))
-        found += [r.annotation_id for r in group if (r.n_objects or 0) > limit]
-    return found
+    """Images with far more objects than the others of their condition (see
+    :func:`~.explore_data.unusual_counts`)."""
+    counts = {r.annotation_id: r.n_objects for r in rows if r.n_objects is not None}
+    unusual = unusual_counts(counts, {r.annotation_id: condition(r, key) for r in rows})
+    return [name for name, (usual, _) in unusual.items() if counts[name] > usual]
 
 
 def drawn_by_model(rows: Sequence[Row], config: AnnotationConfig) -> list[Row]:
