@@ -6,7 +6,6 @@ from omero_annotate_ai.forms import (
     NewSetForm,
     Planes,
     channel_rows,
-    default_counts,
     matches_search,
     move_label,
     well_condition_keys,
@@ -85,25 +84,6 @@ class TestNewSetForm:
     def test_a_bad_field_is_named(self, form, message):
         with pytest.raises(ValueError, match=message):
             form.to_config()
-
-
-@pytest.mark.unit
-class TestDefaultCounts:
-    @pytest.mark.parametrize(
-        ("n_images", "counts"),
-        [
-            (384, (20, 5, 5)),
-            (30, (20, 5, 5)),
-            (29, (19, 5, 5)),
-            (12, (8, 2, 2)),
-            (3, (1, 1, 1)),
-            (2, (1, 0, 1)),
-            (1, (1, 0, 0)),
-            (0, (0, 0, 0)),
-        ],
-    )
-    def test_counts_fit_the_images(self, n_images, counts):
-        assert tuple(default_counts(n_images).values()) == counts
 
 
 @pytest.mark.unit

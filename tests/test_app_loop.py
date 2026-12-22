@@ -430,15 +430,6 @@ class TestGoingBack:
         user.wait_saved()
         assert np.array_equal(net.saved(user.ts, unit), labels)
 
-    def test_what_was_drawn_but_not_accepted_comes_back(self, user, net):
-        user.accept()
-        here, drawn = user.wait_for_image().annotation_id, user.draw()
-        user.loop.previous(drawn)
-        user.loop.skip()  # forward again; the accepted image stays as it is
-        assert user.now.annotation_id == here
-        assert np.array_equal(user.now.labels, drawn)
-        assert user.loop.n_unsaved <= 1  # a draft is not saved
-
     def test_going_back_keeps_the_image_from_colleagues_again(self, user, net):
         unit, _ = user.accept()
         user.wait_saved()
@@ -455,7 +446,7 @@ class TestGoingBack:
         table.loc[at, ["claimed_by", "claimed_at"]] = ["9@ben/other", claims.now()]
         user.loop.previous()
         user.wait_until(lambda: bool(user.problems))
-        assert "Somebody else is changing the outlines" in user.problems[0]
+        assert "Somebody else is changing the labels" in user.problems[0]
 
     def test_previous_on_the_first_image_stays(self, user):
         shown = user.now
@@ -500,12 +491,11 @@ class TestSkipAndExclude:
         user.loop.close()
 
     def test_previous_goes_back_to_a_skipped_image(self, user, net):
-        skipped, drawn = user.now.annotation_id, user.draw()
-        user.loop.skip(drawn)
+        skipped = user.now.annotation_id
+        user.loop.skip()
         user.wait_for_image()
         user.loop.previous()
         assert user.now.annotation_id == skipped
-        assert np.array_equal(user.now.labels, drawn)
         unit, labels = user.accept()
         user.wait_saved()
         assert np.array_equal(net.saved(user.ts, unit), labels)
@@ -531,7 +521,7 @@ class TestSkipAndExclude:
         unit, labels = user.accept()
         user.loop.previous()
         user.loop.exclude()
-        assert "cannot be left out" in user.problems[-1]
+        assert "cannot be excluded" in user.problems[-1]
         assert user.now.annotation_id == unit
         user.wait_saved()
         assert np.array_equal(net.saved(user.ts, unit), labels)
@@ -1133,7 +1123,7 @@ class TestReview:
 
     def test_reviewed_images_cannot_be_left_out(self, reviewer):
         reviewer.loop.exclude()
-        assert "cannot be left out" in reviewer.problems[0]
+        assert "cannot be excluded" in reviewer.problems[0]
 
 
 class TestClosing:
@@ -1238,9 +1228,7 @@ class TestAnyOrder:
             )
             shown = user.now
             if action == "back":
-                user.loop.previous(
-                    user.draw() if shown and rng.random() < 0.3 else None
-                )
+                user.loop.previous()
             elif action == "net":
                 net.online = False
             elif action == "colleague" and colleagues:

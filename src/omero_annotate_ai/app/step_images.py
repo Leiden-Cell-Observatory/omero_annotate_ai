@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import Qt
@@ -197,7 +197,7 @@ class ImagesStep(Step):
             self.panel.log_in(self.new_set)
             return
         self._close_form()
-        self.form = form = NewSet(self.panel)
+        self.form = form = NewSet(self.panel, [entry.name for entry in self.entries])
         form.cancelled.connect(self._back_to_list)
         form.created.connect(self._made)
         for widget in self._widgets:
@@ -223,10 +223,6 @@ class ImagesStep(Step):
             form.deleteLater()
 
     # --- what the panel asks -------------------------------------------------------------
-
-    def leave_to(self, go: Callable[[], None]) -> None:
-        if self.form is None or not self.form.making:
-            go()
 
     def connection_changed(self) -> None:
         if self.form is not None:  # its images are of another user

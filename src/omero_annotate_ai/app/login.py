@@ -104,8 +104,8 @@ class LoginDialog(QDialog):
         self._changed: certificates.CertificateChanged | None = None
 
         form = QFormLayout()
-        form.addRow("Server", self.server)
-        form.addRow("Address", self.host)
+        form.addRow("Server used before", self.server)
+        form.addRow("Server address", self.host)
         form.addRow("User", self.user)
         form.addRow("Password", self.password)
         form.addRow("", self.remember)

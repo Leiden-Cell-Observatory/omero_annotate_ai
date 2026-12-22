@@ -19,7 +19,6 @@ import uuid
 import warnings
 from collections.abc import (
     Callable,
-    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -2390,15 +2389,6 @@ class TrainingSet:
             record.note = note
         self.save_config()
         self.publish_config()
-        self.history.publish()
-
-    def save_checked(self, keys: Collection[str]) -> None:
-        """Record that a person looked at the outlines of these units and left them as
-        they are, and share it on OMERO."""
-        self._writing()
-        self.history.check(keys)
-        if not self.is_local:
-            self.ensure_connected()
         self.history.publish()
 
     @_in_turn

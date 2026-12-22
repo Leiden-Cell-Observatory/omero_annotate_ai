@@ -31,6 +31,9 @@ if TYPE_CHECKING:
 
 FOUND, MISSED, EXTRA = "Found", "Missed", "Extra"
 
+MORE = 6
+"""Images added to a training set in which all are labelled."""
+
 
 class TrainStep(Step):
     told = Signal(str, int, int)
@@ -149,10 +152,10 @@ class TrainStep(Step):
         parts.fill(self.label, bool(facts.problem))
 
     def _show_before(self, facts: Facts) -> None:
-        labelled = count(facts.learn, "labelled image")
+        labelled = count(facts.learn + facts.check, "labelled image")
         self.about.setText(
-            f"Cellpose 4 learns from {labelled}, and is then tested on {facts.test} that "
-            "it has not seen."
+            f"Cellpose 4 is trained with {labelled}, and then tested on {facts.test} "
+            "that it has not seen."
         )
         said = [facts.problem or facts.warning]
         if not facts.installed:
@@ -181,7 +184,7 @@ class TrainStep(Step):
         self.note.setVisible(bool(self.note.text()))
         self.attach.setVisible(lost and self.ts.may_write)
         self.run_all.setEnabled(advice.usable)
-        self.more.setVisible(bool(advice.label) and self.ts.may_write)
+        self.more.setVisible(self.ts.may_write)
         self._more = advice.label
         rows = {r.annotation_id: r for r in facts.rows}
         wrong = {m.annotation_id: m for m in training.mistakes_of(info)}
@@ -218,7 +221,38 @@ class TrainStep(Step):
             self.panel.label(self.facts.label, back="train")
 
     def _label_more(self) -> None:
-        self.panel.label(self._more, back="train")
+        """Images that are not labelled yet; after the last one, more of the same
+        plates or datasets."""
+        if self._more:
+            self.panel.label(self._more, back="train")
+            return
+        ts, had = self.ts, {r.annotation_id for r in self.ts.units()}
+
+        def added(number: int) -> None:
+            self.more.setEnabled(True)
+            if self.closed:
+                return
+            if number:
+                new = [
+                    r.annotation_id for r in ts.units() if r.annotation_id not in had
+                ]
+                self.panel.label(new, back="train")
+            else:
+                self.panel.say(
+                    "All images are in this training set already. Correct the labels "
+                    "you have, or make a new training set with more images."
+                )
+
+        def failed(_: BaseException) -> None:
+            self.more.setEnabled(True)
+
+        self.more.setEnabled(False)
+        self.panel.run_io(
+            lambda: ts.extend(train_n=ts.config.training.train_n + MORE),
+            added,
+            "add images to the training set",
+            failed,
+        )
 
     def _add_cellpose(self) -> None:
         dialog = show_models(self.panel)
@@ -431,12 +465,8 @@ class TrainStep(Step):
 
     # --- what the panel asks ------------------------------------------------------------------
 
-    def leave_to(self, go: Callable[[], None]) -> None:
-        if not self.busy or self._may_stop():
-            go()
-
-    def busy_reason(self) -> str:
-        return " ".join(s for s in (self.busy, self._loss()) if s)
+    def may_leave(self) -> bool:
+        return self._may_stop()
 
     def connection_changed(self) -> None:
         """Another user may not see this training set. A training goes on: its model is

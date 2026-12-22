@@ -261,11 +261,6 @@ def run_settings(info: ModelInfo, config: AnnotationConfig) -> dict[str, Any]:
     }
 
 
-def scored_with_settings(info: ModelInfo) -> bool:
-    """Whether the record says which settings the test score was measured with."""
-    return bool(info.record.get("scoring", {}).get("params"))
-
-
 # --- What a run covers ----------------------------------------------------------------
 
 

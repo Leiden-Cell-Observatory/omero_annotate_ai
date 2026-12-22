@@ -1,4 +1,4 @@
-"""The panel that chooses which model proposes objects (no OpenGL needed)."""
+"""The panel that chooses which model finds objects (no OpenGL needed)."""
 
 import json
 from types import SimpleNamespace
@@ -10,7 +10,6 @@ pytest.importorskip("pytestqt")
 
 from qtpy.QtWidgets import QWidget  # noqa: E402
 
-from omero_annotate_ai.app import theme  # noqa: E402
 from omero_annotate_ai.app.model_choice import (  # noqa: E402
     ModelChoice,
     ModelPanel,
@@ -18,6 +17,7 @@ from omero_annotate_ai.app.model_choice import (  # noqa: E402
     remembered,
 )
 from omero_annotate_ai.app.models import PARAMS, defaults  # noqa: E402
+from omero_annotate_ai.app.settings import settings  # noqa: E402
 
 pytestmark = pytest.mark.napari
 
@@ -35,18 +35,18 @@ class TestModelPanel:
     def test_another_model_starts_from_its_defaults(self, qtbot):
         parent = QWidget()
         qtbot.addWidget(parent)
-        choice = ModelChoice("cellpose4", {"diameter": 60.0, "variant": "cpsam"}, True)
+        choice = ModelChoice("cellpose4", {"diameter": 60.0, "variant": "cpsam"})
         panel = ModelPanel(choice, ("cellpose4", "stardist"), parent)
         assert panel.choice() == choice
         panel.model.setCurrentIndex(1)
-        assert panel.choice() == ModelChoice("stardist", {}, True)
+        assert panel.choice() == ModelChoice("stardist", {})
 
 
 class TestRemembered:
     def test_per_set_and_only_while_the_model_is_installed(self, tmp_path):
         ts = SimpleNamespace(bundle_dir=tmp_path / "server" / "7_nuclei")
         other = SimpleNamespace(bundle_dir=tmp_path / "server" / "8_cells")
-        choice = ModelChoice("stardist", {"pmin": 2.0}, True)
+        choice = ModelChoice("stardist", {"pmin": 2.0})
         remember(ts, choice)
         assert remembered(ts, ("cellpose4", "stardist")) == choice
         assert remembered(other, ("cellpose4", "stardist")) == ModelChoice("cellpose4")
@@ -56,7 +56,7 @@ class TestRemembered:
     def test_a_damaged_entry_is_ignored(self, tmp_path):
         ts = SimpleNamespace(bundle_dir=tmp_path / "server" / "7_nuclei")
         remember(ts, ModelChoice("stardist"))
-        store = theme.settings()
+        store = settings()
         (key,) = store.allKeys()
         store.setValue(key, json.dumps({"colour": "blue"}))
         store.sync()

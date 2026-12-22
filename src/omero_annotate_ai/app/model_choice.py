@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from ..trainingset import TrainingSet
 
 LABELS = {
-    "variant": "Network",
+    "variant": "Version",
     "own_model": "Own model",
     "diameter": "Diameter in pixels",
     "flow_threshold": "Flow threshold",

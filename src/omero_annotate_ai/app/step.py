@@ -23,6 +23,8 @@ class Step(QWidget):
     """What is under the name of a step while it is open. The defaults are for a step
     to which it does not matter."""
 
+    first = ""
+    """The annotation ID of the image to show first, in a step with a list of them."""
     job: Any = None
     """The background work this step shows itself: the panel's line about it is hidden."""
 
@@ -72,12 +74,13 @@ class Step(QWidget):
         """Read what it shows; called once it is on screen."""
 
     def busy_reason(self) -> str:
-        """What is lost if the window closes now, in a sentence; empty for nothing."""
+        """What closing the window stops, in a sentence; empty for nothing."""
         return ""
 
-    def leave_to(self, go: Callable[[], None]) -> None:
-        """The user wants to go elsewhere: call ``go``, or ask first."""
-        go()
+    def may_leave(self) -> bool:
+        """The user wants to go elsewhere, or closes the window: ask what is needed
+        first. False to stay."""
+        return True
 
     def connection_changed(self) -> None:
         """Another user or another OMERO group was chosen."""

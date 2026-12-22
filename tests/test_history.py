@@ -168,8 +168,8 @@ class TestEvents:
         ts, _, _ = make(tmp_path, "local")
         annotate(ts)
         unit = ts.rows[0].annotation_id
-        ts.save_checked([unit])
-        ts.save_checked([unit])
+        ts.history.check([unit])
+        ts.history.check([unit])
         assert [e.action for e in ts.history.of(unit)] == ["drawn", "checked"]
         assert ts.history.checked() == {unit}
         correct(ts, 7)
@@ -329,7 +329,7 @@ class TestInterrupted:
         path.write_bytes(whole + whole.splitlines()[1][:30])
         again = TrainingSet.open(ts.bundle_dir, home=ts.home)
         assert told(again) == told(ts)
-        again.save_checked([ts.rows[0].annotation_id])
+        again.history.check([ts.rows[0].annotation_id])
         assert path.read_bytes().startswith(whole)
         reread = TrainingSet.open(ts.bundle_dir, home=ts.home)
         assert [e[0] for e in told(reread)] == ["drawn", "checked"]

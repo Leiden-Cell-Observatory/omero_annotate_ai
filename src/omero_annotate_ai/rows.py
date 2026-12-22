@@ -11,22 +11,19 @@ import json
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass
 from datetime import datetime
-from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
-from . import claims
 from .errors import UnsupportedTableError
 from .planning import ImageIdentity, Unit
 from .sources.uri import omero_uri
 
 if TYPE_CHECKING:
-    from .core.annotation_config import AnnotationConfig, SessionRecord
+    from .core.annotation_config import AnnotationConfig
 
 Category = Literal["training", "validation", "test"]
 SPLIT_CATEGORIES: tuple[Category, ...] = ("training", "validation", "test")
@@ -625,43 +622,6 @@ def split_summary(report: dict[str, Any]) -> str:
 # --- Who did what ---------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
-class Tally:
-    """How far one condition is. ``objects`` is None when they were not counted (a
-    table made before object counts existed)."""
-
-    name: str
-    images: int
-    done: int
-    objects: int | None
-
-
-@dataclass(frozen=True, slots=True)
-class Person:
-    """What one person (or program, see :func:`drawn_by`) did in a set."""
-
-    name: str
-    done: int
-    now: int
-    """Images claimed and still being worked on."""
-    objects: int | None = None
-    stale: int = 0
-    """Images claimed too long ago to count: anybody may take them."""
-    last_active: datetime | None = None
-    now_until: datetime | None = None
-    """When the last of the live claims expires."""
-
-
-@dataclass(frozen=True, slots=True)
-class Since:
-    """What one person did since a moment, and the last note they left."""
-
-    name: str
-    outlined: int
-    corrected: int
-    note: str
-
-
 UNKNOWN = "unknown"
 """Who drew a unit whose session is not in the config."""
 
@@ -678,47 +638,10 @@ def as_moment(text: datetime | str | None) -> datetime | None:
         return None
 
 
-def _objects(rows: Iterable[Row]) -> int | None:
-    """Objects in the outlined ``rows``; None if any of them was never counted."""
-    counts = [r.n_objects for r in rows if r.processed and not r.excluded]
-    return None if None in counts else sum(n for n in counts if n is not None)
-
-
-def condition(row: Row, key: str) -> str:
-    """The value of well key ``key`` (or ``"well"``) for a row, as reports show it."""
-    if not key:
-        return "All images"
-    return (row.well if key == "well" else row.well_metadata.get(key)) or f"no {key}"
-
-
-def by_condition(rows: Sequence[Row], key: str) -> list[Tally]:
-    """Progress per value of a well key, sorted as people count (A2 before A10).
-
-    With an empty ``key`` (a set without wells) everything is one line.
-    """
-    groups: dict[str, list[Row]] = {}
-    for row in rows:
-        groups.setdefault(condition(row, key), []).append(row)
-    return [
-        Tally(name, len(group), sum(r.processed for r in group), _objects(group))
-        for name, group in sorted(groups.items(), key=lambda item: natural(item[0]))
-    ]
-
-
 def natural(name: str) -> list[tuple[int, float, str]]:
     """Sort key that compares the numbers in a name as numbers (B2 before B10)."""
     parts = re.split(r"(\d+(?:\.\d+)?)", name.lower())
     return [(0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts)]
-
-
-def _who(session: SessionRecord) -> str:
-    return session.tool or session.user or UNKNOWN
-
-
-def drawn_by(row: Row, sessions: Sequence[SessionRecord]) -> str:
-    """Who drew (or last changed) a row's outlines: the user of its session, or the
-    program for a session that collected masks made by one."""
-    return next((_who(s) for s in sessions if s.id == row.session), UNKNOWN)
 
 
 def checked_by_person(
@@ -756,106 +679,3 @@ def unchecked(
         for r in rows
         if r.processed and not r.excluded and r.session in tools and not checked(r)
     ]
-
-
-def by_person(
-    rows: Sequence[Row], sessions: Sequence[SessionRecord], claim_hours: float
-) -> list[Person]:
-    """Everybody who did something in the set, or holds images; most images first."""
-    done: dict[str, list[Row]] = {_who(s): [] for s in sessions}
-    held: dict[str, list[Row]] = {}
-    for row in rows:
-        if row.processed:
-            done.setdefault(drawn_by(row, sessions), []).append(row)
-        if row.claimed_by:
-            held.setdefault(claims.user_of(row.claimed_by), []).append(row)
-    people: list[Person] = []
-    for name in dict.fromkeys([*done, *held]):
-        mine, holding = done.get(name, []), held.get(name, [])
-        live = [
-            r
-            for r in holding
-            if claims.is_live(r.claimed_by, r.claimed_at, claim_hours)
-        ]
-        ends = [claims.expires(r.claimed_at, claim_hours) for r in live]
-        moments = [as_moment(r.annotation_updated_at) for r in mine]
-        moments += [as_moment(r.claimed_at) for r in holding]
-        moments += [
-            as_moment(s.ended or s.started) for s in sessions if _who(s) == name
-        ]
-        people.append(
-            Person(
-                name=name,
-                done=len(mine),
-                now=len(live),
-                objects=_objects(mine),
-                stale=len(holding) - len(live),
-                last_active=max((m for m in moments if m), default=None),
-                now_until=max((e for e in ends if e), default=None),
-            )
-        )
-    return sorted(people, key=lambda p: (-p.done, p.name.lower()))
-
-
-def apart(
-    rows: Sequence[Row],
-    sessions: Sequence[SessionRecord],
-    key: str,
-    at_least: int = 3,
-    *,
-    people: bool = False,
-) -> list[tuple[str, str]]:
-    """Pairs of conditions in which nobody outlined images of both; with ``people``,
-    pairs of people who outlined no condition in common.
-
-    Comparing such a pair compares two people as much as two conditions. Those with
-    fewer than ``at_least`` outlined images are left out: too early to tell.
-    """
-    met: dict[str, list[str]] = {}
-    for row in rows:
-        if row.processed and not row.excluded:
-            where, who = condition(row, key), drawn_by(row, sessions)
-            name, other = (who, where) if people else (where, who)
-            met.setdefault(name, []).append(other)
-    enough = {
-        name: set(others) for name, others in met.items() if len(others) >= at_least
-    }
-    return [(a, b) for a, b in combinations(enough, 2) if not enough[a] & enough[b]]
-
-
-def last_visit(sessions: Sequence[SessionRecord], user: str | None) -> datetime | None:
-    """When ``user`` last worked on the set; None if they never did."""
-    mine = [as_moment(s.ended or s.started) for s in sessions if s.user == user]
-    return max((m for m in mine if m), default=None)
-
-
-def since(
-    rows: Sequence[Row],
-    sessions: Sequence[SessionRecord],
-    user: str | None,
-    moment: datetime,
-) -> list[Since]:
-    """What everybody but ``user`` did after ``moment``, with their newest note."""
-    found: list[Since] = []
-    others = [s for s in sessions if s.user != user]
-    for name in dict.fromkeys(_who(s) for s in others):
-        theirs = [s for s in others if _who(s) == name]
-        kinds = {s.id: s.kind for s in theirs}
-        new = [
-            kinds[r.session]
-            for r in rows
-            if r.session in kinds
-            and r.processed
-            and (as_moment(r.annotation_updated_at) or moment) > moment
-        ]
-        notes = [
-            s.note
-            for s in theirs
-            if s.note and (as_moment(s.ended or s.started) or moment) > moment
-        ]
-        entry = Since(
-            name, new.count("annotate"), new.count("review"), notes[-1] if notes else ""
-        )
-        if new or entry.note:
-            found.append(entry)
-    return found

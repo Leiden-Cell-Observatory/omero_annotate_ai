@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 from napari.layers import Image, Labels
+from qtpy.QtCore import QTimer
 from skimage.measure import label as connected
 from skimage.measure import regionprops
 
@@ -33,6 +34,8 @@ class Viewer:
         self.napari = viewer
         self.labels: Labels | None = None
         """The labels of the image shown."""
+        self._removing = False
+        viewer.layers.events.removed.connect(self._put_back)
 
     def show(
         self,
@@ -57,7 +60,7 @@ class Viewer:
         for layer in list(self.napari.layers):
             ours = layer.metadata.get("omero_annotate")
             if ours and layer.name not in (*wanted, *extra, *mine):
-                self.napari.layers.remove(layer)
+                self._remove(layer)
         for name, plane in reversed(wanted.items()):  # the labelled channel on top
             colormap = channel[1] if name == channel[0] else (colormaps or {}).get(name)
             self._show_channel(name, plane, colormap, shown=name == channel[0])
@@ -75,8 +78,28 @@ class Viewer:
         """No image."""
         for layer in list(self.napari.layers):
             if layer.metadata.get("omero_annotate"):
-                self.napari.layers.remove(layer)
+                self._remove(layer)
         self.labels = None
+
+    def _remove(self, layer: Any) -> None:
+        self._removing = True
+        try:
+            self.napari.layers.remove(layer)
+        finally:
+            self._removing = False
+
+    def _put_back(self, event: Any) -> None:
+        """The layers of the image stay when the user throws one away: labels drawn in a
+        layer that is not on screen would be saved all the same."""
+        layer, index = event.value, event.index
+        if self._removing or not layer.metadata.get("omero_annotate"):
+            return
+
+        def put_back() -> None:
+            if layer not in self.napari.layers and self._ours(layer.name) is None:
+                self.napari.layers.insert(index, layer)
+
+        QTimer.singleShot(0, put_back)
 
     def _ours(self, name: str) -> Any:
         found = (x for x in self.napari.layers if x.name == name)
@@ -103,9 +126,12 @@ class Viewer:
             )
         else:
             layer.data = plane
+            if layer.contrast_limits != layer.metadata["contrast"]:
+                return  # the user has set it: that stays, as opacity and colour do
         low, high = np.percentile(plane[::4, ::4], (0.1, 99.9))
         layer.reset_contrast_limits_range()
         layer.contrast_limits = float(low), float(max(high, low + 1))
+        layer.metadata["contrast"] = layer.contrast_limits
 
     def _show_labels(self, name: str, data: np.ndarray, colour: str = "") -> Labels:
         layer = self._ours(name)
@@ -118,6 +144,7 @@ class Viewer:
         else:
             layer.data = data
             layer._reset_history()  # noqa: SLF001 - undo must not reach the image before
+            layer._overlays["polygon"].points = []  # noqa: SLF001
         layer.selected_label = 1
         return layer
 
@@ -167,6 +194,18 @@ def add_found(layer: Labels, found: np.ndarray) -> list[int]:
     if keep.size:
         layer.data_setitem(index, new[free[index]])
     return new[keep].tolist()
+
+
+def finish_polygon(layer: Labels) -> None:
+    """Paint the polygon that is being drawn, if there is one."""
+    polygon = layer._overlays["polygon"]  # noqa: SLF001
+    polygon.points = polygon.points[:-1]  # the last one is where the mouse is
+    polygon.add_polygon_to_labels(layer)
+
+
+def new_label(layer: Labels) -> None:
+    """What is drawn next is another object."""
+    layer.selected_label = int(np.asarray(layer.data).max()) + 1
 
 
 def remove_label(layer: Labels, number: int) -> None:

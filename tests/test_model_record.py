@@ -111,7 +111,6 @@ class TestDescribeModel:
         _, info = described(tmp_path)
         assert info.trained_on == 2
         assert info.score == {"images": 2, "truth": 5, "matched": 3, "extra": 1}
-        assert info.score_half is None
         tested = [i["score"] for i in info.record["images"] if "score" in i]
         assert sorted(s["matched"] for s in tested) == [1, 2]
 
@@ -212,8 +211,6 @@ class TestModelInfo:
             {"created": None},
             {"score": {"images": 1}},
             {"score": {"images": 1, "truth": "9", "matched": 1, "extra": 0}},
-            {"score_half": [1]},
-            {"score_half": {}},
             {"score": {"images": 1, "truth": 2, "matched": -1, "extra": 0}},
             {"record": []},
         ],
@@ -274,7 +271,7 @@ def tested_on(*images: tuple[dict[str, str], Score]) -> ModelInfo:
             for conditions, score in images
         ]
     }
-    return ModelInfo("m", None, "", 1, {}, None, "", record)
+    return ModelInfo("m", None, "", 1, {}, "", record)
 
 
 class TestWeakestCondition:

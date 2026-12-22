@@ -1,9 +1,10 @@
-"""The app's pages in tests: laid out at small sizes and with large letters, to find what
+"""The app's dialogs in tests: laid out at small sizes and with large letters, to find what
 is cut off; and waiting for the work in the background."""
 
 from contextlib import contextmanager
 
 from qtpy.QtCore import QPoint, QRect, Qt
+from qtpy.QtGui import QFont
 from qtpy.QtWidgets import (
     QAbstractButton,
     QAbstractScrollArea,
@@ -12,23 +13,22 @@ from qtpy.QtWidgets import (
     QLineEdit,
 )
 
-from omero_annotate_ai.app import theme
-
 SIZES = [(1024, 700, 14), (1240, 800, 21)]
 """Width, height and letter size: a small laptop, and letters at 150%."""
 
 
 @contextmanager
 def letters(size):
-    """The app's theme with letters of ``size`` pixels."""
-    app, usual = QApplication.instance(), theme.FONT_SIZE_PX
-    theme.FONT_SIZE_PX = size
-    theme.apply(app)
+    """Letters of ``size`` pixels."""
+    app = QApplication.instance()
+    usual = app.font()
+    font = QFont(usual)
+    font.setPixelSize(size)
+    app.setFont(font)
     try:
         yield
     finally:
-        theme.FONT_SIZE_PX = usual
-        theme.apply(app)
+        app.setFont(usual)
 
 
 def cut_off(window) -> list[str]:

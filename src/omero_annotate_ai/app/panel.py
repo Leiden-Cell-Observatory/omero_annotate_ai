@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import time
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
@@ -175,6 +175,9 @@ class Panel(QWidget):
         self._end = layout.count()
         layout.addStretch(1)
         self.message = MessageLine()
+        policy = self.message.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)  # or the buttons move when it comes
+        self.message.setSizePolicy(policy)
         self.job_line = JobLine()
         layout.addWidget(self.job_line)
         layout.addWidget(self.message)
@@ -237,18 +240,12 @@ class Panel(QWidget):
 
     def _step_clicked(self, name: str) -> None:
         self.buttons[name].setChecked(name == self.at)  # the step may not be left
-        if name != self.at:
-            self.leave_to(lambda: self.go_to(name))
+        if name != self.at and (self.step is None or self.step.may_leave()):
+            self.go_to(name)
 
-    def leave_to(self, go: Callable[[], None]) -> None:
-        """Go elsewhere, unless the open step has something to ask first."""
-        if self.step is None:
-            go()
-        else:
-            self.step.leave_to(go)
-
-    def go_to(self, name: str) -> None:
-        """Another step of the training set that is open."""
+    def go_to(self, name: str, first: str = "") -> None:
+        """Another step of the training set that is open; ``first``: the annotation ID
+        of the image to show there."""
         from .step_export import ExportStep
         from .step_images import ImagesStep
         from .step_label import LabelStep
@@ -263,7 +260,9 @@ class Panel(QWidget):
             "export": ExportStep,
         }
         self.viewer.clear()
-        self.show_step(name, kinds[name](self))
+        step = kinds[name](self)
+        step.first = first
+        self.show_step(name, step)
 
     def label(
         self, ids: Sequence[str], *, of: Any = None, back: str = "", check: bool = False
@@ -297,13 +296,20 @@ class Panel(QWidget):
                 self.states[name].setText("")
         self.show_counts()
 
-    def show_counts(self) -> None:
-        """How far the training set is, beside the first two steps."""
+    def show_counts(
+        self, saved: Collection[str] = (), excluded: Collection[str] = ()
+    ) -> None:
+        """How far the training set is, beside the first two steps. ``saved`` and
+        ``excluded``: a moment ago, before the table says so."""
         if self.ts is not None:
             units = self.ts.units()
             self.states["images"].setText(count(len(units), "image"))
-            done = sum(r.processed for r in units)
-            self.states["label"].setText(f"{done:,} of {len(units):,}")
+            done = {r.annotation_id for r in units if r.processed}.union(saved)
+            out = {r.annotation_id for r in units if r.excluded}.union(excluded)
+            out.difference_update(saved)
+            self.states["label"].setText(
+                f"{len(done - out):,} of {len(units) - len(out):,}"
+            )
 
     def open_set(self, ref: Ref, *, go_on: bool = False) -> None:
         """Open a training set, repairing what an interrupted run left, at the step that
@@ -520,7 +526,9 @@ class Panel(QWidget):
         return super().eventFilter(watched, event)
 
     def may_close(self) -> bool:
-        """Ask, if closing now loses something."""
+        """Ask, if closing now loses or stops something."""
+        if self.step is not None and not self._closing and not self.step.may_leave():
+            return False
         reasons = [self.step.busy_reason()] if self.step is not None else []
         if self.job is not None:
             reasons.append(self.job.closing_words())

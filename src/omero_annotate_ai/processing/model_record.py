@@ -50,9 +50,8 @@ class ModelInfo:
     """A model trained on a training set.
 
     ``score`` counts objects on the test images: ``images``, ``truth`` (outlined by a
-    person), ``matched`` (found) and ``extra`` (found, but not there); ``score_half``
-    is the same for a model trained on half of the images. ``record`` holds the rest,
-    see :func:`describe_model`. ``file_id`` is the model's file on OMERO.
+    person), ``matched`` (found) and ``extra`` (found, but not there).
+    ``record`` holds the rest, see :func:`describe_model`. ``file_id`` is the model's file on OMERO.
     """
 
     name: str
@@ -60,7 +59,6 @@ class ModelInfo:
     created: str
     trained_on: int
     score: dict[str, int]
-    score_half: dict[str, int] | None
     digest: str
     record: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
@@ -93,11 +91,9 @@ class ModelInfo:
             if not re.fullmatch("[0-9a-f]{64}", info.digest):
                 raise ValueError(f"Not a SHA-256 digest: {info.digest!r}")
             datetime.fromisoformat(info.created)
-            half = info.score if info.score_half is None else info.score_half
-            for score in (info.score, half):
-                counts = [score[key] for key in _COUNTED]
-                if not all(type(n) is int and 0 <= n < 2**31 for n in counts):
-                    raise ValueError(f"Not a score: {score!r}")
+            counts = [info.score[key] for key in _COUNTED]
+            if not all(type(n) is int and 0 <= n < 2**31 for n in counts):
+                raise ValueError(f"Not a score: {info.score!r}")
             kinds = (info.name, str), (info.trained_on, int), (info.record, dict)
             if not all(isinstance(value, kind) for value, kind in kinds):
                 raise ValueError("Not a model record: name, trained_on or record")
@@ -127,7 +123,6 @@ def describe_model(
     export_dir: Path,
     result: Mapping[str, Any],
     scores: Mapping[str, Score],
-    scores_half: Mapping[str, Score] | None = None,
     *,
     scores_untrained: Mapping[str, Score] | None = None,
     scores_learned: Mapping[str, Score] | None = None,
@@ -144,7 +139,6 @@ def describe_model(
         export_dir: The folder trained on, as ``export_training_set`` wrote it.
         result: The content of ``training_result.json``.
         scores: The model's score on each test image, by annotation ID.
-        scores_half: The same for a model trained on half of the images.
         scores_untrained: The same for the model the training started from.
         scores_learned: The model's score on some images it learned from.
         scored_with: The settings all of them were run with on the test images.
@@ -175,7 +169,6 @@ def describe_model(
         created=datetime.now(UTC).isoformat(timespec="seconds"),
         trained_on=sum(i["split"] == "training" and i["used"] for i in images),
         score=total(scores),
-        score_half=_total_if(scores_half),
         digest=file_sha256(Path(result["model_path"])),
         record=without_paths(
             {
@@ -317,7 +310,7 @@ def outdated(info: ModelInfo, rows: Iterable[Row]) -> str:
         text.format(count(number, "image"))
         for text, number in (
             ("{} added", new),
-            ("outlines changed in {}", len(changed & learned)),
+            ("labels changed in {}", len(changed & learned)),
             ("{} left out", len(learned - now.keys())),
         )
         if number

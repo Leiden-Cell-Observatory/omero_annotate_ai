@@ -30,7 +30,6 @@ from ..forms import (
     NewSetForm,
     Planes,
     channel_rows,
-    default_counts,
     well_condition_keys,
 )
 from ..napari_plugin._wizard import ContainerBrowser, combo
@@ -46,7 +45,7 @@ from ..sources import read_unit
 from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..trainingset import TrainingSet, _well_name
-from ..words import count
+from ..words import are, count
 from . import parts
 from .account import switch_group
 from .labels import wrapped
@@ -62,6 +61,11 @@ PROJECTIONS: tuple[tuple[Projection, str], ...] = (
     ("max", "Maximum projection"),
     ("min", "Minimum projection"),
 )
+FEWEST = 7
+"""Images a model can be trained with: five to learn from, one to check the training and
+one to test the model (see :func:`share_out` and :data:`.training.LEAST_TRAINING`)."""
+USUAL = 18
+"""Images to label to start with: a few hours' work. Step 3 can add more."""
 BATCH_SIZE = 3
 """Images the app asks for at a time, so that colleagues find open images too."""
 _TRANSMITTED = re.compile(
@@ -250,9 +254,10 @@ class NewSet(QWidget):
     created = Signal(object)
     cancelled = Signal()
 
-    def __init__(self, panel: Panel) -> None:
+    def __init__(self, panel: Panel, taken: Collection[str] = ()) -> None:
+        """``taken``: names of the training sets there are."""
         super().__init__()
-        self.panel = panel
+        self.panel, self._taken = panel, taken
         self.found: Found | None = None
         self._making = self._closed = False
         self._counts_changed = self._projection_chosen = False
@@ -362,8 +367,12 @@ class NewSet(QWidget):
         self.channel.addItems(found.channels)
         self.timepoint.setMaximum(found.size_t - 1)
         if self.name.text() in ("", self._given_name):
-            self._given_name = found.name
-            self.name.setText(found.name)
+            name, number = found.name, 1
+            while name in self._taken:
+                number += 1
+                name = f"{found.name} {number}"
+            self._given_name = name
+            self.name.setText(name)
         self.found = found
         self._channel_changed()
 
@@ -392,9 +401,9 @@ class NewSet(QWidget):
     def _images_changed(self) -> None:
         number = len(self.images())
         self.number.blockSignals(True)
-        self.number.setRange(1, max(1, number))
+        self.number.setRange(min(FEWEST, number), number)
         if not self._counts_changed:
-            self.number.setValue(sum(default_counts(number).values()))
+            self.number.setValue(min(USUAL, number))
         self.number.blockSignals(False)
         self._show_words()
 
@@ -414,23 +423,28 @@ class NewSet(QWidget):
 
     def _show_words(self) -> None:
         found, images = self.found, self.images()
-        self.make.setEnabled(bool(images) and not self._making)
+        self.make.setEnabled(len(images) >= FEWEST and not self._making)
         if found is None:
             return
         if not images:
             self.note.setText("There are no images here with that channel.")
             return
+        if len(images) < FEWEST:
+            self.note.setText(
+                f"Only {are(len(images), 'image')} here, and training a model needs at "
+                f"least {FEWEST}. Pick more plates or datasets with Ctrl-click."
+            )
+            return
         counts = self._counts()
-        test = counts["validation"] + counts["test"]
         keys = self._spread_over()
         spread = ""
         if keys:
-            over = "the wells" if keys == ["well"] else keys[0]
-            spread = f", spread over {over}"
+            over = "well" if keys == ["well"] else keys[0]
+            spread = f", some of each {over}"
         text = (
             f"{self.number.value():,} of {count(len(images), 'image')}, picked at "
-            f"random{spread}. {counts['training']} to train on, {test} to test the "
-            "model."
+            f"random{spread}. {self.number.value() - counts['test']} to train the "
+            f"model with, {counts['test']} to test it."
         )
         if found.channels_vary:
             text += " Not all images have the same channels: check the image."
@@ -531,10 +545,6 @@ class NewSet(QWidget):
         for widget in (self.browser, self.channel, self.number, self.name, self.cancel):
             widget.setEnabled(not on)
         self.make.setEnabled(not on)
-
-    @property
-    def making(self) -> bool:
-        return self._making
 
 
 def share_out(number: int) -> dict[str, int]:

@@ -24,7 +24,6 @@ from omero_annotate_ai.errors import TableWriteError
 from omero_annotate_ai.events import ReconcileAction
 from omero_annotate_ai.history import in_words
 from omero_annotate_ai.reconcile import Record, decide
-from omero_annotate_ai.rows import drawn_by
 from omero_annotate_ai.session import NEEDS_REVIEW
 from omero_annotate_ai.trainingset import TrainingSet
 from tests.fakes import (
@@ -47,6 +46,11 @@ EXCLUDED = Record(processed=True, label_id=None, roi_id=None, excluded=True, ses
 ACCEPTED_AFTER = Record(processed=True, label_id=None, roi_id=None, session=2)
 UPLOADED_AFTER = Record(processed=True, label_id=5, roi_id=None, session=2)
 UPLOADED_BEFORE = Record(processed=True, label_id=5, roi_id=None, session=1)
+
+
+def drawn_by(ts, row) -> str:
+    """The person of the session that drew a row."""
+    return next(s.user for s in ts.config.sessions if s.id == row.session)
 
 
 @pytest.mark.unit
@@ -489,7 +493,7 @@ class TestAcceptedHere:
         ben = reopen(ts, source, omero, user="ben")
 
         row = next(r for r in ben.rows if r.annotation_id == first)
-        assert drawn_by(row, ben.config.sessions) == "anna"
+        assert drawn_by(ben, row) == "anna"
         (event,) = ben.history.of(first)
         assert (event.who, event.made_with) == ("anna", "cellpose4:cpsam_v2")
         assert (omero.labels[row.label_id].pixels == 7).all()
@@ -512,7 +516,7 @@ class TestAcceptedHere:
         assert ben.collect_masks() == 0
         anna = reopen(ts, source, omero, user="anna")
         row = next(r for r in anna.rows if r.annotation_id == first)
-        assert drawn_by(row, anna.config.sessions) == "anna"
+        assert drawn_by(anna, row) == "anna"
 
     @pytest.mark.parametrize("changed", [False, True])
     def test_a_correction_unless_somebody_changed_the_image(self, tmp_path, changed):
@@ -599,4 +603,4 @@ class TestAcceptedHere:
         table = omero.tables[ts.table_id]
         table["claimed_at"] = "2020-01-01T00:00:00+00:00"  # long ago
         ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
-        assert drawn_by(ben.rows[0], ben.config.sessions) == "anna"
+        assert drawn_by(ben, ben.rows[0]) == "anna"

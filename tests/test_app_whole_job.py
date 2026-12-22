@@ -21,6 +21,7 @@ from qtpy.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
 from omero_annotate_ai.app import envs, models, run_job, training  # noqa: E402
 from omero_annotate_ai.app.background import Awake  # noqa: E402
 from omero_annotate_ai.app.publish import PublishDialog  # noqa: E402
+from omero_annotate_ai.app.step_label import LabelStep  # noqa: E402
 from tests import app_lab  # noqa: E402
 from tests.app_lab import ADA, BO, CENTRES, KEY, Person, outlines  # noqa: E402
 from tests.conftest import _connect  # noqa: E402
@@ -91,6 +92,7 @@ def somebody(tmp_path, monkeypatch, qapp):
     monkeypatch.setattr(models, "IDENTIFY", identify)
     close = QMessageBox.StandardButton.Close
     monkeypatch.setattr(QMessageBox, "question", lambda *a: close)
+    monkeypatch.setattr(LabelStep, "ask_to_save", lambda self: False)
     there: list[Person] = []
 
     def open_window(name: str) -> Person:

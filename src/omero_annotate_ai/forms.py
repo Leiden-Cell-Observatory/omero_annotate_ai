@@ -58,16 +58,6 @@ def seed_number(text: str) -> int | None:
     return int(text)
 
 
-def default_counts(n_images: int) -> dict[str, int]:
-    """Images per split to start from: 20 / 5 / 5, or with fewer images two thirds,
-    one sixth and one sixth, at least one each as far as they go."""
-    held_out = min(5, max(1, round(n_images / 6)))
-    test = min(held_out, max(0, n_images - 1))
-    validation = min(held_out, max(0, n_images - 1 - test))
-    training = min(20, n_images - test - validation)
-    return {"training": training, "validation": validation, "test": test}
-
-
 # --- containers ---------------------------------------------------------------------
 
 

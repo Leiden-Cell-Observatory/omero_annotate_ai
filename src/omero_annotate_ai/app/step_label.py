@@ -15,7 +15,7 @@ from collections.abc import Callable, Generator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from qtpy.QtWidgets import QHBoxLayout, QMenu, QMessageBox, QPushButton
+from qtpy.QtWidgets import QHBoxLayout, QMessageBox
 
 from ..words import are, count
 from . import envs, parts, viewer
@@ -57,10 +57,14 @@ class LabelStep(Step):
         self._finding = False
         self._warned = ""  # what Save asked about, before it does it anyway
         self._start = np.zeros((1, 1), np.uint32)  # the labels as they were shown
+        self._picked = False  # the user clicked on the label that is selected
+        self._last = ""  # the image saved last
+        self._told = ""  # what the note says about micro-SAM
         self._made: dict[
             str, dict[int, str]
         ] = {}  # per image and label, by which model
         self._saved: set[str] = set()  # a moment ago; the table follows
+        self._excluded: set[str] = set()
         self._server = panel.server  # as whom the set was opened
         self.image: Shown | None = None
         self.loop: AnnotateLoop | None = None
@@ -83,7 +87,7 @@ class LabelStep(Step):
 
     def _build(self, models: list[str]) -> None:
         self.hint = wrapped()
-        self.click = parts.button("micro-SAM: click", self._toggle_click)
+        self.click = parts.button("Click to label", self._toggle_click)
         self.click.setCheckable(True)
         self.click.setToolTip(
             "Click on an object in the image, and micro-SAM labels it"
@@ -111,22 +115,20 @@ class LabelStep(Step):
         self.next_step.hide()
         self.previous = parts.button("Previous", self.go_back)
         self.skip = parts.button("Skip", self.skip_image)
-        self.save_button = parts.button("Save and next", self.save)
+        self.exclude = parts.button("Exclude", self.exclude_image)
+        self.exclude.setToolTip("Leave this image out: nothing in it can be labelled")
+        one = self._back and self._ids is not None and len(self._ids) == 1
+        self.save_button = parts.button(
+            "Save and go back" if one else "Save and next", self.save
+        )
         self.save_button.setToolTip(SAVE)
         parts.fill(self.save_button, True)
-        self.more = QPushButton("⋯")
-        self.more.setFixedWidth(32)
-        self.more.setAccessibleName("More")
-        menu = QMenu(self.more)
-        self.exclude = menu.addAction("Exclude this image")
-        self.exclude.triggered.connect(lambda _=False: self.exclude_image())
-        self.more.clicked.connect(
-            lambda: menu.popup(self.more.mapToGlobal(self.more.rect().bottomLeft()))
-        )
+        self._moves = (self.previous, self.skip, self.exclude)
         buttons = QHBoxLayout()
-        for button in (self.previous, self.skip, self.more):
+        for button in self._moves:
             buttons.addWidget(button)
-        buttons.addWidget(self.save_button, 1)
+            button.setVisible(not one)
+        self.list.setVisible(not one)
         column = self.column
         column.addWidget(self.hint)
         column.addLayout(tools)
@@ -142,6 +144,7 @@ class LabelStep(Step):
         column.addWidget(self.note)
         column.addWidget(self.next_step)
         column.addLayout(buttons)
+        column.addWidget(self.save_button)
         self.click.setVisible(self.asking.can_click)
         self.install.setVisible(not self.asking.can_click and not self._back)
         self.find.setVisible(self.choice is not None)
@@ -158,7 +161,7 @@ class LabelStep(Step):
             )
             for widget in (self.click, self.install, self.find, self.settings):
                 widget.hide()
-            for widget in (self.previous, self.skip, self.more, self.save_button):
+            for widget in (*self._moves, self.save_button):
                 widget.hide()
             return
         self._go_through(self._ids, self._review)
@@ -175,7 +178,6 @@ class LabelStep(Step):
         loop.finished.connect(self._on_finished)
         loop.prepared.connect(self._on_prepared)
         self.reviewing = review
-        self.exclude.setEnabled(not review)
         self._on_waiting("Getting the first image.")
         loop.start()
 
@@ -199,13 +201,17 @@ class LabelStep(Step):
                 self.ts,
                 next(r for r in self.ts.rows if r.annotation_id == annotation_id),
             )
-        elif self.loop.go_to(annotation_id, self._draft()):
+        elif self.image is not None and self.image.annotation_id == annotation_id:
             return
-        elif self._draft() is None or self._ask_to_save():
-            # Saved in an earlier session: changing it again is a session of its own.
-            self._go_through([annotation_id], True)
-        else:
+        elif not self.may_leave():
             self._mark()
+        elif not self.loop.go_to(annotation_id):  # it needs a session of its own
+            row = next(r for r in self.ts.rows if r.annotation_id == annotation_id)
+            if row.processed or annotation_id in self._saved:
+                self._go_through([annotation_id], True)
+            else:
+                self._go_through(None if self._review else self._ids, False)
+                self.loop.go_to(annotation_id)
 
     def _on_shown(self, image: Shown) -> None:
         self.image = image
@@ -223,7 +229,7 @@ class LabelStep(Step):
         self._start = np.array(layer.data)
         layer.selected_label = int(self._start.max()) + 1
         layer.events.mode.connect(self._on_mode)
-        self._warned = ""
+        self._warned, self._picked = "", False
         key = image.annotation_id
         if key not in self._made and image.made_with:
             numbers = np.unique(self._start[self._start > 0]).tolist()
@@ -274,8 +280,9 @@ class LabelStep(Step):
         self.save_button.hide()  # one main button
 
     def _enable(self, on: bool) -> None:
-        for button in (self.click, self.find, self.skip, self.more, self.save_button):
+        for button in (self.click, self.find, *self._moves[1:], self.save_button):
             button.setEnabled(on)
+        self.exclude.setEnabled(on and not self.reviewing)
 
     def _on_problem(self, _text: str, _details: str) -> None:
         self._show_progress()
@@ -291,7 +298,7 @@ class LabelStep(Step):
     def _on_finished(self) -> None:
         self._no_image("")
         if self._back:
-            self.panel.go_to(self._back)
+            self.panel.go_to(self._back, self._last)
         elif self.reviewing:
             self._go_through(None, False)  # on with the images that are not done
         else:
@@ -310,8 +317,12 @@ class LabelStep(Step):
         had = self.panel.models.available("microsam")
 
         def closed(_: int) -> None:
-            if not self.closed and self.panel.models.available("microsam") != had:
-                self.leave_to(lambda: self.panel.go_to("label"))
+            if (
+                not self.closed
+                and self.panel.models.available("microsam") != had
+                and self.may_leave()
+            ):
+                self.panel.go_to("label")
 
         show_models(self.panel).finished.connect(closed)
 
@@ -322,21 +333,24 @@ class LabelStep(Step):
         return [r for r in self.ts.units() if ids is None or r.annotation_id in ids]
 
     def _show_list(self) -> None:
-        self.list.show_rows(self._rows(), self.ts.config, self._saved)
+        rows = self._rows()
+        done = {r.annotation_id for r in rows if r.processed and not r.excluded}
+        self.list.show_rows(rows, self.ts.config, done | self._saved, self._excluded)
 
     def _show_progress(self) -> None:
         self._show_list()
         self._mark()
-        self.panel.show_counts()
-        rows = self._rows()
-        done = sum(r.processed or r.annotation_id in self._saved for r in rows)
-        text = f"{done:,} of {count(len(rows), 'image')} labelled"
-        loop = self.loop
+        if self.ts is self.panel.ts:
+            self.panel.show_counts(self._saved, self._excluded)
+        loop, text = self.loop, ""
         if loop is not None and loop.saving_fails:
             where = "saved" if self.ts.is_local else "on OMERO"
-            text += f", {loop.n_unsaved} not {where} yet but safe on this computer"
+            text = (
+                f"{are(loop.n_unsaved, 'image')} not {where} yet, but safe on this "
+                "computer"
+            )
         elif loop is not None and loop.n_unsaved:
-            text += f", saving {loop.n_unsaved}"
+            text = f"Saving {count(loop.n_unsaved, 'image')}"
         self.progress.setText(text)
 
     def _show_hint(self) -> None:
@@ -345,13 +359,15 @@ class LabelStep(Step):
         what = f"Label every object: {criteria}." if criteria else "Label every object."
         if self.click.isChecked():
             how = (
-                "Click on one and micro-SAM labels it. Click on a label and press Delete "
-                "to remove it. To correct one, take the brush or the eraser on the left."
+                "Click on one and micro-SAM labels it. To correct a label, click on it "
+                "and take the brush or the eraser on the left. To remove it, click on it "
+                "and press Delete."
             )
         else:
             how = (
-                "Use napari's tools on the left: brush, polygon, fill, eraser. Press M "
-                "before you draw the next object."
+                "Use napari's tools on the left: the brush, the eraser, or the polygon "
+                "(double-click to finish it). Press M before you draw the next object. "
+                "To remove a label, click on it with the pipette and press Delete."
             )
         self.hint.setText(f"{what} {how}")
 
@@ -359,11 +375,12 @@ class LabelStep(Step):
         """What micro-SAM is doing, when that is worth knowing."""
         if self.image is None or self._warned:
             return
+        words = self.asking.words()
         if self._finding and self.choice is not None:
-            self.note.setText(f"{self._model_name()} is looking for objects.")
-        else:
-            words = self.asking.words()
-            self.note.setText(f"{words}." if words else "")
+            words = f"{self._model_name()} is looking for objects"
+        if words or self.note.text() == self._told:  # what else it says stays
+            self._told = f"{words}." if words else ""
+            self.note.setText(self._told)
 
     # --- labelling -------------------------------------------------------------------
 
@@ -383,6 +400,8 @@ class LabelStep(Step):
         layer = self.viewer.labels
         if layer is not None and layer.mode != "pan_zoom" and self.click.isChecked():
             self._set_click(False)
+            if not self._picked:  # not more of the label a click made
+                viewer.new_label(layer)
         self._show_hint()
 
     def _on_press(self, _viewer: Any, event: Any) -> Generator[None, None, None]:
@@ -408,8 +427,10 @@ class LabelStep(Step):
             return
         self._warned = ""
         if number := int(np.asarray(layer.data)[at]):
-            layer.selected_label = number
+            layer.selected_label, self._picked = number, True
             return
+        viewer.new_label(layer)  # Delete does not remove what is not clicked on
+        self._picked = False
 
         def add(mask: np.ndarray) -> None:
             if int(np.asarray(layer.data)[at]):  # clicked twice: the first one made it
@@ -487,43 +508,45 @@ class LabelStep(Step):
         image, layer, loop = self.image, self.viewer.labels, self.loop
         if image is None or layer is None or loop is None:
             return
-        labels = np.asarray(layer.data)
-        if self._drawn_elsewhere():
-            return
+        viewer.finish_polygon(layer)
         doubt = ""
         if self._finding or self.asking.owed:
             doubt = "A model is still working on this image."
-        elif not labels.any():
+        elif not np.asarray(layer.data).any():
             doubt = "There are no labels in this image."
         if doubt and self._warned != doubt:
             self._warned = doubt
             self.note.setText(f"{doubt} Press Save again to save it as it is.")
             return
-        added = 0
+        self._store(image, layer, loop, go_on=True)
+
+    def _store(self, image: Shown, layer: Any, loop: AnnotateLoop, go_on: bool) -> bool:
+        """Save the labels on screen; False when that did not work, which is told."""
+        if self._drawn_elsewhere():
+            return False
+        labels, added = np.asarray(layer.data), 0
         if not np.array_equal(labels, self._start):
             labels, added = viewer.separate(labels)
         key = image.annotation_id
         made, present = self._made.get(key, {}), set(np.unique(labels).tolist())
         texts = [text for number, text in made.items() if number in present]
         models = dict.fromkeys(t for text in texts for t in text.split("; "))
+        before, self._last = set(self._saved), key
         self._saved.add(key)
-        number = viewer.count(labels)
-        loop.accept(labels, "; ".join(models) or None)
-        if (
-            self.image is image and loop is self.loop
-        ):  # it was not saved, which was said
-            self._saved.discard(key)
-            return
-        self.list.set_labels(key, number)
+        if not loop.accept(labels, "; ".join(models) or None, go_on=go_on):
+            self._saved = before
+            return False
+        self._excluded.discard(key)
+        self.list.set_labels(key, viewer.count(labels))
+        if not go_on:
+            self._start = labels
         self._show_progress()
         if added:
             self.panel.say(
-                f"{image.name}: {count(added, 'separate piece')} with the number of "
-                "another label became a label of its own."
-                if added == 1
-                else f"{image.name}: {added} separate pieces with the number of another "
-                "label became labels of their own."
+                f"{image.name}: a label was in more than one place. Each place now has "
+                "a number of its own."
             )
+        return True
 
     def _drawn_elsewhere(self) -> bool:
         """Labels in a layer the user added would be lost: say so."""
@@ -541,8 +564,12 @@ class LabelStep(Step):
         return False
 
     def skip_image(self) -> None:
-        if self.loop is not None:
-            self.loop.skip(self._draft())
+        if self.loop is not None and self.may_leave():
+            self.loop.skip()
+
+    def go_back(self) -> None:
+        if self.loop is not None and self.may_leave():
+            self.loop.previous()
 
     def exclude_image(self) -> None:
         image = self.image
@@ -550,28 +577,29 @@ class LabelStep(Step):
             return
         self.loop.exclude()
         if self.image is not image:
-            self._saved.add(image.annotation_id)
+            self._excluded.add(image.annotation_id)
             self._show_progress()
             self.panel.say(
                 f"{image.name} is excluded. To undo that, label and save it."
             )
 
-    def go_back(self) -> None:
-        if self.loop is not None:
-            self.loop.previous(self._draft())
-
-    def _draft(self) -> np.ndarray | None:
-        """What was changed and not saved; None when nothing was."""
-        layer = self.viewer.labels
-        if self.image is None or layer is None:
-            return None
-        labels = np.asarray(layer.data)
-        return None if np.array_equal(labels, self._start) else labels
-
     # --- leaving -----------------------------------------------------------------------
 
-    def _ask_to_save(self) -> bool:
-        """Before unsaved labels are left: save them, or not. False to stay."""
+    def may_leave(self) -> bool:
+        """Before unsaved labels are left: save them, or not."""
+        image, layer, loop = self.image, self.viewer.labels, self.loop
+        if image is None or layer is None or loop is None:
+            return True
+        viewer.finish_polygon(layer)
+        if np.array_equal(np.asarray(layer.data), self._start):
+            return True
+        save = self.ask_to_save()
+        if save:
+            return self._store(image, layer, loop, go_on=False)
+        return save is not None
+
+    def ask_to_save(self) -> bool | None:
+        """None: neither, stay with this image."""
         box = QMessageBox(self)
         box.setText("The labels of this image are not saved yet.")
         keep = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
@@ -579,29 +607,17 @@ class LabelStep(Step):
         stay = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep)
         box.exec()
-        if box.clickedButton() is stay:
-            return False
-        if box.clickedButton() is keep:
-            image = self.image
-            self._warned = "asked"
-            self.save()
-            return self.image is not image
-        return True
-
-    def leave_to(self, go: Callable[[], None]) -> None:
-        if self._draft() is None or self._ask_to_save():
-            go()
+        chosen = box.clickedButton()
+        return None if chosen is stay else chosen is keep
 
     def busy_reason(self) -> str:
-        if self._draft() is not None:
-            return "The labels of this image are not saved yet."
-        unsaved = 0 if self.loop is None else self.loop.n_unsaved
-        if unsaved:
-            return (
-                f"{are(unsaved, 'image')} not on OMERO yet. Closing tries once more; what "
-                "cannot be saved stays safe on this computer."
-            )
-        return ""
+        loop = self.loop
+        if loop is None or not loop.saving_fails:
+            return ""
+        return (
+            f"{are(loop.n_unsaved, 'image')} not on OMERO yet. Closing tries once more; "
+            "what cannot be saved stays safe on this computer."
+        )
 
     def close_step(self) -> None:
         if self.closed:

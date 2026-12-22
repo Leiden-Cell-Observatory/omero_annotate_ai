@@ -639,14 +639,6 @@ class TestLockedVersions:
         for build in ("cpu", "cu126", "cu130", "rocm7.2"):
             assert f"2.14.1+{build}" in torch
 
-    def test_training_elsewhere_uses_the_same_versions(self):
-        pytest.importorskip("qtpy")
-        from omero_annotate_ai.app.training import _PACKAGES
-
-        lock = tomllib.loads((ROOT / "installer/uv.lock").read_text("utf-8"))
-        locked = {f"{p['name']}=={p.get('version')}" for p in lock["package"]}
-        assert set(_PACKAGES) - {"tifffile"} <= locked
-
     def test_the_windows_setup_removes_only_folders_it_checked(self):
         inno = (ROOT / "installer/OMEROAnnotate.iss").read_text("utf-8")
         removed = re.findall(r'^Type: filesandordirs; Name: "{app}\\(\w+)"', inno, re.M)

@@ -67,16 +67,16 @@ def folder(tmp_path, monkeypatch):
     return setup
 
 
-def dialog(qtbot, window, folder, content) -> ModelsDialog:
+def dialog(qtbot, panel, folder, content) -> ModelsDialog:
     (folder / "state.json").write_text(json.dumps(content), "utf-8")
-    shown = models_dialog.show_models(window)
+    shown = models_dialog.show_models(panel)
     qtbot.waitUntil(lambda: shown.computer.text() == content["why"], timeout=10000)
     return shown
 
 
 class TestModelsDialog:
-    def test_what_is_installed_and_where_it_runs(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status(cellpose4={"test": GOOD}))
+    def test_what_is_installed_and_where_it_runs(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status(cellpose4={"test": GOOD}))
         row = shown.rows["cellpose4"]
         assert "0.4 seconds for a small image on the graphics card" in row.state.text()
         assert row.button.text() == "Remove"
@@ -84,13 +84,13 @@ class TestModelsDialog:
         assert shown.rows["stardist"].button.text() == "Add"
 
     def test_removing_asks_with_what_adding_costs(
-        self, qtbot, window, folder, monkeypatch
+        self, qtbot, panel, folder, monkeypatch
     ):
         asked, answer = [], [QMessageBox.StandardButton.Cancel]
         monkeypatch.setattr(
             QMessageBox, "question", lambda *a: asked.append(a[2]) or answer[0]
         )
-        shown = dialog(qtbot, window, folder, status(cellpose4={"test": GOOD}))
+        shown = dialog(qtbot, panel, folder, status(cellpose4={"test": GOOD}))
         row = shown.rows["cellpose4"]
         row.button.click()
         assert "Adding it again takes about 2.1 GB" in asked[0]
@@ -100,8 +100,8 @@ class TestModelsDialog:
         row.button.click()
         qtbot.waitUntil(lambda: row.button.text() == "Add", timeout=10000)
 
-    def test_add_a_model(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status())
+    def test_add_a_model(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status())
         shown.rows["microsam"].button.click()
         assert not shown.rows["stardist"].button.isEnabled()  # one at a time
         qtbot.waitUntil(
@@ -110,23 +110,23 @@ class TestModelsDialog:
         assert "the processor" in shown.rows["microsam"].state.text()
         assert shown.rows["stardist"].button.isEnabled()
 
-    def test_a_failed_download_is_told_with_details(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status())
+    def test_a_failed_download_is_told_with_details(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status())
         (folder.parent / "install.log").write_text("error sending request")
         shown.rows["stardist"].button.click()
-        qtbot.waitUntil(lambda: window.message.text.text() != "", timeout=10000)
-        assert window.message.text.text() == "The download from pypi.org failed."
-        assert "error sending request" in window.message.details
+        qtbot.waitUntil(lambda: panel.message.text.text() != "", timeout=10000)
+        assert panel.message.text.text() == "The download from pypi.org failed."
+        assert "error sending request" in panel.message.details
 
-    def test_the_bar_follows_the_size(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status())
+    def test_the_bar_follows_the_size(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status())
         shown.show_line("Installing StarDist: 0.6 of about 1.2 GB")
         assert shown.progress.value() / shown.progress.maximum() == 0.5
         shown.show_line("Trying it")  # no size: the bar only moves
         assert shown.progress.maximum() == 0
 
-    def test_stop(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status())
+    def test_stop(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status())
         shown.rows["cellpose3"].button.click()
         qtbot.waitUntil(
             lambda: shown.line.text() == "Installing Cellpose 3", timeout=10000
@@ -134,43 +134,36 @@ class TestModelsDialog:
         shown.stop.click()
         row = shown.rows["cellpose3"]
         qtbot.waitUntil(lambda: row.button.isEnabled(), timeout=10000)
-        assert window.message.text.text() == ""  # asked for: not a problem
+        assert panel.message.text.text() == ""  # asked for: not a problem
         qtbot.wait(500)  # it looks again at what is installed
         assert shown.line.text().startswith("Stopped")  # and that stays
 
-    def test_closing_the_dialog_leaves_it_going(self, qtbot, window, folder):
-        shown = dialog(qtbot, window, folder, status())
+    def test_closing_the_dialog_leaves_it_going(self, qtbot, panel, folder):
+        shown = dialog(qtbot, panel, folder, status())
         shown.rows["cellpose3"].button.click()
         qtbot.waitUntil(
             lambda: shown.line.text() == "Installing Cellpose 3", timeout=10000
         )
         shown.close()
-        assert models_dialog.show_models(window) is shown
+        assert models_dialog.show_models(panel) is shown
         assert shown.line.text() == "Installing Cellpose 3"
         shown.stop.click()
         qtbot.waitUntil(lambda: shown.line.text().startswith("Stopped"), timeout=10000)
 
-    def test_a_shared_folder_that_cannot_be_changed(self, qtbot, window, folder):
+    def test_a_shared_folder_that_cannot_be_changed(self, qtbot, panel, folder):
         content = status(writable=False, cellpose4={"test": GOOD})
         (folder / "state.json").write_text(json.dumps(content), "utf-8")
-        shown = models_dialog.show_models(window)
+        shown = models_dialog.show_models(panel)
         qtbot.waitUntil(lambda: "shared folder" in shown.computer.text(), timeout=10000)
         assert all(row.button.isHidden() for row in shown.rows.values())
 
-    def test_a_copy_without_the_installer(self, window, tmp_path, monkeypatch):
+    def test_a_copy_without_the_installer(self, panel, tmp_path, monkeypatch):
         monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path / "envs"))
         monkeypatch.setattr(envs, "installed", lambda: ("microsam",))
-        shown = models_dialog.show_models(window)
+        shown = models_dialog.show_models(panel)
         assert shown.rows["microsam"].state.text() == "Installed"
         assert "not made by its installer" in shown.computer.text()
         assert shown.rows["stardist"].button.isHidden()
-
-    def test_the_sets_page_opens_it(self, window, tmp_path, monkeypatch):
-        monkeypatch.setenv("OMERO_ANNOTATE_ENVS", str(tmp_path / "envs"))
-        window.go_home()
-        window.page.models.click()
-        shown = window.findChild(ModelsDialog)
-        assert shown is not None and shown.isVisible()
 
 
 class TestVersionsForAPaper:
@@ -190,15 +183,15 @@ class TestVersionsForAPaper:
         content = status(cellpose4=self.cellpose, stardist=self.stardist)
         content["app"] = self.app
         assert models_dialog.methods_text(content) == (
-            "Objects were outlined with OMERO Annotate 0.6.1 (Python 3.12.13), using "
+            "Objects were labelled with OMERO Annotate 0.6.1 (Python 3.12.13), using "
             "Cellpose 4.2.1.1 (PyTorch 2.14.1, on a graphics card, NVIDIA, CUDA 13.0); "
             "StarDist 0.9.2 (TensorFlow 2.20.0, on the processor)."
         )
 
-    def test_copy(self, qtbot, qapp, window, folder):
+    def test_copy(self, qtbot, qapp, panel, folder):
         content = status(cellpose4=self.cellpose)
         content["app"] = self.app
-        shown = dialog(qtbot, window, folder, content)
+        shown = dialog(qtbot, panel, folder, content)
         shown.copy.click()
         assert "Cellpose 4.2.1.1" in qapp.clipboard().text()
 

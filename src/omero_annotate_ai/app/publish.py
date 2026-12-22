@@ -199,12 +199,13 @@ class PublishDialog(QDialog):
             "only if you want to be named.",
             "muted",
         )
-        self.notes = QCheckBox("Include the notes people left for each other")
+        self.notes = QCheckBox("Include the notes of the people")
         publish = config.own_extension().get("publish", {})
         self.notes.setChecked(bool(publish.get("notes")))
 
         self.fields = QWidget()
         form = QFormLayout(self.fields)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setContentsMargins(0, 0, 12, 0)
         form.setVerticalSpacing(12)
         form.setHorizontalSpacing(16)
@@ -231,7 +232,7 @@ class PublishDialog(QDialog):
         self.scroll = parts.scrolling(self.fields, sideways=False)
         self.error = wrapped(role="error")
         self.error.hide()
-        self.outlined = any(r.processed and not r.excluded for r in ts.units())
+        self.labelled = any(r.processed and not r.excluded for r in ts.units())
         self.missing = wrapped()
         self.copy = QPushButton("Make the copy")
         self.copy.setAutoDefault(False)
@@ -292,7 +293,7 @@ class PublishDialog(QDialog):
         """What the copy for others still lacks; it is not made without a licence."""
         licensed = self.licence.currentData() is not None
         said: list[str] = []
-        if not self.outlined:
+        if not self.labelled:
             said.append("There are no labels yet, so there is nothing to copy.")
         if not licensed:
             said.append("Choose a licence first: without one nobody may use the copy.")
@@ -300,7 +301,7 @@ class PublishDialog(QDialog):
             said.append("There are no authors yet, so others cannot cite you.")
         self.missing.setText(" ".join(said))
         self.missing.setVisible(bool(said))
-        self.copy.setEnabled(licensed and self.outlined)
+        self.copy.setEnabled(licensed and self.labelled)
 
     def values(self) -> dict[str, Any]:
         """The fields for :meth:`TrainingSet.describe`.

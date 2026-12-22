@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
 
     app.setApplicationName(APP_NAME)
     certificates.require()
-    viewer = Viewer(title=APP_NAME, show=False)
+    viewer = Viewer(title=APP_NAME, show=False, show_welcome_screen=False)
     app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "icon.png")))
     panel = Panel(viewer)
     dock(panel, viewer)

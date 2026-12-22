@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import Signal
 
-from ..rows import Row, natural
+from ..rows import Row, checked_by_person, natural
 from ..trainingset import needs_omero
 from ..words import are, count
 from . import envs, parts
@@ -98,7 +98,11 @@ class RunStep(Step):
             self.panel.all_images = plan.target if plan and not plan.planned else None
             self._show()
             first = self.list.topLevelItem(0)
-            if first is not None and not self._chosen:
+            if self.first:
+                self.list.mark(self.first)
+                self._look(self.first)
+                self.first = ""
+            elif first is not None and not self._chosen:
                 self.list.setCurrentItem(first)
             if self._go_on and plan is not None and plan.left:
                 self._go_on = False
@@ -128,7 +132,9 @@ class RunStep(Step):
         self.list.setVisible(bool(rows))
         if rows:
             assert target is not None
-            self.list.show_rows(rows, target.config)
+            by_person = checked_by_person(target.config, ())
+            seen = [r.annotation_id for r in rows if r.processed and by_person(r)]
+            self.list.show_rows(rows, target.config, seen)
             self.list.mark(self._chosen)
         self.correct.setVisible(bool(rows) and self.ts.may_write and not running)
         self.correct.setEnabled(self._row(self._chosen) is not None)
@@ -163,15 +169,17 @@ class RunStep(Step):
         left = plan.left
         total = len(plan.target.units())
         if not left:
-            text = f"All {count(total, 'image')} are labelled. Click on one to see it."
+            text = (
+                f"All {count(total, 'image')} are labelled. Click on one to see it. "
+                "✓: labelled or corrected by a person."
+            )
         elif done:
             text = f"{done:,} of {count(total, 'image')} are labelled."
         else:
-            text = f"The model labels all {count(total, 'image')}."
-            if hand := len(plan.cover.by_hand):
-                text += (
-                    f" Your own labels of {count(hand, 'image')} are used as they are."
-                )
+            hand = len(plan.cover.by_hand)
+            text = f"The model labels {count(left - hand, 'image')}."
+            if hand:
+                text += f" The {hand:,} you labelled stay as they are."
         self.about.setText(text)
         said = [plan.verdict if not plan.usable else "", plan.old if left else ""]
         if rows and (empty := sum(r.n_objects == 0 and not r.excluded for r in rows)):

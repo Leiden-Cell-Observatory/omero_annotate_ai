@@ -113,7 +113,6 @@ def two_people(tmp_path):
             "2026-12-01T10:00:00+00:00",
             2,
             {"images": 1, "truth": 10, "matched": 8, "extra": 1},
-            None,
             "0" * 64,
             {"images": [], "training": {"start": "/home/aexample/models/start.pt"}},
         )
@@ -126,7 +125,8 @@ class TestHistory:
         ts, other, _ = two_people
         drawn = next(r.annotation_id for r in other.rows if r.session == 2)
         other.conn.getUser.return_value.getName.return_value = "cexample"
-        other.save_checked([drawn])  # somebody who never had a session
+        other.history.check([drawn])  # somebody who never had a session
+        other.history.publish()
         ts.refresh(sessions=True)
         event = dataclasses.replace(
             ts.history.events[0],
@@ -292,7 +292,7 @@ class TestKnownIssue:
         told = read_set(folder).notes
         assert told == (
             "Plate 3 was seeded late.\n\nThe model misses most where drug is taxol. "
-            "This concerns images whose outlines no person checked."
+            "This concerns images whose labels no person checked."
         )
         shared = AnnotationConfig.from_yaml(folder / "config.yaml")
         assert shared.notes == told

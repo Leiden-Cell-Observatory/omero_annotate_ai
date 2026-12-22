@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Sequence
 from typing import Any
 
@@ -53,9 +54,11 @@ class ImageList(QTreeWidget):
         self,
         rows: Sequence[Row],
         config: AnnotationConfig,
-        done: Collection[str] = (),
+        done: Collection[str],
+        excluded: Collection[str] = (),
     ) -> None:
-        """Show these images; ``done`` are saved a moment ago, before the table says so."""
+        """Show these images, a tick at those in ``done``. ``excluded`` a moment ago,
+        before the table says so."""
         ids = [r.annotation_id for r in rows]
         if ids != list(self._items):
             self._quiet = True
@@ -70,21 +73,23 @@ class ImageList(QTreeWidget):
             self.setSortingEnabled(True)
             self._quiet = False
         conditions = False
+        wells = Counter(r.well for r in rows)
         for row in rows:
             item = self._items[row.annotation_id]
             place = row.well or row.image_name
+            if row.well and wells[row.well] > 1 and row.field.isdecimal():
+                place = f"{place} field {int(row.field) + 1}"
             if row.is_patch or row.timepoint > 0:  # more than one of an image
                 place = f"{place} {row.annotation_id.rpartition('_')[2]}"
             condition = condition_of(row, config)
             conditions |= bool(condition)
-            excluded = row.excluded
-            item.setText(
-                DONE, "✓" if row.processed or row.annotation_id in done else ""
-            )
+            key = row.annotation_id
+            out = (row.excluded or key in excluded) and key not in done
+            item.setText(DONE, "✓" if key in done else "")
             item.setText(NAME, place)
             item.setToolTip(NAME, row.image_name)
-            item.setText(CONDITION, "excluded" if excluded else condition)
-            if row.n_objects is not None and not excluded:
+            item.setText(CONDITION, "excluded" if out else condition)
+            if row.n_objects is not None and not out:
                 self.set_labels(row.annotation_id, row.n_objects)
         self.setColumnHidden(CONDITION, not conditions)
         stretch = CONDITION if conditions else NAME
@@ -115,7 +120,8 @@ class ImageList(QTreeWidget):
             self._tell(item)
 
     def _clicked(self, item: Any, _: int = 0) -> None:
-        self._tell(item)
+        if item is self.currentItem():  # not when the user chose to stay
+            self._tell(item)
 
     def _tell(self, item: Any) -> None:
         if item is None:

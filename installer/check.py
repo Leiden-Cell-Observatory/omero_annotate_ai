@@ -4,7 +4,7 @@
 
 Without options it tries everything. One line of JSON per part: ``ok``, and for a model
 the device it ran on, the seconds one image took and how many of the made-up objects it
-outlined; ``problem`` when it does not work. The exit code is 1 when something does not.
+labelled; ``problem`` when it does not work. The exit code is 1 when something does not.
 Runs in the app's environment and calls the models as the app does.
 """
 
@@ -80,51 +80,48 @@ def try_model(workers: Any, model: str) -> dict[str, Any]:
     }
     if not outcome["ok"]:
         outcome["problem"] = (
-            f"it outlined {sum(found)} of {len(found)} clear objects in a test image."
+            f"it labelled {sum(found)} of {len(found)} clear objects in a test image."
         )
     return outcome
 
 
 def try_window() -> dict[str, Any]:
+    from napari.components import ViewerModel
     from qtpy.QtCore import Qt
     from qtpy.QtWidgets import QApplication
 
-    from omero_annotate_ai.app import theme
     from omero_annotate_ai.app.opengl import missing_opengl
-    from omero_annotate_ai.app.window import MainWindow
-
-    def drawn(widget: Any) -> Any:
-        widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-        widget.show()
-        for _ in range(20):
-            app.processEvents()
-            time.sleep(0.02)
-        picture = widget.grab().toImage()
-        widget.close()
-        return picture
+    from omero_annotate_ai.app.panel import Panel, dock
 
     app = QApplication([])
-    theme.apply(app)
-    window = MainWindow()
-    window.go_home()
-    if drawn(window).isNull():
-        return {"ok": False, "problem": "The window stays empty."}
     if app.platformName() == "offscreen":  # no screen, so no OpenGL to try either
+        panel = Panel(ViewerModel())
+        panel.go_to("images")
+        panel.shut_down()
         return {"ok": True, "image": None}
     if problem := missing_opengl():
         return {"ok": False, "problem": problem, "image": False}
-    from omero_annotate_ai.app.canvas import Canvas  # after missing_opengl()
+    import napari  # after missing_opengl()
 
-    canvas = Canvas()
-    canvas.resize(200, 200)
-    canvas.show_image(np.full((100, 100), 1000, np.uint16), {}, {})
-    labels = np.zeros((100, 100), np.uint16)
+    viewer = napari.Viewer(show=False)
+    panel = Panel(viewer)
+    dock(panel, viewer)
+    window = viewer.window._qt_window
+    window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    window.show()
+    panel.go_to("images")
+    labels = np.zeros((100, 100), np.uint32)
     labels[20:80, 20:80] = 1
-    canvas.show_labels(labels)
-    colour = drawn(canvas).pixelColor(100, 100)
-    if colour.red() - colour.green() > 15:  # the pink of an object
+    panel.viewer.show(np.full((100, 100), 1000, np.uint16), labels)
+    for _ in range(20):
+        app.processEvents()
+        time.sleep(0.02)
+    picture = viewer.screenshot(canvas_only=True, flash=False)
+    middle = picture[picture.shape[0] // 2, picture.shape[1] // 2, :3].astype(int)
+    viewer.close()
+    if np.ptp(middle) > 15:  # the colour of a label on a grey image
         return {"ok": True, "image": True}
-    problem = "The window opens, but objects are not drawn on the image."
+    problem = "The window opens, but labels are not drawn on the image."
     return {"ok": False, "problem": problem, "image": False}
 
 

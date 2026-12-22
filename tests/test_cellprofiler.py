@@ -196,7 +196,7 @@ class TestFolder:
 
     def test_nothing_outlined_is_an_error(self, tmp_path):
         ts, _, _ = make(tmp_path, n_images=1)
-        with pytest.raises(ValueError, match="No outlined images"):
+        with pytest.raises(ValueError, match="No labelled images"):
             save_for_cellprofiler(ts, tmp_path / "out")
 
     def test_a_rerun_gives_the_same_result(self, tmp_path):
@@ -382,14 +382,14 @@ class TestOutlineSheets:
 
 
 class TestMethods:
-    def test_says_who_or_what_made_the_outlines(self, tmp_path):
+    def test_says_who_or_what_made_the_labels(self, tmp_path):
         ts, _, _ = TestChecked()._model_set(tmp_path)
         save_for_cellprofiler(ts, tmp_path / "out")
         text = (tmp_path / "out" / "methods.txt").read_text(encoding="utf-8")
         assert text.splitlines()[:3] == [
-            '6 objects were outlined in 3 images of the set "fake_set".',
-            "A person drew, corrected or accepted the outlines of 1 image.",
-            "Cellpose 4.2.1.1 (model organoids) made the outlines of 2 images, of "
+            '6 objects were labelled in 3 images of the set "fake_set".',
+            "A person drew, corrected or accepted the labels of 1 image.",
+            "Cellpose 4.2.1.1 (model organoids) made the labels of 2 images, of "
             "which a person checked 0.",
         ]
         assert "tester" not in text
@@ -404,7 +404,7 @@ class TestMethods:
         save_for_cellprofiler(ts, tmp_path / "out")
         text = (tmp_path / "out" / "methods.txt").read_text(encoding="utf-8")
         assert "Images left out on purpose: 1." in text
-        assert "Images not outlined, so not included: 1." in text
+        assert "Images not labelled, so not included: 1." in text
 
 
 class TestPixels:
@@ -486,7 +486,7 @@ class TestChecked:
 
     def test_a_model_outline_somebody_looked_at_is_checked(self, tmp_path):
         ts, _, _ = self._model_set(tmp_path)
-        ts.save_checked([ts.rows[1].annotation_id])
+        ts.history.check([ts.rows[1].annotation_id])
         assert self.checked(ts, tmp_path) == ["yes", "yes", "no"]
 
     def test_a_corrected_model_outline_is_checked(self, tmp_path):

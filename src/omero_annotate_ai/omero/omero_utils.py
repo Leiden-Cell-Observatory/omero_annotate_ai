@@ -6,7 +6,6 @@ useful across different workflows and not specific to micro-SAM annotation.
 """
 
 import logging
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -410,15 +409,6 @@ def set_access(conn: Any, table_id: int, image_id: int | None = None) -> SetAcce
         group=group.getName(),
         sharing=group_sharing(group),
     )
-
-
-def full_names(conn: Any, users: Iterable[str]) -> dict[str, str]:
-    """The full names of OMERO login names (only those found, with a full name)."""
-    found = {
-        user: conn.getObject("Experimenter", attributes={"omeName": user})
-        for user in users
-    }
-    return {u: e.getFullName() for u, e in found.items() if e and e.getFullName()}
 
 
 def list_group_members(conn, group_id: int) -> list[tuple[str, int]]:

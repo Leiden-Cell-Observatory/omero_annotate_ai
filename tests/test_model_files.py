@@ -31,7 +31,6 @@ def info_for(weights: bytes = WEIGHTS, **changes) -> ModelInfo:
         created="2026-12-21T10:00:00+00:00",
         trained_on=20,
         score={"images": 5, "truth": 91, "matched": 83, "extra": 6},
-        score_half=None,
         digest=hashlib.sha256(weights).hexdigest(),
         record={"images": [{"image": "omero:image:1", "conditions": {"dose": "1 µM"}}]},
     )

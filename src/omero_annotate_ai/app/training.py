@@ -28,7 +28,6 @@ import numpy as np
 from scipy.stats import binomtest
 from tifffile import imread
 
-from ..errors import OmeroAnnotateAIError
 from ..omero import model_files
 from ..processing.model_record import (
     ModelInfo,
@@ -40,7 +39,7 @@ from ..processing.scoring import Score, compare, match_objects, unmatched
 from ..processing.trainers import load_training_data
 from ..processing.training_functions import default_export_dir, export_training_set
 from ..rows import Row
-from ..words import count
+from ..words import are, count
 from . import envs
 from .models import ModelWorkers, defaults
 
@@ -59,10 +58,6 @@ FEW_TESTS = 3
 """With fewer test images than this, the page says that the score means little."""
 
 MANIFEST, IMAGES, RESULT = "training.json", "images", "result"
-
-
-class TrainingProblem(OmeroAnnotateAIError):
-    """Something the user can put right; the message says how."""
 
 
 class Stopped(Exception):
@@ -163,8 +158,8 @@ def _refusal(
     if not any(more):
         return "", ()
     text = (
-        f"Label {count(sum(more), 'more image')} first: training needs at least "
-        f"{LEAST_TRAINING} images to learn from and 1 to check the training with."
+        f"Label {count(sum(more), 'more image')} first: there are too few labelled "
+        "images to train with."
     )
     ids = (
         *_open(rows, "training")[: more[0]],
@@ -172,9 +167,8 @@ def _refusal(
     )
     if len(ids) < sum(more):
         return (
-            f"Training needs at least {LEAST_TRAINING} images to learn from and 1 to "
-            "check the training with, and this training set is too small. Make a new "
-            "one with more images.",
+            "This training set is too small to train with. Make a new one with more "
+            "images.",
             (),
         )
     return text, ids
@@ -185,9 +179,10 @@ def _test_warning(rows: Sequence[Row], test: int) -> tuple[str, tuple[str, ...]]
     if test >= FEW_TESTS or (test and not ids):
         return "", ()
     text = (
-        f"Only {count(test, 'test image')} labelled: the score will say little."
+        f"Only {are(test, 'test image')} labelled: that says little about how good "
+        "the model is."
         if test
-        else "No test images are labelled, so there will be no score."
+        else "No test image is labelled, so the model cannot be tested."
     )
     return text, ids
 
@@ -225,11 +220,6 @@ def folder_here(ts: Any) -> Path:
     """Where this computer trains; emptied before and after."""
     ref = ts.bundle_dir if ts.is_local else ts.table_id
     return default_export_dir(ref, ts.name, ts.home) / "training"
-
-
-def _set_id(ts: Any) -> str:
-    ref = ts.config.identity.local_uuid if ts.is_local else ts.table_id
-    return f"{ts.bundle_dir.parent.name}/{ref}"
 
 
 def make_folder(ts: Any, folder: Path, name: str) -> int:
