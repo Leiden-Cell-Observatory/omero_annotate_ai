@@ -13,6 +13,12 @@ from qtpy.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from qtpy.QtGui import QFocusEvent, QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
 from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
+from omero_annotate_ai.app.opengl import missing_opengl  # noqa: E402
+
+# As in the app: ask before the canvas is imported, which needs the QApplication.
+APP = QApplication.instance() or QApplication([])
+PROBLEM = missing_opengl()
+
 from omero_annotate_ai.app import canvas as canvas_module  # noqa: E402
 from omero_annotate_ai.app.canvas import Canvas  # noqa: E402
 
@@ -36,8 +42,8 @@ def canvas(qtbot):
     widget.close()
 
 
-def test_this_screen_can_draw_images(qapp):
-    assert canvas_module.missing_opengl() == ""
+def test_this_screen_can_draw_images():
+    assert PROBLEM == ""
 
 
 def image(shape=(200, 300)) -> np.ndarray:

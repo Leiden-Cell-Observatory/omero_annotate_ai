@@ -850,10 +850,10 @@ class TestMessages:
     ):
         ts = local_set(tmp_path, done=0)
         before = window.page
-        canvas = "omero_annotate_ai.app.canvas.missing_opengl"
-        monkeypatch.setattr(canvas, lambda: "Images cannot be drawn on this screen.")
+        problem = "Images cannot be drawn on this screen."
+        monkeypatch.setattr(window_module, "missing_opengl", lambda: problem)
         window.annotate(ts)
-        assert window.message.text.text() == "Images cannot be drawn on this screen."
+        assert window.message.text.text() == problem
         assert window.page is before
         assert not any(r.claimed_by for r in ts.rows)
 

@@ -39,6 +39,7 @@ from .background import Background, JobLine
 from .explore_data import View
 from .labels import wrapped
 from .models import ModelError, ModelWorkers
+from .opengl import missing_opengl
 from .page import Page
 from .run_model import outlined_in
 
@@ -314,12 +315,11 @@ class MainWindow(QMainWindow):
                 ),
             )
             return
-        from .annotate_page import AnnotatePage
-        from .canvas import missing_opengl
-
         if problem := missing_opengl():
             self.say(problem)
             return
+        from .annotate_page import AnnotatePage
+
         self.show_page(AnnotatePage(self, ts, review=review, ids=ids, at=at, back=back))
 
     def new_set(self) -> None:
