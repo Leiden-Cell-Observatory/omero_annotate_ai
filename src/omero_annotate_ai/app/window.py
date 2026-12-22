@@ -32,7 +32,7 @@ from qtpy.QtWidgets import (
 )
 
 from ..bundle import home_dir
-from ..errors import ConnectionFailed, OmeroAnnotateAIError
+from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
 from ..napari_plugin._workers import Worker, is_gone
 from . import theme
 from .models import ModelError, ModelWorkers
@@ -127,6 +127,7 @@ class MainWindow(QMainWindow):
         self.models = models if models is not None else ModelWorkers()
         self.conn: Any = None
         self.server = ""  # "user @ host" of the connection
+        self._opening = False
         self._closing = False
         self._closed = False
         self.unfinished = False
@@ -175,25 +176,37 @@ class MainWindow(QMainWindow):
         if isinstance(ref, int) and self.conn is None:
             self.log_in(lambda: self.open_set(ref, review=review, ids=ids))
             return
-        from ..trainingset import TrainingSet
+        if self._opening:  # a double-click asks twice
+            return
+        from ..trainingset import TrainingSet, needs_omero
         from .account import enter_group_of
 
         conn, home = self.conn, self.home
+        self._opening = True
         self.say("Opening the set, and repairing it if a run was interrupted")
 
         def open_it() -> TrainingSet:
-            if isinstance(ref, int):
-                enter_group_of(conn, ref)
+            enter_group_of(conn, ref)
             return TrainingSet.open(ref, conn, home=home)
 
         def opened(ts: TrainingSet) -> None:
+            self._opening = False
             self.message.clear()
+            if self.conn is not conn and needs_omero(ts.config):
+                return  # logged out meanwhile: it could not read an image
             if ts.read_only:  # the overview says what is possible, before any work
                 self.overview(ts)
             else:
                 self.annotate(ts, review=review, ids=ids)
 
-        self.run_io(open_it, opened, "open the set")
+        def failed(exc: BaseException) -> None:
+            self._opening = False
+            if isinstance(exc, WrongServer):
+                self.log_in(
+                    lambda: self.open_set(ref, review=review, ids=ids), exc.host
+                )
+
+        self.run_io(open_it, opened, "open the set", failed)
 
     def annotate(self, ts: Any, *, review: bool = False, ids: Any = None) -> None:
         from .annotate_page import AnnotatePage

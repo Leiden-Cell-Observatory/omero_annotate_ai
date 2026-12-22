@@ -5,6 +5,7 @@ import sys
 import textwrap
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +13,8 @@ import pytest
 pytest.importorskip("qtpy")
 
 from qtpy.compat import isalive  # noqa: E402
+from qtpy.QtCore import Qt  # noqa: E402
+from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QWidget  # noqa: E402
 
 from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
@@ -23,6 +26,7 @@ from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero.simple_connection import (  # noqa: E402
     SimpleOMEROConnection,
 )
+from omero_annotate_ai.trainingset import TrainingSet  # noqa: E402
 from tests.fakes import annotate, create_set, omero_set  # noqa: E402
 
 pytestmark = pytest.mark.napari
@@ -144,6 +148,229 @@ class TestSetsPage:
             lambda: page.status.text().startswith("No training"), timeout=5000
         )
         assert "New set" in page.status.text() or "new one" in page.status.text()
+
+
+@pytest.fixture
+def servers(window, tmp_path, monkeypatch):
+    """A set made on ``a.org``, and what its folder and ``b.org`` hold. Sets open with
+    the fakes; ``log_in`` asks nobody: it notes the host and connects to it."""
+    config, source, omero = omero_set(tmp_path, n_images=3)
+
+    def conn(host, uuid=None):
+        conn = omero.conn()
+        conn.host = host
+        conn.getConfigService.return_value.getDatabaseUuid.return_value = uuid or host
+        return conn
+
+    def make(storage="omero"):
+        config.storage = storage
+        return TrainingSet.create(
+            config,
+            conn("a.org"),
+            home=tmp_path / "home",
+            image_source=source,
+            omero_writes=omero,
+            images=[source.get_image(i) for i in (1, 2, 3)],
+        )
+
+    real = TrainingSet.open
+    monkeypatch.setattr(
+        TrainingSet,
+        "open",
+        lambda ref, conn, **kwargs: real(
+            ref, conn, image_source=source, omero_writes=omero, **kwargs
+        ),
+    )
+    monkeypatch.setattr(account, "find_container", lambda *a: None)
+    monkeypatch.setattr(sets_page, "find_tables", lambda *a: [])
+    opened, asked = [], []
+    monkeypatch.setattr(window, "annotate", lambda ts, **k: opened.append(ts))
+
+    def log_in(then=None, host=None, user=None):
+        asked.append(host)
+        window.set_connection(conn(str(host).partition(":")[0]), f"me @ {host}")
+        then()
+
+    monkeypatch.setattr(window, "log_in", log_in)
+    return SimpleNamespace(
+        conn=conn, make=make, opened=opened, asked=asked, omero=omero, source=source
+    )
+
+
+def listed(qtbot, window, n: int = 1):
+    """The sets page, once it shows ``n`` sets and has asked OMERO for more."""
+    window.go_home()
+    page = window.page
+    qtbot.waitUntil(
+        lambda: page.list.count() == n and not page.status.text().startswith("Looking"),
+        timeout=5000,
+    )
+    return page
+
+
+class TestSetsOnOtherServers:
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_logged_out_the_login_is_for_the_sets_server(
+        self, qtbot, window, servers, storage
+    ):
+        """Also for a set kept on this computer: its images are on OMERO."""
+        servers.make(storage)
+        page = listed(qtbot, window)
+        page._activated(page.list.item(0))
+        qtbot.waitUntil(lambda: len(servers.opened) == 1, timeout=5000)
+        assert servers.asked == ["a.org:4064"]
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_on_another_server_it_says_where_the_set_is_and_offers_the_login(
+        self, qtbot, window, servers, storage, monkeypatch
+    ):
+        servers.make(storage)
+        window.conn = servers.conn("b.org")
+        page = listed(qtbot, window)
+        said, say = [], window.say
+        monkeypatch.setattr(window, "say", lambda *a: (said.append(a[0]), say(*a)))
+        page._activated(page.list.item(0))
+        qtbot.waitUntil(lambda: len(servers.opened) == 1, timeout=5000)
+        assert "fake_set belongs to the OMERO server a.org:4064. Log in there" in (
+            " ".join(said)
+        )
+        assert servers.asked == ["a.org:4064"]
+        assert servers.opened[0].conn.host == "a.org"
+
+    def test_the_same_server_under_another_name_needs_no_login(
+        self, qtbot, window, servers
+    ):
+        servers.make()
+        window.conn = servers.conn("127.0.0.1", uuid="a.org")
+        page = listed(qtbot, window)
+        page._activated(page.list.item(0))
+        qtbot.waitUntil(lambda: len(servers.opened) == 1, timeout=5000)
+        assert servers.asked == []
+
+    def test_a_table_id_is_one_set_per_server(
+        self, qtbot, window, servers, monkeypatch
+    ):
+        ts = servers.make()
+        monkeypatch.setattr(
+            sets_page, "find_tables", lambda *a: [(ts.table_id, "theirs.h5", "")]
+        )
+        window.conn = servers.conn("b.org")
+        page = listed(qtbot, window, 2)
+        assert [r.name.text() for r in rows(page)] == ["fake_set", "theirs"]
+        window.conn = servers.conn("alias.of.a", uuid="a.org")
+        page = listed(qtbot, window, 1)
+        assert [r.name.text() for r in rows(page)] == ["fake_set"]
+
+    def test_sets_of_the_old_login_leave_the_list_at_once(
+        self, qtbot, window, servers, monkeypatch
+    ):
+        monkeypatch.setattr(sets_page, "find_tables", lambda *a: [(7, "x.h5", "")])
+        window.conn = servers.conn("a.org")
+        page = listed(qtbot, window)
+        window.set_connection(None, "")
+        assert page.list.count() == 0
+
+    def test_a_folder_here_shows_the_progress_on_omero(
+        self, qtbot, window, servers, monkeypatch
+    ):
+        """Ben finished the set on his computer."""
+        servers.make()
+        real = sets_page.summarize
+
+        def summary(ref, conn=None):
+            if isinstance(ref, int):
+                return Mock(progress={"training": (3, 3)})
+            return real(ref, conn)
+
+        monkeypatch.setattr(sets_page, "summarize", summary)
+        monkeypatch.setattr(
+            sets_page, "set_access", lambda conn, table: Mock(write=True)
+        )
+        window.conn = servers.conn("b.org")
+        (row,) = rows(listed(qtbot, window))
+        qtbot.wait(100)
+        assert row.progress.text() == "0 of 3 images"  # another server: not asked
+        window.conn = servers.conn("a.org")
+        page = listed(qtbot, window)
+        qtbot.waitUntil(
+            lambda: rows(page)[0].progress.text() == "3 of 3 images", timeout=5000
+        )
+
+    def test_a_list_that_stops_says_so(self, qtbot, window, servers, monkeypatch):
+        monkeypatch.setattr(sets_page, "LISTED", 3)
+        monkeypatch.setattr(
+            sets_page,
+            "find_tables",
+            lambda conn, limit: [(i, f"s{i}", "") for i in range(3)][:limit],
+        )
+        window.conn = servers.conn("a.org")
+        page = listed(qtbot, window, 3)
+        assert "3 newest are listed" in page.status.text()
+        monkeypatch.setattr(sets_page, "LISTED", 4)
+        assert listed(qtbot, window, 3).status.text() == ""
+
+
+class TestOpenSet:
+    def test_a_double_click_opens_a_set_once(self, qtbot, window, tmp_path, servers):
+        servers.make("local")
+        window.conn = servers.conn("a.org")
+        window.show()
+        page = listed(qtbot, window)
+        spot = page.list.visualItemRect(page.list.item(0)).center()
+        port, left = page.list.viewport(), Qt.MouseButton.LeftButton
+        QTest.mouseClick(port, left, pos=spot)
+        QTest.mouseDClick(port, left, pos=spot)
+        qtbot.waitUntil(lambda: bool(servers.opened), timeout=5000)
+        window.io.run(lambda: None, lambda _: None, print).result(5)
+        qtbot.wait(50)
+        assert len(servers.opened) == 1
+        page._activated(page.list.item(0))  # and again once that is done
+        qtbot.waitUntil(lambda: len(servers.opened) == 2, timeout=5000)
+
+    def test_a_set_that_cannot_be_opened_can_be_tried_again(
+        self, qtbot, window, tmp_path
+    ):
+        for _ in range(2):
+            window.open_set(tmp_path / "gone")
+            qtbot.waitUntil(
+                lambda: "No training set" in window.message.text.text(), timeout=5000
+            )
+            window.say("")
+
+    def test_logging_out_while_a_set_opens_stops_it(self, qtbot, window, servers):
+        ts = servers.make()
+        window.conn = servers.conn("a.org")
+        window.open_set(ts.table_id)
+        window.set_connection(None, "")
+        window.io.run(lambda: None, lambda _: None, print).result(5)
+        qtbot.wait(50)
+        assert servers.opened == []
+        assert not window.message.isVisibleTo(window)
+
+    def test_opening_waits_for_one_progress_at_most(self, qtbot, window, monkeypatch):
+        """The other sets of a long list are read after it."""
+        reading, go_on = [], threading.Event()
+
+        def slow(ref, conn=None):
+            reading.append(ref)
+            go_on.wait(5)
+            return Mock(progress={"training": (1, 2)})
+
+        monkeypatch.setattr(sets_page, "summarize", slow)
+        monkeypatch.setattr(sets_page, "set_access", lambda *a: Mock(write=True))
+        monkeypatch.setattr(
+            sets_page, "find_tables", lambda *a: [(i, f"s{i}", "") for i in range(5)]
+        )
+        window.conn = Mock(host="a.org", port=4064)
+        page = listed(qtbot, window, 5)
+        qtbot.waitUntil(lambda: reading == [0], timeout=5000)
+        before = window.io.run(lambda: list(reading), lambda _: None, print)
+        go_on.set()
+        assert before.result(5) == [0]
+        qtbot.waitUntil(
+            lambda: all(r.progress.text() == "1 of 2 images" for r in rows(page)),
+            timeout=5000,
+        )
 
 
 class TestLogin:

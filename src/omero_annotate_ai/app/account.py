@@ -9,6 +9,7 @@ the server, so a copy of its token is worth nothing afterwards.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import QPoint
@@ -21,6 +22,7 @@ from ..omero.omero_utils import (
     group_sharing,
 )
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
+from ..trainingset import on_server, read_set_config
 from .login import server_label
 
 if TYPE_CHECKING:
@@ -80,8 +82,15 @@ def switch_group(conn: Any, group_id: int) -> None:
     conn.SERVICE_OPTS.setOmeroGroup(str(group_id))
 
 
-def enter_group_of(conn: Any, table_id: int) -> None:
+def enter_group_of(conn: Any, ref: int | Path) -> None:
     """Switch to the group a set is in, so it opens whatever group is chosen."""
+    if isinstance(ref, int):
+        table_id = ref
+    else:
+        config = read_set_config(ref)
+        table_id = config.identity.table_id
+        if table_id is None or conn is None or on_server(config, conn) is False:
+            return  # not on this OMERO server
     group = find_container(conn, "FileAnnotation", table_id)
     if group is not None:
         switch_group(conn, group)
