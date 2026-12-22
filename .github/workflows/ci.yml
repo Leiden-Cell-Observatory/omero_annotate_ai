@@ -108,6 +108,7 @@ jobs:
     timeout-minutes: 20
     env:
       UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\env
+      QT_QPA_PLATFORM: windows  # the tests take "offscreen" otherwise
     steps:
     - uses: actions/checkout@v7
 
