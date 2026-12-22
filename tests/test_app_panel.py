@@ -9,6 +9,7 @@ import sys
 import textwrap
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -31,7 +32,13 @@ from qtpy.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from omero_annotate_ai.app import account, run_job, sets, step_images  # noqa: E402
+from omero_annotate_ai.app import (  # noqa: E402
+    account,
+    look,
+    run_job,
+    sets,
+    step_images,
+)
 from omero_annotate_ai.app import panel as panel_module  # noqa: E402
 from omero_annotate_ai.app.image_list import (  # noqa: E402
     CONDITION,
@@ -62,6 +69,7 @@ from tests.fakes import annotate, another_program, create_set, omero_set  # noqa
 pytestmark = pytest.mark.napari
 
 PASSWORD = "pa55-only-in-memory"
+REPO = Path(__file__).parents[1]
 
 
 def local_set(tmp_path, done: int, name: str = "organoids"):
@@ -293,6 +301,43 @@ def servers(panel, tmp_path, monkeypatch):
     return SimpleNamespace(
         conn=conn, make=make, opened=opened, asked=asked, omero=omero
     )
+
+
+class TestTheHeadings:
+    def test_they_say_where_the_work_is(self, qtbot, panel, tmp_path):
+        badges = lambda: [panel._badges[name].text() for name, _ in panel_module.STEPS]  # noqa: E731
+        assert badges() == ["1", "2", "3", "4", "5"]
+        panel.use_set(local_set(tmp_path, done=1))
+        panel.go_to("label")
+        assert badges() == ["✓", "2", "3", "4", "5"]
+        assert panel._badges["label"].property("state") == "open"
+        line = panel.progress["label"]
+        assert (line.value(), line.maximum(), line.isHidden()) == (1, 3, False)
+        assert look.STEP_COLOURS["label"] in panel.styleSheet()
+        panel.show_counts(saved=[row.annotation_id for row in panel.ts.rows])
+        assert badges() == ["✓", "✓", "3", "4", "5"] and line.isHidden()
+        panel.use_set(None)
+        assert badges() == ["1", "2", "3", "4", "5"]
+
+    def test_help_opens_the_guide_at_the_step(self, panel, tmp_path, monkeypatch):
+        opened = []
+        monkeypatch.setattr(
+            panel_module.QDesktopServices, "openUrl", lambda url: opened.append(url)
+        )
+        panel.show_help()
+        panel.use_set(local_set(tmp_path, done=0))
+        panel.go_to("run")
+        panel.help.click()
+        assert [url.fragment() for url in opened] == ["1-images", "4-run-on-all-images"]
+        heads = (REPO / "docs" / "app.md").read_text(encoding="utf-8")
+        assert "\n## 1 Images\n" in heads and "\n## 4 Run on all images\n" in heads
+        assert (
+            opened[0]
+            .toString()
+            .startswith(
+                "https://leiden-cell-observatory.github.io/omero_annotate_ai/app/"
+            )
+        )
 
 
 class TestOpening:
@@ -982,3 +1027,27 @@ class TestTheApp:
         assert __main__.main([]) == 0
         assert not gateway.isEnabledFor(logging.INFO)  # it logs the key at INFO
         assert certificates._required
+
+    def test_it_is_also_a_widget_in_a_napari_that_is_open(
+        self, qtbot, tmp_path, monkeypatch
+    ):
+        """What napari's Plugins menu makes: the same panel, and what is open there
+        stays. (Through the menu itself: ``test_app_canvas.py``.)"""
+        from napari.components import ViewerModel
+
+        monkeypatch.setenv("OMERO_ANNOTATE_AI_HOME", str(tmp_path))
+        monkeypatch.setattr(certificates, "_required", False)
+        viewer = ViewerModel()
+        viewer.add_image(np.zeros((8, 8)), name="my own")
+        panel = panel_module.InNapari(viewer)
+        qtbot.addWidget(panel)
+        try:
+            assert panel.at == "images" and panel.home == tmp_path
+            assert certificates._required
+            panel.use_set(local_set(tmp_path, done=0))
+            panel.go_to("label")
+            qtbot.waitUntil(lambda: panel.viewer.labels is not None, timeout=20000)
+            panel.go_to("images")
+            assert [layer.name for layer in viewer.layers] == ["my own"]
+        finally:
+            panel.shut_down()

@@ -13,8 +13,7 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from ..processing.scoring import match_objects
-from . import parts, viewer
-from .labels import wrapped
+from . import look, parts, viewer
 from .model_choice import ModelChoice
 from .step import Part
 
@@ -37,9 +36,10 @@ class Compare(Part):
         self._models = dict(models)
         self._found: dict[str, tuple[np.ndarray, str]] = {}
         self._waiting = 0
-        self.about = wrapped(
-            "Each model labels this image in a layer of its own. Click on a model to "
-            "see what it found, or use the eyes in the layer list to see more than one."
+        self.about = parts.Hint(
+            "Each model labels this image in a layer of its own, in its colour. Click "
+            "on a model to see what it found, or use the eyes in the layer list to see "
+            "more than one."
         )
         self.list = QTreeWidget()
         self.list.setRootIsDecorated(False)
@@ -49,14 +49,18 @@ class Compare(Part):
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(MODEL, QHeaderView.ResizeMode.Stretch)
+        self._colours = {
+            title: viewer.found_colour(i) for i, title in enumerate(self._models)
+        }
         for title in self._models:
             item = QTreeWidgetItem([title])
             item.setToolTip(MODEL, title)
+            item.setIcon(MODEL, look.dot(self._colours[title]))
             item.setCheckState(MODEL, Qt.CheckState.Checked)
             self.list.addTopLevelItem(item)
         self.list.currentItemChanged.connect(lambda *_: self._look())
-        self.run = parts.button("Run", self.run_ticked)
-        self.take = parts.button("Use these labels", self._take)
+        self.run = parts.button("Run", self.run_ticked, "right_arrow")
+        self.take = parts.button("Use these labels", self._take, "check")
         self.close_button = parts.button("Close", self.closed.emit)
         row = QHBoxLayout()
         for button in (self.run, self.take, self.close_button):
@@ -100,7 +104,7 @@ class Compare(Part):
 
         def done(result: tuple[np.ndarray, str]) -> None:
             found = self._found[title] = result
-            self.viewer.show_found(title, found[0])
+            self.viewer.show_found(title, found[0], self._colours[title])
             item.setText(OBJECTS, f"{viewer.count(found[0]):,}")
             mine: Any = self.viewer.labels
             if mine is not None and np.any(mine.data):

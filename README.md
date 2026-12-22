@@ -34,6 +34,8 @@ Training needs an NVIDIA graphics card, or hours; the rest works without.
 
 - **Windows:** `OMERO-Annotate-Setup.exe` from the [releases](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/releases).
 - **macOS (Apple processor) and Linux:** `install.sh` from the same page, then `sh install.sh`.
+- **In a napari you already use (0.10):** `pip install "omero-annotate-ai[app]"`, then
+  *Plugins → OMERO Annotate*. It is the same panel.
 
 [The five steps, with pictures](https://leiden-cell-observatory.github.io/omero_annotate_ai/app/) ·
 [Which computers and graphics cards](https://leiden-cell-observatory.github.io/omero_annotate_ai/installation/#install-the-desktop-app)

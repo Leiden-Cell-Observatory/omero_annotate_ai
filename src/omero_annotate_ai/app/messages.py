@@ -58,7 +58,7 @@ class MessageLine(QFrame):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setProperty("role", "message")
         layout = QVBoxLayout(self)
         self.text = wrapped()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -80,6 +80,10 @@ class MessageLine(QFrame):
         details: str = "",
         action: tuple[str, Callable[[], Any]] | None = None,
     ) -> None:
+        """``details`` come with a problem, which is shown in red."""
+        self.setProperty("kind", "problem" if details else "")
+        self.style().unpolish(self)
+        self.style().polish(self)
         self.text.setText(text)
         self.details = details
         self.copy.setVisible(bool(details))

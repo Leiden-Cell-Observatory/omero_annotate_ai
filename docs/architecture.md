@@ -62,8 +62,11 @@ Rules the core keeps:
 | When it does it | `jobs.py` (the training process); `background.py`, `run_job.py` |
 | The two exports | `save_results.py`, `publish.py` |
 | Login, account, messages, small widgets | `login.py`, `account.py`, `messages.py`, `parts.py`, `labels.py`, `image_list.py`, `curve.py` |
+| Colours, icons, the style sheet | `look.py`: one colour per step, in napari's theme. Check both themes |
 
 - The app never imports PyTorch. A model that crashes does not take the window with it.
+- The app is napari with `Panel` docked (`__main__.py`). `InNapari` is the same panel for napari's
+  Plugins menu (`napari_plugin/napari.yaml`); it must not use napari's private parts of the viewer.
 - OMERO and the folder are used on the IO worker, models on the compute worker
   (`napari_plugin/_workers.py`), one thread each.
 - Everything that changes labels goes through napari's Labels layer, so its undo takes it back.

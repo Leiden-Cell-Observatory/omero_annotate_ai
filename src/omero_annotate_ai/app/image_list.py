@@ -8,10 +8,12 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from qtpy.QtCore import Qt, Signal
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from ..core.annotation_config import AnnotationConfig
 from ..rows import Row, blind_order, natural
+from . import look
 
 DONE, NAME, CONDITION, LABELS = range(4)
 
@@ -104,6 +106,8 @@ class ImageList(QTreeWidget):
             Counter(r.image_uri for r in rows),
         )
         several_times = len({r.timepoint for r in rows}) > 1
+        ink = self.palette().text()
+        faint = self.palette().placeholderText()
         for row in rows:
             item = self._items[row.annotation_id]
             place = row.well or row.image_name
@@ -118,6 +122,9 @@ class ImageList(QTreeWidget):
                 place = blind[key]
             out = (row.excluded or key in excluded) and key not in done
             item.setText(DONE, "✓" if key in done else "")
+            item.setForeground(DONE, QColor(look.GOOD))
+            for column in (NAME, CONDITION, LABELS):  # an excluded one is paler
+                item.setForeground(column, faint if out else ink)
             item.setText(NAME, f"{place}, excluded" if out and not told else place)
             item.setToolTip(NAME, "" if blind else row.image_name)
             item.setText(CONDITION, "excluded" if out else conditions.get(key, ""))

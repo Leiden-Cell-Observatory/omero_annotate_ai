@@ -13,8 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from qtpy.QtCore import QPoint
-from qtpy.QtWidgets import QMenu, QPushButton
+from qtpy.QtCore import QPoint, QSize, Qt
+from qtpy.QtWidgets import (
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
+    QStylePainter,
+)
 
 from ..omero.omero_utils import (
     Sharing,
@@ -29,7 +36,7 @@ from ..omero.simple_connection import (
 )
 from ..omero.tokens import forget_login
 from ..trainingset import on_server, read_set_config
-from .labels import on_button
+from .labels import on_button, tip
 from .login import server_label
 from .models_dialog import show_models
 
@@ -119,8 +126,20 @@ class AccountButton(QPushButton):
         self.account: Account | None = None
         self.setProperty("role", "link")
         self.setAccessibleName("Account")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.clicked.connect(self._open)
         self.refresh()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        """A long server name is cut where the panel ends; the tooltip has all of it."""
+        return QSize(48, super().minimumSizeHint().height())
+
+    def paintEvent(self, _: Any) -> None:  # noqa: N802
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        mode = Qt.TextElideMode.ElideRight
+        option.text = self.fontMetrics().elidedText(self.text(), mode, self.width() - 8)
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
 
     # --- what it shows --------------------------------------------------------------
 
@@ -145,6 +164,7 @@ class AccountButton(QPushButton):
         if self.account is not None:
             text += f", {self.account.group.name}"
         self.setText(on_button(text))
+        self.setToolTip(tip(text) if self.panel.conn is not None else "")
 
     # --- the menu -------------------------------------------------------------------
 

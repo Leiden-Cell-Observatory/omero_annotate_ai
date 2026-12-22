@@ -26,6 +26,8 @@ from omero_annotate_ai.app.models import (  # noqa: E402
     DEFAULT_SAM,
     IDENTIFY,
     MICROSAM_LOAD,
+    PARAMS,
+    SAM_EM,
     SCRIPTS,
     TORCH,
     ModelError,
@@ -33,18 +35,23 @@ from omero_annotate_ai.app.models import (  # noqa: E402
     Prompt,
     Scripts,
     _Service,
+    defaults,
     describe,
 )
+from omero_annotate_ai.app.step_label import SAM, points_along  # noqa: E402
 
 STANDIN_LOAD = """
 import numpy as np
 images = {}
 def embed(key, pixels):
     images[key] = pixels
-def outline(key, points, out):
+def outline(key, points, around, out):
     if key not in images:
         raise KeyError(f"No embedding for {key}")
     pixels = images[key]
+    if around is not None:  # what was drawn, as the model gets it
+        out[:] = around
+        return
     y, x = (int(v) for v in points[0])
     out[:] = pixels == pixels[y, x]
 task.export(embed=embed, outline=outline)
@@ -60,7 +67,9 @@ embed(key, image.ndarray().copy())
 with open(path + ".log", "a") as log:
     log.write(model_type + chr(10))
 """,
-            "outline": "outline(key, points, out.ndarray())",
+            "outline": """
+outline(key, points, None if around is None else around.ndarray(), out.ndarray())
+""",
         },
     ),
     "echo": Scripts(
@@ -316,6 +325,25 @@ threading.Thread.start = no_memory
             workers.outline("a", Prompt(points=((8.0, 8.0, True),)))
         assert asked[0] == asked[1] != asked[2] == asked[3]
 
+    def test_what_is_drawn_around_an_object_reaches_the_model_filled(
+        self, workers, tmp_path
+    ):
+        """In the part of the image the model reads, which begins elsewhere."""
+        workers.embed("a", np.zeros((1024, 1024), np.uint16), tmp_path / "a")
+        corners = [(600, 620), (600, 700), (680, 700), (680, 620)]
+        mask = workers.outline("a", Prompt.drawn_around(corners))
+        ys, xs = np.nonzero(mask)
+        assert (ys.min(), ys.max(), xs.min(), xs.max()) == (600, 680, 620, 700)
+        assert mask.sum() == 81 * 81
+        # A point is no reason for the model to see less of it.
+        prompt = Prompt.drawn_around([(8, 8), (8, 30), (30, 8)])
+        assert prompt.box == (8, 8, 30, 30) and len(prompt.around) == 3
+
+    def test_no_method_for_packed_objects_with_a_model_for_em(self, workers):
+        chosen = {"variant": "hvit_s_em_mito", "method": "dense"}
+        with pytest.raises(ModelError, match="not there for this model"):
+            workers.propose("microsam", discs(), chosen)
+
     def test_a_box_is_answered_from_the_tile_that_holds_it(self):
         prompt = Prompt(points=((400, 555, True),), box=(300, 250, 500, 550))
         rows, columns = prompt.tile((1024, 1024)).crop
@@ -476,17 +504,26 @@ class TestMicroSamScript:
 
         util = ModuleType("micro_sam.v2.util")
 
+        class Sam(str):
+            model_type, image_encoder = "hvit_t", None
+
         def build(device, model_type="", checkpoint_path=""):
             built.append(model_type or checkpoint_path)
             assert device == "cuda"
-            return built[-1]
+            return Sam(built[-1])
 
         util.get_sam2_model = build
         util.get_sam2_image_predictor = lambda model: SimpleNamespace(model=model)
         util.precompute_image_embeddings = precompute
         util.set_precomputed = lambda *_: None
         prompts = ModuleType("micro_sam.v2.prompt_based_segmentation")
-        prompts.promptable_segmentation_2d = lambda predictor, **_: np.ones((1, 4, 4))
+        asked = []
+
+        def outlined(predictor, **prompt):
+            asked.append(prompt)
+            return np.ones((1, 4, 4))
+
+        prompts.promptable_segmentation_2d = outlined
         mps = SimpleNamespace(is_available=lambda: False)
         checked = []
 
@@ -506,10 +543,19 @@ class TestMicroSamScript:
             sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
         )
         whole = ModuleType("micro_sam.v2.automatic_segmentation")
-        whole.automatic_instance_segmentation = None
+        whole.automatic_instance_segmentation = (
+            lambda predictor, how, pixels, **chosen: (how, chosen)
+        )
         monkeypatch.setitem(sys.modules, whole.__name__, whole)
         parts = ModuleType("micro_sam.v2.instance_segmentation")
-        parts.get_decoder = parts.get_instance_segmentation_generator = None
+        parts.get_decoder = lambda *_, **__: "decoder"
+        made = []
+
+        def generator(segmentation_mode, **_):
+            made.append(segmentation_mode)
+            return segmentation_mode
+
+        parts.get_instance_segmentation_generator = generator
         parts.find_decoder_checkpoint = lambda own: f"{own}_decoder"
         monkeypatch.setitem(sys.modules, parts.__name__, parts)
         task = SimpleNamespace(export=lambda **_: None, outputs={})
@@ -517,6 +563,10 @@ class TestMicroSamScript:
         exec(MICROSAM_LOAD, scope)
         return SimpleNamespace(
             embed=scope["embed"],
+            outline=scope["outline"],
+            find_all=scope["find_all"],
+            asked=asked,
+            made=made,
             built=built,
             computed=computed,
             checked=checked,
@@ -542,6 +592,31 @@ class TestMicroSamScript:
         script.embed("a", np.zeros((4, 4)), "p", str(own), 4)
         assert script.checked == [str(own), f"{own}_decoder"]
         assert script.built == [str(own)]
+
+    def test_what_was_drawn_around_goes_with_its_box(self, script):
+        script.embed("a", np.zeros((4, 4)), "p", "one", 4)
+        around, out = np.eye(4, dtype=np.uint8), np.zeros((4, 4), np.uint8)
+        script.outline("a", [], [], [0, 0, 4, 4], around, out)
+        (prompt,) = script.asked
+        assert set(prompt) == {"boxes", "masks"}
+        assert np.array_equal(prompt["masks"][0], np.eye(4, dtype=bool)) and out.all()
+        script.outline("a", [[1, 1]], [1], None, None, out)
+        assert set(script.asked[-1]) == {"points", "labels"}
+
+    def test_the_method_and_what_is_set_are_handed_on(self, script):
+        """0 leaves a threshold to micro-SAM, which has one per model."""
+        sam, pixels = "one", np.zeros((4, 4))
+        assert script.find_all(sam, pixels, "sparse", 0, 0) == (
+            "ais",
+            {"ndim": 2, "verbose": False, "device": "cuda", "mode": "sparse"},
+        )
+        how, chosen = script.find_all(sam, pixels, "dense", 0.5, 30.0)
+        assert how == "ais" and chosen["mode"] == "dense"
+        assert chosen["foreground_threshold"] == 0.5 and chosen["min_size"] == 30
+        how, chosen = script.find_all(sam, pixels, "apg", 0, 0)
+        assert how == "apg" and "mode" not in chosen
+        script.find_all(sam, pixels, "apg", 0, 0)
+        assert script.made == ["ais", "apg"]  # each made once
 
     def test_a_file_that_was_half_written_is_made_again(self, script, tmp_path):
         half = tmp_path / "half"
@@ -632,6 +707,12 @@ class TestDescribe:
         )
         assert text == "cellpose4:cpsam diameter=30 flow_threshold=0.4"
 
+    def test_how_micro_sam_found_all_objects(self):
+        text = describe("microsam", defaults("microsam") | {"min_size": 30.0})
+        assert text == (
+            "microsam:hvit_t_cells method=sparse foreground_threshold=0 min_size=30"
+        )
+
     def test_own_model_by_file_name(self):
         text = describe("stardist", {"variant": "x", "own_model": "/m/organoids_v2"})
         assert text.startswith("stardist:organoids_v2")
@@ -657,12 +738,34 @@ class TestMicroSamContract:
                 named = {k.arg: None for k in call.keywords if k.arg}
                 if len(named) < len(call.keywords):  # **kwargs, filled by name
                     named |= dict.fromkeys(
-                        ("model_type", "checkpoint_path")
-                        if call.func.id == "get_sam2_model"
-                        else ("points", "labels", "boxes")
+                        {
+                            "get_sam2_model": ("model_type", "checkpoint_path"),
+                            "promptable_segmentation_2d": (
+                                "points",
+                                "labels",
+                                "boxes",
+                                "masks",
+                            ),
+                            "automatic_instance_segmentation": ("mode",),
+                        }[call.func.id]
                     )
                 signature = inspect.signature(used[call.func.id])
                 signature.bind(*call.args, **named)
+
+    def test_the_models_and_methods_offered_are_micro_sams(self):
+        pytest.importorskip("micro_sam")
+        from micro_sam._model_settings import DEFAULT_POSTPROCESSING
+        from micro_sam.v2 import postprocessing
+        from micro_sam.v2.util import FINETUNED_MODELS, SUPPORTED_MODELS
+
+        offered = PARAMS["microsam"]
+        assert set(SAM) == {*FINETUNED_MODELS, *SUPPORTED_MODELS}
+        assert sorted(offered["variant"]) == sorted(FINETUNED_MODELS)
+        for name in offered["variant"]:
+            tables = DEFAULT_POSTPROCESSING[name[7:]][name[:6]]
+            assert ("dense" in tables) == (name not in SAM_EM), name
+        taken = inspect.signature(postprocessing.flow_instance_segmentation)
+        assert {"foreground_threshold", "min_size"} <= set(taken.parameters)
 
 
 def disc(shape, center, radius):
@@ -711,6 +814,26 @@ class TestRealMicroSam:
         image = (rng.normal(1000, 5, truth.shape) + truth * 80).astype(np.uint16)
         found = sam.propose("microsam", image, {})
         assert found.max() == 2 and iou(found > 0, truth) > 0.8
+        found = sam.propose("microsam", image, {"method": "apg"})
+        assert found.max() == 2 and iou(found > 0, truth) > 0.8
+        none = sam.propose("microsam", image, {"min_size": 50000.0})
+        assert none.max() == 0  # no disc is that large
+
+    def test_a_lasso_and_a_line_on_a_disc(self, sam, tmp_path):
+        """Drawn closely around the disc, and a line across it."""
+        shape, (y, x), radius = (512, 512), (256, 300), 40
+        truth = disc(shape, (y, x), radius)
+        rng = np.random.default_rng(0)
+        image = (rng.normal(1000, 5, shape) + truth * 80).astype(np.uint16)
+        sam.embed("lasso", image, tmp_path / "lasso.zarr")
+        turns = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        far = radius + 8
+        ring = [(y + far * np.sin(a), x + far * np.cos(a)) for a in turns]
+        mask = sam.outline("lasso", Prompt.drawn_around(ring))
+        assert iou(mask, truth) > 0.85, iou(mask, truth)
+        line = points_along([(y, x - 30), (y, x + 30)], shape)
+        mask = sam.outline("lasso", Prompt(points=tuple((*p, True) for p in line)))
+        assert iou(mask, truth) > 0.8, iou(mask, truth)
 
     def test_click_on_a_disc_in_the_corner_of_a_large_image(self, sam, tmp_path):
         self._check(sam, tmp_path, (3000, 3000), (2800, 2750), 60)

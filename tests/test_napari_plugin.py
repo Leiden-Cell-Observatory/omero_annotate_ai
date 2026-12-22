@@ -1536,10 +1536,12 @@ def test_manifest_is_valid_and_points_at_the_widget():
     import omero_annotate_ai.napari_plugin as plugin
 
     manifest = PluginManifest.from_file(Path(plugin.__file__).with_name("napari.yaml"))
-    (command,) = manifest.contributions.commands or []
-    module, _, attr = (command.python_name or "").partition(":")
-    widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
-    assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
+    commands = manifest.contributions.commands or []
+    assert len(commands) == 2  # the app's panel, and this plugin
+    for command in commands:
+        module, _, attr = (command.python_name or "").partition(":")
+        widget_cls = getattr(__import__(module, fromlist=[attr]), attr)
+        assert "napari_viewer" in inspect.signature(widget_cls.__init__).parameters
 
 
 def test_teardown_detaches_the_tracker(make_napari_viewer):

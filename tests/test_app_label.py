@@ -13,13 +13,19 @@ pytest.importorskip("pytestqt")
 
 from napari.layers import Labels  # noqa: E402
 from napari.utils.key_bindings import KeymapHandler  # noqa: E402
-from qtpy.QtWidgets import QDoubleSpinBox, QMessageBox  # noqa: E402
+from qtpy.QtWidgets import QDoubleSpinBox, QLabel, QMessageBox  # noqa: E402
 
 from omero_annotate_ai import trainingset  # noqa: E402
 from omero_annotate_ai.app import loop as loop_module  # noqa: E402
 from omero_annotate_ai.app import viewer  # noqa: E402
-from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
-from omero_annotate_ai.app.panel import left_over  # noqa: E402
+from omero_annotate_ai.app.models import (  # noqa: E402
+    ModelError,
+    Prompt,
+    defaults,
+    describe,
+)
+from omero_annotate_ai.app.panel import WIDTH, left_over  # noqa: E402
+from omero_annotate_ai.app.step_label import points_along  # noqa: E402
 from omero_annotate_ai.bundle import Accepted, mask_path, write_mask  # noqa: E402
 from omero_annotate_ai.errors import SessionEnded  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
@@ -234,6 +240,24 @@ def answer(monkeypatch):
 
 
 class TestGoingThrough:
+    def test_the_step_is_not_wider_than_the_panel(self, start, lab, panel):
+        """Or it is cut off at the side: the panel does not scroll sideways."""
+        start(lab(context=True))
+        panel.account.setText("somebody @ omero.a-long-name.example.org, Cell lab")
+        panel.show()
+        settings = panel.step.model_panel
+        for at in range(settings.model.count()):  # the settings of each model, open
+            settings.model.setCurrentIndex(at)
+            settings.model.activated.emit(at)
+            settings.gear.setChecked(True)
+            settings.gear.clicked.emit(True)
+            wide = panel.room.widget().minimumSizeHint().width()
+            assert wide <= WIDTH, f"{settings.model.currentText()}: {wide}"
+        for name in ("train", "run", "export", "images"):
+            panel.go_to(name)
+            wide = panel.room.widget().minimumSizeHint().width()
+            assert wide <= WIDTH, f"{name}: {wide}"
+
     def test_what_is_drawn_is_saved_and_the_next_image_comes(self, start, lab):
         ts = lab()
         me = start(ts)
@@ -674,22 +698,70 @@ class TestModels:
         assert np.array_equal(me.labels > 0, me.truth == 1)
         layers = me.panel.viewer.napari.layers
         assert len(layers["Box"].data) == 1
-        me.step.refine(CENTRES[1], belongs=True)
+        me.step.refine([CENTRES[1]], True)
         me.until(lambda: np.array_equal(me.labels == 1, np.isin(me.truth, (1, 2))))
-        me.step.refine(CENTRES[1], belongs=False)
+        me.step.refine([CENTRES[1]], False)
         me.until(lambda: np.array_equal(me.labels > 0, me.truth == 1))
         assert [p[2] for p in models.prompts[-1].points] == [True, False]
         assert len(layers["Points"].data) == 2 and me.count == 1
         me.panel.viewer.labels.undo()
         assert np.array_equal(me.labels > 0, np.isin(me.truth, (1, 2)))
 
+    def test_a_lasso_and_a_line_and_a_line_that_corrects(self, start, lab, models):
+        me = start(lab())
+        (y, x), (y2, x2) = CENTRES[0], CENTRES[1]
+        around = [
+            (y - 20, x - 20),
+            (y - 20, x + 20),
+            (y + 25, x + 20),
+            (y + 25, x - 20),
+        ]
+        me.step._ask(Prompt.drawn_around(around))
+        me.until(lambda: me.count == 1)
+        assert np.array_equal(me.labels > 0, me.truth == 1)
+        assert len(models.prompts[-1].around) == 4
+        shown = me.panel.viewer.napari.layers["Box"]
+        assert list(shown.shape_type) == ["polygon"]  # what was drawn, not its box
+
+        me.step.line_across([(y2 - 8, x2 - 8), (y2 + 8, x2 + 8)])
+        me.until(lambda: me.count == 2)
+        assert np.array_equal(me.labels == 2, me.truth == 2)
+        points = models.prompts[-1].points
+        assert len(points) > 2 and all(p[2] for p in points)
+        (y3, x3) = CENTRES[2]
+        me.step.refine(points_along([(y3, x3 - 5), (y3, x3 + 5)], SHAPE), True)
+        me.until(lambda: np.array_equal(me.labels == 2, np.isin(me.truth, (2, 3))))
+
+    def test_the_hint_names_the_keys_of_the_tool(self, start, lab):
+        me = start(lab())
+        keys = lambda: [  # noqa: E731
+            x.text()
+            for x in me.step.hint.findChildren(QLabel)
+            if x.property("role") == "key"
+        ]
+        assert keys() == ["Shift+click", "Ctrl+click", "Del", "Enter"]
+        assert "Click on one" in me.step.hint.text()
+        me.step.use_tool("lasso")
+        assert "closely" in me.step.hint.text()
+        me.step.use_tool("draw")
+        me.until(lambda: keys() == ["M", "Del", "Ctrl+Z", "Enter"])
+
+    def test_a_line_is_points_spread_evenly_the_middle_one_first(self):
+        points = points_along([(10, 10), (10, 10), (10, 50), (40, 50)], (160, 240))
+        assert points[0] == (10.0, 45.0) and len(points) == 11
+        assert set(points) >= {(10.0, 10.0), (40.0, 50.0)}
+        steps = np.abs(np.diff(sorted(points), axis=0)).sum(axis=1)
+        assert np.allclose(steps, 7)
+        long = points_along([(0, 0), (0, 5000)], (6000, 6000))
+        assert len(long) == 16  # more would not help micro-SAM
+
     def test_a_drawn_label_can_be_corrected_with_a_click(self, start, lab, models):
         me = start(lab())
-        me.step.refine(CENTRES[1], belongs=True)
+        me.step.refine([CENTRES[1]], True)
         assert "Click on the label" in me.says and not models.prompts
         me.draw(1)
         me.click(1)
-        me.step.refine(CENTRES[1], belongs=True)
+        me.step.refine([CENTRES[1]], True)
         me.until(lambda: np.array_equal(me.labels > 0, np.isin(me.truth, (1, 2))))
         assert models.prompts[-1].box is not None
 

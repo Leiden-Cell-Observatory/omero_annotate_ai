@@ -1,5 +1,7 @@
 """The whole window with the real mouse, on a training set in a folder (needs OpenGL)."""
 
+import time
+
 import numpy as np
 import pytest
 
@@ -7,7 +9,8 @@ pytest.importorskip("napari")
 pytest.importorskip("pytestqt")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from qtpy.QtTest import QTest  # noqa: E402
+from qtpy.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
 
 from omero_annotate_ai.app.opengl import missing_opengl  # noqa: E402
 
@@ -130,6 +133,21 @@ def test_a_box_and_what_is_missing_or_too_much(lab):
     assert not person.labels[140, 220]
 
 
+def test_a_lasso_and_a_line_with_the_mouse(lab):
+    """Drawn with the button held down; the image stays where it is."""
+    person = lab(stand_in_models())
+    before = person.viewer.camera.center
+    person.press(person.step.lasso)
+    person.draw((10, 10), (10, 70), (70, 70), (70, 10), (12, 10))
+    person.until(lambda: person.labels[40, 40])
+    assert np.count_nonzero(person.labels) == 40 * 40
+    person.press(person.step.line)
+    person.draw((125, 205), (140, 220), (155, 235))
+    person.until(lambda: person.labels[140, 220] == 2)
+    assert person.viewer.camera.center == before
+    assert np.unique(person.labels).tolist() == [0, 1, 2]
+
+
 def answers(monkeypatch, *said):
     """The answers to "The labels of this image are not saved yet", one by one."""
     left = list(said)
@@ -208,3 +226,55 @@ def test_an_excluded_image_is_not_counted(lab):
     person.until(lambda: person.step.image and person.step.image.annotation_id != key)
     assert person.panel.states["label"].text() == f"0 of {number - 1}"
     assert person.step.list._items[key].text(0) == ""
+
+
+def wait(ready, seconds: float = 20) -> None:
+    end = time.monotonic() + seconds
+    while not ready():
+        assert time.monotonic() < end
+        QTest.qWait(5)
+
+
+def test_from_the_plugins_menu_of_a_napari_that_is_open(tmp_path, monkeypatch):
+    """The same panel, beside what the person has open: napari hands it a viewer
+    without its private parts."""
+    import napari
+
+    from omero_annotate_ai.app.panel import Panel
+
+    monkeypatch.setenv("OMERO_ANNOTATE_AI_HOME", str(tmp_path))
+    monkeypatch.setattr(models_module, "IDENTIFY", dict.fromkeys(MODELS, IDENTIFY))
+    close = QMessageBox.StandardButton.Close
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: close)
+    config, _, omero = omero_set(tmp_path)
+    config.name, config.storage = "Nuclei", "local"
+    source = FakeImageSource(
+        {i: np.full((1, 1, 1, *SHAPE), 100 + i, np.uint16) for i in (1, 2, 3)}
+    )
+    ts = create_set(config, source, omero, tmp_path)
+    viewer = napari.Viewer(show=False, show_welcome_screen=False)
+    viewer.add_image(np.zeros((8, 8)), name="my own")
+    viewer.window._qt_window.show()
+    QTest.qWaitForWindowExposed(viewer.window._qt_window)
+    _, panel = viewer.window.add_plugin_dock_widget(
+        "omero-annotate-ai", "OMERO Annotate"
+    )
+    try:
+        assert isinstance(panel, Panel) and panel.at == "images"
+        wait(panel.isVisible)
+        bar = panel.parent().titleBarWidget()
+        assert not bar.findChildren(QPushButton)  # none to throw the panel away with
+        panel.use_set(
+            TrainingSet.open(ts.bundle_dir, home=tmp_path, image_source=source)
+        )
+        panel.go_to("label")
+        wait(lambda: panel.step.image is not None)
+        key = panel.step.image.annotation_id
+        panel.viewer.labels.paint((30, 30), 1)
+        panel.step.save()
+        wait(lambda: mask_path(ts.bundle_dir, key).is_file())
+        assert read_tiff(mask_path(ts.bundle_dir, key), lambda: 10**6)[30, 30] == 1
+        assert "my own" in [layer.name for layer in viewer.layers]
+    finally:
+        viewer.window._qt_window.close()
+        wait(lambda: panel._closed)

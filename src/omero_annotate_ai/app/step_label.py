@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Generator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from qtpy.QtWidgets import (
     QButtonGroup,
-    QComboBox,
     QFormLayout,
     QHBoxLayout,
     QMessageBox,
@@ -33,6 +33,7 @@ from .image_list import ImageList, blind_names
 from .labels import plain, wrapped
 from .loop import LOGIN_ENDED, AnnotateLoop, Shown
 from .model_choice import (
+    WORDS,
     ModelChoice,
     ModelPanel,
     keep,
@@ -43,6 +44,7 @@ from .model_choice import (
 from .models import DEFAULT_SAM, PARAMS, Prompt
 from .models_dialog import show_models
 from .step import Step
+from .tiles import CORE, HALO
 from .trained import Trained, fetch, trained
 
 if TYPE_CHECKING:
@@ -51,16 +53,48 @@ if TYPE_CHECKING:
 STILL = 4
 """A press that moves less than this many screen pixels is a click, else it moves the
 image."""
-CLICK, BOX, DRAW = "click", "box", "draw"
-"""The tools: micro-SAM at a click or in a box, and napari's own."""
-SAM = {
-    "hvit_t_cells": "micro-SAM, smallest (fast)",
-    "hvit_s_cells": "micro-SAM, small",
-    "hvit_b_cells": "micro-SAM, larger",
-    "hvit_l_cells": "micro-SAM, largest (slow)",
+CLICK, BOX, LASSO, LINE, DRAW = "click", "box", "lasso", "line", "draw"
+"""The tools: micro-SAM at a click, in a box, in what is drawn around an object or under
+a line across it; and napari's own. micro-SAM takes what is drawn around an object for
+its shape: drawn 8 pixels from a disc of 80 it outlines the disc, drawn 25 away it
+outlines half of what was drawn, where a box that large still gives the disc."""
+HOW = {
+    CLICK: "Click on one and micro-SAM labels it.",
+    BOX: "Draw a box around one and micro-SAM labels it.",
+    LASSO: "Draw closely around one and micro-SAM follows its edge.",
+    LINE: "Draw a line across one and micro-SAM labels it.",
 }
+SAM = {
+    **{name: WORDS[name] for name in PARAMS["microsam"]["variant"]},
+    "hvit_t": "Everyday pictures, smallest (fast)",
+    "hvit_s": "Everyday pictures, small",
+    "hvit_b": "Everyday pictures, larger",
+    "hvit_l": "Everyday pictures, largest (slow)",
+}
+"""The models micro-SAM has for one object: its own for microscopy and for electron
+microscopy, and SAM 2 as it came, which never saw a microscope."""
+LINE_POINTS = 16
+"""A line across an object is at most this many points to micro-SAM."""
 SAVE, REMOVE = "Enter", "Delete"
 """Keys of this step, in napari's viewer; all others are napari's own."""
+
+
+def points_along(
+    line: Sequence[Sequence[float]], shape: tuple[int, int]
+) -> list[tuple[float, float]]:
+    """Points on a line that was drawn, spread evenly as micro-SAM does it: one per 32
+    of the 1024 pixels at which it sees an image or a part of one, both ends included.
+    The middle one comes first: by the first point the part is chosen."""
+    places = np.asarray(line, float)
+    steps = np.hypot(*np.diff(places, axis=0).T)
+    places = places[np.concatenate([[True], steps > 0])]
+    far = np.concatenate([[0.0], np.cumsum(steps[steps > 0])])
+    seen = min(max(shape), CORE + 2 * HALO)
+    n = min(max(2, math.ceil(far[-1] / (seen / 32)) + 1), LINE_POINTS)
+    at = np.linspace(0, far[-1], n)
+    ys, xs = (np.interp(at, far, places[:, i]) for i in (0, 1))
+    points = list(zip(ys.tolist(), xs.tolist(), strict=True))
+    return [points[n // 2], *points[: n // 2], *points[n // 2 + 1 :]]
 
 
 class LabelStep(Step):
@@ -115,23 +149,31 @@ class LabelStep(Step):
         self.viewer.napari.mouse_drag_callbacks.append(self._on_press)
 
     def _build(self, models: list[str]) -> None:
-        self.hint = wrapped()
-        self.click = parts.button("Click", lambda: self.use_tool(CLICK))
+        self.hint = parts.Hint()
+        self.click = parts.tool("Click", "select", lambda: self.use_tool(CLICK))
         self.click.setToolTip("Click on an object, and micro-SAM labels it")
-        self.box = parts.button("Box", lambda: self.use_tool(BOX))
+        self.box = parts.tool("Box", "rectangle", lambda: self.use_tool(BOX))
         self.box.setToolTip("Draw a box around an object, and micro-SAM labels it")
-        self.draw = parts.button("Draw", lambda: self.use_tool(DRAW))
+        self.lasso = parts.tool("Lasso", "polygon_lasso", lambda: self.use_tool(LASSO))
+        self.lasso.setToolTip(
+            "Draw closely around an object, and micro-SAM follows its edge: for an "
+            "object with neighbours that a box would hold too"
+        )
+        self.line = parts.tool("Line", "path", lambda: self.use_tool(LINE))
+        self.line.setToolTip("Draw a line across an object, and micro-SAM labels it")
+        self.draw = parts.tool("Draw", "paint", lambda: self.use_tool(DRAW))
         self.draw.setToolTip("napari's brush, eraser and polygon")
         self.tools = QButtonGroup(self)
         self.install = parts.button("Add micro-SAM", self._add_model)
         self.install.setToolTip("Then you can label an object with one click")
         tools = QHBoxLayout()
-        for button in (self.click, self.box, self.draw):
-            button.setCheckable(True)
+        tools.setSpacing(4)
+        self._sam_tools = (self.click, self.box, self.lasso, self.line)
+        for button in (*self._sam_tools, self.draw):
             self.tools.addButton(button)
             tools.addWidget(button, 1)
         tools.addWidget(self.install, 1)
-        self.find = parts.button("Label all objects", self.find_objects)
+        self.find = parts.button("Label all objects", self.find_objects, "shuffle")
         self.find.setToolTip("Labels the objects that have no label yet")
         self.compare_button = parts.button("Compare models", self.open_compare)
         self.compare_button.setToolTip("Try several models on this image")
@@ -139,8 +181,8 @@ class LabelStep(Step):
         whole.addWidget(self.find, 1)
         whole.addWidget(self.compare_button, 1)
         self.model_panel: ModelPanel | None = None
-        self.sam = QComboBox()
-        self.sam.setAccessibleName("Model for Click and Box")
+        self.sam = parts.choice()
+        self.sam.setAccessibleName("Model for one object")
         self.list = ImageList()
         self.list.chosen.connect(self.open_image)
         self.note = wrapped()
@@ -148,13 +190,13 @@ class LabelStep(Step):
         self._step_on: Callable[[], Any] = lambda: None
         parts.fill(self.next_step, True)
         self.next_step.hide()
-        self.previous = parts.button("Previous", self.go_back)
-        self.skip = parts.button("Skip", self.skip_image)
-        self.exclude = parts.button("Exclude", self.exclude_image)
+        self.previous = parts.button("Previous", self.go_back, "left_arrow")
+        self.skip = parts.button("Skip", self.skip_image, "right_arrow")
+        self.exclude = parts.button("Exclude", self.exclude_image, "visibility_off")
         self.exclude.setToolTip("Leave this image out: nothing in it can be labelled")
         one = self._one
         self.save_button = parts.button(
-            "Save and go back" if one else "Save and next", self.save
+            "Save and go back" if one else "Save and next", self.save, "check"
         )
         self.save_button.setToolTip(SAVE)
         parts.fill(self.save_button, True)
@@ -173,11 +215,13 @@ class LabelStep(Step):
             column.addLayout(whole)
             if self.asking.can_click:
                 for name, words in SAM.items():
+                    if name in ("hvit_s_em_mito", "hvit_t"):  # another kind of image
+                        self.sam.insertSeparator(self.sam.count())
                     self.sam.addItem(words, name)
                 self.sam.setCurrentIndex(max(self.sam.findData(self.asking.model), 0))
                 self.sam.activated.connect(lambda _: self._choose_sam())
                 form = QFormLayout()
-                form.addRow("Click and Box", self.sam)
+                form.addRow("For one object", self.sam)
                 self.model_panel.settings.addLayout(form)
         self.progress = plain(role="muted")
         column.addWidget(self.list, 100)
@@ -188,7 +232,7 @@ class LabelStep(Step):
         column.addWidget(self.next_step)
         column.addLayout(buttons)
         column.addWidget(self.save_button)
-        for button in (self.click, self.box):
+        for button in self._sam_tools:
             button.setVisible(self.asking.can_click)
         self.install.setVisible(not self.asking.can_click and not self._back)
         for button in (self.find, self.compare_button):
@@ -206,6 +250,7 @@ class LabelStep(Step):
             self.hint.setText(
                 "You can look at these labels, but not change them. Click on an image."
             )
+            self.hint.set_keys(())
             for widget in (*self._tools(), self.install):
                 widget.hide()
             for widget in (*self._moves, self.save_button):
@@ -221,7 +266,7 @@ class LabelStep(Step):
 
     def _tools(self) -> list[Any]:
         """What only makes sense with an image that can be labelled."""
-        tools = [self.click, self.box, self.draw, self.find, self.compare_button]
+        tools = [*self._sam_tools, self.draw, self.find, self.compare_button]
         return [*tools, self.model_panel] if self.model_panel is not None else tools
 
     def _show_trained(self, models: Sequence[Trained]) -> None:
@@ -382,7 +427,7 @@ class LabelStep(Step):
         if self.loop.login_ended:
             self._offer(LOGIN_ENDED, "Log in", self._log_in)
         elif self.ts.config.sampling.volumetric:
-            self._no_image("3D images can be labelled with the napari plugin.")
+            self._no_image("3D images cannot be labelled in this app yet.")
         elif not self._saved:  # not even the first image
             self._offer("The image did not open.", "Try again", self.loop.start)
 
@@ -455,21 +500,26 @@ class LabelStep(Step):
         criteria = self.ts.config.methodology.criteria
         what = f"Label every object: {criteria}." if criteria else "Label every object."
         if self.tool != DRAW:
-            how = (
-                "Click on one and micro-SAM labels it."
-                if self.tool == CLICK
-                else "Draw a box around one and micro-SAM labels it."
-            ) + (
-                " Not right? Shift-click on what is missing, Ctrl-click on what is too "
-                "much. Delete removes the label you clicked on."
+            how = HOW[self.tool]
+            keys = (
+                ("Shift+click", "add to it"),
+                ("Ctrl+click", "take away"),
+                ("Del", "remove it"),
+                ("Enter", "save"),
             )
         else:
             how = (
                 "Use the brush, the eraser or the polygon on the left (double-click "
-                "ends it). Press M before the next object. To remove a label, click on "
-                "it with the pipette and press Delete."
+                "ends it). To remove a label, click on it with the pipette first."
+            )
+            keys = (
+                ("M", "next object"),
+                ("Del", "remove it"),
+                ("Ctrl+Z", "undo"),
+                ("Enter", "save"),
             )
         self.hint.setText(f"{what} {how}")
+        self.hint.set_keys(keys)
 
     def _tell(self) -> None:
         """What micro-SAM is doing, when that is worth knowing."""
@@ -495,7 +545,8 @@ class LabelStep(Step):
                 layer.mouse_pan = tool == CLICK
             elif layer.mode == "pan_zoom":
                 layer.mode = "paint"
-        {CLICK: self.click, BOX: self.box, DRAW: self.draw}[tool].setChecked(True)
+        buttons = dict(zip((CLICK, BOX, LASSO, LINE), self._sam_tools, strict=True))
+        {**buttons, DRAW: self.draw}[tool].setChecked(True)
         if tool == DRAW:
             self.viewer.show_prompt()
         self._show_hint()
@@ -515,13 +566,21 @@ class LabelStep(Step):
             return
         began, first = event.pos, layer.world_to_data(event.position)
         held = set(event.modifiers)
+        changes = "Shift" in held or "Control" in held
         moved = 0.0
+        path = [self._on_image(first)]
         yield
         while event.type == "mouse_move":
             moved = max(moved, math.hypot(*(event.pos - began)))
-            if tool == BOX and moved >= STILL and layer is self.viewer.labels:
+            if tool != CLICK and moved >= STILL and layer is self.viewer.labels:
                 last = layer.world_to_data(event.position)
-                self.viewer.show_prompt(box=self._corners(first, last))
+                path.append(self._on_image(last))
+                if tool == BOX:
+                    self.viewer.show_prompt(box=self._corners(first, last))
+                elif tool == LASSO:
+                    self.viewer.show_prompt(around=path)
+                else:
+                    self.viewer.show_prompt(line=path)
             yield
         if layer is not self.viewer.labels or self.image is None:
             return
@@ -529,15 +588,29 @@ class LabelStep(Step):
         if moved >= STILL:
             if tool == BOX:
                 self.box_around(self._corners(first, last))
+            elif tool == LASSO and len(path) > 2:
+                self._ask(Prompt.drawn_around(path))
+            elif tool == LINE and changes:
+                self.refine(points_along(path, self._start.shape), "Shift" in held)
+            elif tool == LINE:
+                self.line_across(path)
             return
         y, x = (math.floor(v + 0.5) for v in last)
         height, width = self._start.shape
         if not (0 <= y < height and 0 <= x < width):
             return
-        if "Shift" in held or "Control" in held:
-            self.refine((y, x), belongs="Shift" in held)
+        if changes:
+            self.refine([(y, x)], "Shift" in held)
         else:
             self.click_on((y, x))
+
+    def _on_image(self, place: Any) -> tuple[float, float]:
+        """The pixel of the image nearest to a place."""
+        y, x = (
+            float(min(max(math.floor(v + 0.5), 0), side - 1))
+            for v, side in zip(place, self._start.shape, strict=True)
+        )
+        return y, x
 
     def _corners(self, one: Any, other: Any) -> tuple[float, float, float, float]:
         """The box between two places, as far as it is on the image."""
@@ -559,12 +632,17 @@ class LabelStep(Step):
             self.note.setText("")
             layer.selected_label, self._picked = number, True
             self._show_shown(number)
-        elif self.tool != BOX:
+        elif self.tool in (CLICK, LINE):
             self._ask(Prompt(points=((float(at[0]), float(at[1]), True),)), at)
 
     def box_around(self, box: tuple[float, float, float, float]) -> None:
         """Have the object in the box labelled."""
         self._ask(Prompt(box=box))
+
+    def line_across(self, line: Sequence[Sequence[float]]) -> None:
+        """Have the object under a line labelled."""
+        points = points_along(line, self._start.shape)
+        self._ask(Prompt(points=tuple((y, x, True) for y, x in points)))
 
     def _ask(self, prompt: Prompt, at: tuple[int, int] | None = None) -> None:
         """A new label from micro-SAM."""
@@ -575,7 +653,7 @@ class LabelStep(Step):
         self.note.setText("")
         viewer.new_label(layer)  # Delete does not remove what is not clicked on
         self._picked = False
-        self.viewer.show_prompt(prompt.points, prompt.box)
+        self.viewer.show_prompt(prompt.points, prompt.box, prompt.around)
 
         def add(mask: np.ndarray) -> None:
             if at is not None and int(np.asarray(layer.data)[at]):
@@ -591,8 +669,8 @@ class LabelStep(Step):
 
         self.asking.promise(prompt, add)
 
-    def refine(self, at: tuple[int, int], *, belongs: bool) -> None:
-        """One more point for the label that is selected: this belongs to it, or not."""
+    def refine(self, at: Sequence[tuple[float, float]], belongs: bool) -> None:
+        """More points for the label that is selected: these belong to it, or not."""
         layer = self.viewer.labels
         if layer is None or self.image is None:
             return
@@ -608,15 +686,15 @@ class LabelStep(Step):
             known = Prompt(
                 box=(float(box[0]), float(box[1]), float(box[2]), float(box[3]))
             )
-        point = (float(at[0]), float(at[1]), belongs)
-        prompt = Prompt(points=(*known.points, point), box=known.box)
+        more = tuple((float(y), float(x), belongs) for y, x in at)
+        prompt = replace(known, points=(*known.points, *more))
         # Of a label drawn by hand something is remembered now too.
         layer.metadata["used"] = max(layer.metadata["used"], number)
         self._shown[number] = prompt
         self._show_shown(number)
 
         def change(mask: np.ndarray) -> None:
-            inside = [(int(y), int(x)) for y, x, good in prompt.points if good]
+            inside = [(round(y), round(x)) for y, x, good in prompt.points if good]
             seen = prompt.tile(mask.shape).crop
             viewer.change_object(layer, number, mask, inside, seen)
             self._made_by(self.asking.made_with, [number])
@@ -625,7 +703,7 @@ class LabelStep(Step):
 
     def _show_shown(self, number: int) -> None:
         prompt = self._shown.get(number, Prompt())
-        self.viewer.show_prompt(prompt.points, prompt.box)
+        self.viewer.show_prompt(prompt.points, prompt.box, prompt.around)
 
     def remove_selected(self) -> None:
         layer = self.viewer.labels

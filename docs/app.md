@@ -20,8 +20,16 @@ flowchart LR
   R -. "wrong labels:<br/>correct them" .-> L
 ```
 
-Click a step to open it. The coloured button in it is what usually comes next. The image is
-always in napari itself, so contrast, zoom and the layer list work as you know them.
+Click a step to open it. Each step has its own colour: the heading of the open step, the box that
+says what to do there, and the button that usually comes next. A tick on a heading means that step
+is done. **?** at the top opens this page at the step you are in. The image is always in napari
+itself, so contrast, zoom and the layer list work as you know them.
+
+Do you already work in napari? The same panel is in its menu, *Plugins → OMERO Annotate*, after
+`pip install "omero-annotate-ai[app]"` in the environment of your napari (0.10). It adds its own
+layers and leaves yours alone; hide it from napari's *Window* menu. It uses the models that are
+installed in that environment (micro-SAM, Cellpose, StarDist), or those of an installed app when
+`OMERO_ANNOTATE_ENVS` names its `envs` folder.
 
 The pictures on this page show made-up images.
 
@@ -63,7 +71,7 @@ has no label is background.
 flowchart TB
   A["Click an image in the list<br/>(or Save and next)"] --> B["Image and labels<br/>open in napari"]
   B --> C{"How do you<br/>label?"}
-  C -- "Click or Box" --> S["micro-SAM labels<br/>that object"]
+  C -- "Click, Box,<br/>Lasso or Line" --> S["micro-SAM labels<br/>that object"]
   C -- "Draw" --> N["brush, polygon and eraser<br/>of napari"]
   C -- "Label all objects" --> F["A model adds labels<br/>where there are none"]
   S --> L["Labels layer<br/>(Ctrl+Z undoes any of these)"]
@@ -77,13 +85,15 @@ flowchart TB
 | To | Do this |
 |---|---|
 | Label an object | *Click*, then click on the object; or *Box*, then draw a box around it |
-| Add what is missing | ++shift++ and click on it. A green point shows it |
+| Label an object that touches others | *Lasso*, then draw closely around it: micro-SAM follows its edge. Drawn loosely, a box works better |
+| Label a long or thin object | *Line*, then draw a line along it |
+| Add what is missing | ++shift++ and click on it (with *Line*: draw over it). A green point shows it |
 | Take away what is too much | ++ctrl++ and click on it. A red point shows it |
 | Remove a label | Click on it, then ++delete++ |
 | Draw or correct by hand | *Draw*: the brush, the eraser, or the polygon (double-click to finish it) at the top left. Press ++m++ before the next object |
 | Let a model label the whole image | Choose it in the list, press *Label all objects*, then correct what is wrong |
 | Find out which model is best | *Compare models*, see below |
-| Change the settings of a model | ⚙. Here is also which micro-SAM answers *Click* and *Box*: larger ones are slower and often more exact |
+| Change the settings of a model | ⚙, see below |
 | Undo | ++ctrl+z++ |
 | See only the edges of the labels | *contour* at the top left: 1 or more |
 | See another channel | Click the eye of its layer |
@@ -95,10 +105,21 @@ Click an image in the list to open it, also to correct labels that were saved be
 a heading sorts the list. When you leave an image with labels that are not saved, the app asks
 whether to save them.
 
+The box under the heading names the keys that help with the tool you chose.
+
+**⚙** shows the settings of the model in the list. For micro-SAM these are:
+
+| Setting | What it does |
+|---|---|
+| *For one object* | Which micro-SAM answers *Click*, *Box*, *Lasso* and *Line*. For light microscopy four sizes: larger ones are slower and often more exact. Two for electron microscopy (mitochondria, nuclei), and four for everyday pictures, to try when nothing else fits |
+| *Version* | The same choice for *Label all objects*: light microscopy or electron microscopy |
+| *Method* | *Standard*; *Thorough*, which asks about every object, slower and often better where objects touch; *Tightly packed objects*, for tissue. The last one is not there for the electron microscopy models |
+| *Object threshold*, *Smallest object* | 0 leaves it to the model. Raise the first when background gets labels; raise the second to drop specks |
+
 **Compare models** runs every model you tick on the image that is open: Cellpose, StarDist,
-micro-SAM, and the models you trained in step 3. Each result is a layer of its own with coloured
-edges. The table counts the objects of each model and, if you labelled some objects yourself, how
-many of those it found. *Use these labels* puts the result in your labels and chooses that model
+micro-SAM, and the models you trained in step 3. Each result is a layer of its own, with edges in
+the colour of the dot beside the model. The table counts the objects of each model and, if you
+labelled some objects yourself, how many of those it found. *Use these labels* puts the result in your labels and chooses that model
 for the next images. Until then nothing changes.
 
 ![Several models on one image](images/app_compare.webp)
@@ -234,5 +255,6 @@ lists every file, and how to choose another folder.
 ## What the app does not do
 
 - Label in 3D or follow objects over time. For volumes use [the notebooks](notebooks.md).
+- Sort objects into classes, as micro-SAM's object classifier does. Every label is one object.
 - Train on more than one channel. Use [the command line](training-data-format.md).
 - Send images anywhere but to your own OMERO. The models run on your computer.

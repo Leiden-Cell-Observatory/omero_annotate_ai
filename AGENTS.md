@@ -73,6 +73,7 @@ a new file per feature.
 | `app/step_label.py`, `compare.py` | `test_app_label.py` |
 | `app/training.py`, `step_train.py`, `trained.py`, `curve.py` | `test_app_train.py` |
 | `app/run_model.py`, `run_job.py`, `step_run.py`, `background.py`, `save_results.py` | `test_app_run.py` |
+| `app/look.py`, `parts.py` | `test_app_look.py` |
 | `app/<module>.py` | `test_app_<module>.py` |
 | the real mouse on napari's canvas (needs OpenGL: `pixi run -e dev test-canvas`) | `test_app_canvas.py` |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |

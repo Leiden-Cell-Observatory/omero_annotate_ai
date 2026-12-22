@@ -241,7 +241,7 @@ class JobLine(QFrame):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setProperty("role", "message")
         layout = QVBoxLayout(self)
         self.text = wrapped()
         self.bar = parts.progress_bar()

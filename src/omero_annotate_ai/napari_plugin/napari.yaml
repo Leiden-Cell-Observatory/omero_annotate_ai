@@ -4,9 +4,14 @@ visibility: public
 categories: ["Annotation", "Segmentation"]
 contributions:
   commands:
+    - id: omero-annotate-ai.app
+      title: Label images, train a model and run it on all images
+      python_name: omero_annotate_ai.app.panel:InNapari
     - id: omero-annotate-ai.annotate
       title: Annotate a training set with micro-SAM
       python_name: omero_annotate_ai.napari_plugin._widget:OMEROAnnotateDock
   widgets:
+    - command: omero-annotate-ai.app
+      display_name: OMERO Annotate
     - command: omero-annotate-ai.annotate
       display_name: Annotate training set

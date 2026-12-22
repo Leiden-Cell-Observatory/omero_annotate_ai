@@ -24,12 +24,14 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from skimage.draw import polygon
 
 from ..errors import OmeroAnnotateAIError
 from ..processing.model_record import file_sha256
@@ -49,9 +51,14 @@ DEAF_SECONDS = 30
 """A model process that has not begun with a call by then is replaced."""
 
 DEFAULT_SAM = "hvit_t_cells"
+SAM_EM = ("hvit_s_em_mito", "hvit_s_em_nuclei")
+"""micro-SAM's models for electron microscopy: mitochondria and nuclei."""
 
 # Per model: parameter -> list of choices, (default, min, max), or "file" / "folder"
-# for a path. 0 = the model's own default for diameter, prob_thresh and nms_thresh.
+# for a path. 0 = the model's own default for diameter, prob_thresh, nms_thresh,
+# foreground_threshold and min_size. micro-SAM's `method` is how it finds all objects:
+# "sparse" from the model's flow, "apg" by asking itself about every candidate (slower),
+# "dense" for objects that fill the image (not for the EM models).
 # `own_model` is a model trained by the user; when set it replaces the pretrained one.
 PARAMS: dict[str, dict[str, Any]] = {
     "cellpose4": {
@@ -77,11 +84,22 @@ PARAMS: dict[str, dict[str, Any]] = {
         "pmax": (99.8, 0.0, 100.0),
     },
     "microsam": {
-        "variant": [DEFAULT_SAM, "hvit_s_cells", "hvit_b_cells", "hvit_l_cells"],
+        "variant": [
+            DEFAULT_SAM,
+            "hvit_s_cells",
+            "hvit_b_cells",
+            "hvit_l_cells",
+            *SAM_EM,
+        ],
         "own_model": "file",
+        "method": ["sparse", "apg", "dense"],
+        "foreground_threshold": (0.0, 0.0, 1.0),
+        "min_size": (0.0, 0.0, 100000.0),
     },
 }
 
+
+NO_DENSE = "The method for tightly packed objects is not there for this model."
 
 IDENTITY = ("version", "weights", "device", "dtype")
 
@@ -200,7 +218,7 @@ def load(model):  # its name, or the file of a model somebody trained
 def predictor_for(model):
     return load(model)[0]
 
-def find_all(model, pixels):
+def find_all(model, pixels, method, foreground_threshold, min_size):
     entry = load(model)
     sam = entry[0].model
     if entry[1] is None:
@@ -208,12 +226,22 @@ def find_all(model, pixels):
             sam.model_type, checkpoint=model if os.path.isfile(model) else None,
             device=device, encoder=sam.image_encoder,
         )
-        entry[1] = get_instance_segmentation_generator(
-            model=sam, decoder=decoder, is_tiled=False, segmentation_mode="ais",
+        entry[1] = decoder, {}
+    decoder, generators = entry[1]
+    kind = "apg" if method == "apg" else "ais"  # micro-SAM's names
+    if kind not in generators:
+        generators[kind] = get_instance_segmentation_generator(
+            model=sam, decoder=decoder, is_tiled=False, segmentation_mode=kind,
             device=device,
         )
+    chosen = {"mode": method} if kind == "ais" else {}
+    if foreground_threshold:  # 0: the model's own
+        chosen["foreground_threshold"] = foreground_threshold
+    if min_size:
+        chosen["min_size"] = int(min_size)
     return automatic_instance_segmentation(
-        entry[0], entry[1], pixels, ndim=2, verbose=False, device=device
+        entry[0], generators[kind], pixels, ndim=2, verbose=False, device=device,
+        **chosen,
     )
 
 def embed(key, pixels, path, model_type, keep):
@@ -239,7 +267,7 @@ def embed(key, pixels, path, model_type, keep):
     while len(embeddings) > keep:
         embeddings.popitem(last=False)
 
-def outline(key, points, labels, box, out):
+def outline(key, points, labels, box, around, out):
     if key not in embeddings:
         raise KeyError(f"No embedding for {key}")
     embeddings.move_to_end(key)
@@ -250,6 +278,8 @@ def outline(key, points, labels, box, out):
         kwargs["labels"] = np.asarray(labels, dtype=int)
     if box is not None:
         kwargs["boxes"] = np.asarray([box], dtype=float)
+    if around is not None:  # what was drawn around the object, filled
+        kwargs["masks"] = [around > 0]
     set_precomputed(predictor, result)
     mask = promptable_segmentation_2d(predictor, **kwargs)
     out[:] = 0 if mask is None else (np.asarray(mask).squeeze() > 0)
@@ -264,7 +294,10 @@ embed(key, image.ndarray().copy(), path, model_type, keep)
 """
 
 MICROSAM_OUTLINE = """
-outline(key, points, labels, box, out.ndarray())
+outline(
+    key, points, labels, box, None if around is None else around.ndarray(),
+    out.ndarray(),
+)
 """
 
 LOAD = {
@@ -335,7 +368,9 @@ task.outputs["device"] = "cuda" if tf.config.get_visible_devices("GPU") else "cp
 
 RUN = {
     "microsam": """
-masks = find_all(own_model or variant, image.ndarray().copy())
+masks = find_all(
+    own_model or variant, image.ndarray().copy(), method, foreground_threshold, min_size
+)
 labels.ndarray()[:] = masks
 task.outputs["n"] = int(masks.max())
 """,
@@ -454,10 +489,21 @@ class ModelError(OmeroAnnotateAIError):
 @dataclass(frozen=True, slots=True)
 class Prompt:
     """What the user pointed at: points ``(y, x, belongs to the object)`` and/or a
-    box ``(y0, x0, y1, x1)``, in image pixels."""
+    box ``(y0, x0, y1, x1)``, in image pixels. ``around``: the corners ``(y, x)`` of
+    what was drawn around the object, in its ``box``."""
 
     points: tuple[tuple[float, float, bool], ...] = ()
     box: tuple[float, float, float, float] | None = None
+    around: tuple[tuple[float, float], ...] = ()
+
+    @classmethod
+    def drawn_around(cls, corners: Sequence[Sequence[float]]) -> Prompt:
+        """An outline drawn roughly around an object."""
+        ys, xs = zip(*corners, strict=True)
+        return cls(
+            box=(min(ys), min(xs), max(ys), max(xs)),
+            around=tuple((float(y), float(x)) for y, x in corners),
+        )
 
     def tile(self, shape: tiles.Shape) -> tiles.Tile:
         """The part of the image that answers this: where the box or first point is."""
@@ -730,12 +776,21 @@ class ModelWorkers:
             if rows.start <= y < rows.stop and columns.start <= x < columns.stop
         ]
         size = [rows.stop - rows.start, columns.stop - columns.start]
-        with appose.NDArray("uint8", size) as out:
+        with ExitStack() as stack:
+            out = stack.enter_context(appose.NDArray("uint8", size))
+            around = None
+            if prompt.around:
+                around = stack.enter_context(appose.NDArray("uint8", size))
+                ys, xs = np.array(prompt.around).T
+                filled = polygon(ys - rows.start, xs - columns.start, size)
+                around.ndarray()[:] = 0
+                around.ndarray()[filled] = 1
             inputs = {
                 "key": _tile_path(path, tile.number),
                 "points": [[y, x] for y, x, _ in points],
                 "labels": [inside for _, _, inside in points],
                 "box": box,
+                "around": around,
                 "out": out,
             }
             try:
@@ -761,6 +816,8 @@ class ModelWorkers:
             raise ModelError(f"{envs.NAMES.get(model, model)} needs one plane here")
         values = {**defaults(model), **params} if model in PARAMS else dict(params)
         own = str(values.get("own_model") or "")
+        if values.get("method") == "dense" and str(values["variant"]) in SAM_EM:
+            raise ModelError(NO_DENSE)
         if own and not Path(own).exists():  # Cellpose would use its own model instead
             raise ModelError(
                 f"The model {Path(own).name} is no longer on this computer. Choose "

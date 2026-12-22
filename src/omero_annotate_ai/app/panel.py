@@ -17,12 +17,14 @@ from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
-from napari.utils.theme import get_theme
-from qtpy.QtCore import QEvent, QObject, Qt, QTimer
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from qtpy.QtGui import QDesktopServices, QPixmap
 from qtpy.QtWidgets import (
     QApplication,
+    QDockWidget,
     QFrame,
     QHBoxLayout,
+    QLabel,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -34,8 +36,10 @@ from ..bundle import home_dir
 from ..errors import WrongServer
 from ..events import Event, ReconcileAction, log_events
 from ..napari_plugin._workers import Worker, is_gone
+from ..omero import certificates
 from ..session import NEEDS_REVIEW
 from ..words import count
+from . import look, parts
 from .account import AccountButton
 from .background import Background, JobLine
 from .image_list import blind_names
@@ -122,6 +126,8 @@ STEPS = (
 )
 """The steps, in the order of the work: what goes from one to the next is drawn in
 ``docs/app.md``."""
+HELP = "https://leiden-cell-observatory.github.io/omero_annotate_ai/app/"
+"""The guide; each step has a part of it, named as the step with its number."""
 
 
 class Panel(QWidget):
@@ -150,35 +156,75 @@ class Panel(QWidget):
         self._opening = self._closing = self._closed = False
         self._window: QWidget | None = None  # napari's, once docked
 
-        self.name = NameLabel("")
+        self.name = NameLabel("", "title")
         self.account = AccountButton(self)
+        self.help = parts.button("", self.show_help, "help")
+        self.help.setProperty("role", "link")
+        self.help.setToolTip("Open the guide at this step")
+        self.help.setAccessibleName("Help")
+        mark = QLabel()
+        mark.setPixmap(
+            QPixmap(str(Path(__file__).parent / "assets" / "icon.png")).scaled(
+                20,
+                20,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(mark)
+        top.addWidget(self.account)
+        top.addStretch(1)
+        top.addWidget(self.help)
         steps = QWidget()
         layout = QVBoxLayout(steps)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
-        layout.addWidget(self.account, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(top)
         layout.addWidget(self.name)
         self.step: Step | None = None
         self.at = "images"
         self.buttons: dict[str, QPushButton] = {}
-        self.states = {name: plain(role="muted") for name, _ in STEPS}
+        self.states = {name: plain(role="state") for name, _ in STEPS}
+        self.progress = {name: parts.progress_bar() for name, _ in STEPS}
+        self._badges: dict[str, QLabel] = {}
+        self._titles: dict[str, QLabel] = {}
+        self._done: set[str] = set()
         self._places: dict[str, QVBoxLayout] = {}
         for number, (name, text) in enumerate(STEPS, 1):
-            button = QPushButton(f"{number}   {text}")
+            button = QPushButton()
+            button.setAccessibleName(f"{number} {text}")
             button.setProperty("role", "step")
+            button.setProperty("step", name)
             button.setCheckable(True)
+            button.setMinimumHeight(36)
             button.clicked.connect(lambda _=False, to=name: self._step_clicked(to))
-            state = self.states[name]
-            state.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            badge, title, state = (
+                plain(str(number), "badge"),
+                plain(text),
+                self.states[name],
+            )
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setProperty("step", name)
+            title.setProperty("role", "step-name")
             on_it = QHBoxLayout(button)
-            on_it.setContentsMargins(0, 0, 8, 0)
-            on_it.addStretch(1)
-            on_it.addWidget(state)
+            on_it.setContentsMargins(8, 0, 10, 0)
+            on_it.setSpacing(8)
+            for widget in (badge, title, state):
+                widget.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                on_it.addWidget(widget, 1 if widget is title else 0)
+            line = self.progress[name]
+            line.setProperty("step", name)
+            line.setFixedHeight(3)
+            line.hide()
             layout.addWidget(button)
+            layout.addWidget(line)
             place = QVBoxLayout()
-            place.setContentsMargins(0, 0, 0, 0)
+            place.setContentsMargins(6, 0, 0, 0)
             layout.addLayout(place)
             self.buttons[name], self._places[name] = button, place
+            self._badges[name], self._titles[name] = badge, title
         self._column = layout
         self._end = layout.count()
         layout.addStretch(1)
@@ -187,7 +233,7 @@ class Panel(QWidget):
         policy.setRetainSizeWhenHidden(True)  # or the buttons move when it comes
         self.message.setSizePolicy(policy)
         self.job_line = JobLine()
-        room = QScrollArea()  # or a low window would grow with what is in the panel
+        self.room = room = QScrollArea()  # or a low window would grow with the panel
         room.setFrameShape(QFrame.Shape.NoFrame)
         room.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         room.setWidgetResizable(True)
@@ -209,27 +255,40 @@ class Panel(QWidget):
         self.use_set(None)
 
     def _style(self, _: Any = None) -> None:
-        """What napari's style sheet does not know: links, and which button is next."""
-        theme = get_theme(self.viewer.napari.theme)
-        self.setStyleSheet(
-            f"""
-            QLabel[role="muted"] {{ color: {theme.icon}; }}
-            QLabel[role="strong"] {{ font-weight: bold; }}
-            QPushButton {{ padding: 5px 8px; }}
-            QTreeWidget::item {{ padding: 3px 0; }}
-            QPushButton[role="step"] {{ text-align: left; padding: 8px; }}
-            QPushButton[role="step"]:checked {{ font-weight: bold; }}
-            QPushButton[primary="true"] {{
-                background-color: {theme.current}; font-weight: bold;
-            }}
-            QPushButton[primary="true"]:disabled {{
-                background-color: {theme.primary};
-            }}
-            QPushButton[role="link"] {{
-                background: transparent; text-decoration: underline; padding: 2px 4px;
-            }}
-            """
+        """The colours of the open step, in napari's theme (:mod:`.look`)."""
+        self.setStyleSheet(look.style(self.at))
+        look.tint(self)
+
+    def show_help(self) -> None:
+        """The part of the guide about the step that is open, in the browser."""
+        number, text = next(
+            (n, text) for n, (name, text) in enumerate(STEPS, 1) if name == self.at
         )
+        part = f"{number}-{text.lower().replace(' ', '-')}"
+        QDesktopServices.openUrl(QUrl(f"{HELP}#{part}"))
+
+    def _show_states(self) -> None:
+        """Each heading says where the work is: open, done (a tick), or not yet."""
+        for number, (name, _) in enumerate(STEPS, 1):
+            is_open = name == self.at and self.step is not None
+            reachable = self.buttons[name].isEnabled()
+            state = (
+                "open"
+                if is_open
+                else "done"
+                if name in self._done
+                else ""
+                if reachable
+                else "off"
+            )
+            badge = self._badges[name]
+            badge.setText("✓" if name in self._done else str(number))
+            badge.setProperty("state", state)
+            for widget in (self._titles[name], self.states[name]):
+                widget.setProperty("open", "true" if is_open else "false")
+            for widget in (badge, self._titles[name], self.states[name]):
+                widget.style().unpolish(widget)
+                widget.style().polish(widget)
 
     # --- the steps --------------------------------------------------------------
 
@@ -243,7 +302,9 @@ class Panel(QWidget):
             old.hide()
             old.deleteLater()
         self.at, self.step = name, step
-        step.column.setContentsMargins(4, 4, 4, 8)
+        step.setProperty("role", "body")
+        step.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        step.column.setContentsMargins(8, 6, 0, 8)
         self._places[name].addWidget(step, 1)
         for i in range(self._column.count()):
             here = self._column.itemAt(i)
@@ -252,6 +313,7 @@ class Panel(QWidget):
         self._column.setStretch(self._end, 1)
         for each, button in self.buttons.items():
             button.setChecked(each == name)
+        self._style()
         self._show_job()
         self.show_counts()
         step.refresh()
@@ -313,8 +375,10 @@ class Panel(QWidget):
         self.ts, self.all_images = ts, None
         self.name.setText(ts.name if ts is not None else "")
         self.name.setVisible(ts is not None)
+        self._done.clear()
         for name, button in self.buttons.items():
             button.setEnabled(ts is not None or name == "images")
+            self.progress[name].hide()
             if ts is None:
                 self.states[name].setText("")
         self.show_counts()
@@ -330,9 +394,18 @@ class Panel(QWidget):
             done = {r.annotation_id for r in units if r.processed}.union(saved)
             out = {r.annotation_id for r in units if r.excluded}.union(excluded)
             out.difference_update(saved)
-            self.states["label"].setText(
-                f"{len(done - out):,} of {len(units) - len(out):,}"
-            )
+            labelled, of = len(done - out), len(units) - len(out)
+            self.states["label"].setText(f"{labelled:,} of {of:,}")
+            line = self.progress["label"]
+            line.setRange(0, max(of, 1))
+            line.setValue(labelled)
+            line.setVisible(0 < labelled < of)
+            self._done.add("images")
+            if of and labelled == of:
+                self._done.add("label")
+            else:
+                self._done.discard("label")
+        self._show_states()
 
     def open_set(self, ref: Ref, *, go_on: bool = False) -> None:
         """Open a training set, repairing what an interrupted run left, at the step that
@@ -620,6 +693,25 @@ def dock(panel: Panel, viewer: Any) -> None:
         panel, name=APP_NAME, area="right", add_vertical_stretch=False
     )
     widget.setTitleBarWidget(QWidget())  # that is where the button to close it is
+
+
+class InNapari(Panel):
+    """The same panel in a napari that is already open: ``Plugins > OMERO Annotate``.
+    It works on layers of its own and leaves the others alone."""
+
+    def __init__(self, napari_viewer: Any) -> None:
+        certificates.require()
+        super().__init__(napari_viewer)
+        self.go_to("images")
+        QTimer.singleShot(0, self.offer_interrupted)
+
+    def showEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
+        """napari's button to close a plugin throws its widget away, with the labels
+        that are not saved yet: the panel is hidden from the Window menu instead."""
+        dock = self.parent()
+        if isinstance(dock, QDockWidget):
+            dock.setTitleBarWidget(QWidget())
+        super().showEvent(event)
 
 
 def fit_on_screen(window: QWidget) -> None:

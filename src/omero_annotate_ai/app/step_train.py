@@ -34,7 +34,7 @@ from . import envs, parts, training
 from .background import Awake, duration, ready_at
 from .curve import Curve
 from .jobs import Job
-from .labels import plain, tip, wrapped
+from .labels import tip, wrapped
 from .model_choice import ModelChoice, keep, remember
 from .models import PARAMS
 from .models_dialog import show_models
@@ -90,13 +90,13 @@ class TrainStep(Step):
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self._show_how_far)
 
-        self.about = wrapped("Reading the training set")
+        self.about = parts.Hint("Reading the training set")
         self.recipe = self._make_recipe()
         self.images = _table(["Image", "Used for", "Labels"], WHAT_FOR)
         self.images.currentItemChanged.connect(lambda item, _: self._look(item))
         self.note = wrapped()
         self.label = parts.button("", self._label_first)
-        self.train_button = parts.button("Train", self.train)
+        self.train_button = parts.button("Train", self.train, "right_arrow")
         self.install = parts.button("", self._add_model)
         self.back = parts.button(
             "Back to the models", lambda: self._start_another(False)
@@ -105,7 +105,8 @@ class TrainStep(Step):
         self.bar = parts.progress_bar()
         self.how_far = wrapped(role="muted")
         self.curve = Curve()
-        self.stop = parts.button("Stop", self._ask_to_stop)
+        self.stop = parts.button("Stop", self._ask_to_stop, "square")
+        self.stop.setProperty("role", "stop")
         self.models = _table(
             ["Model", "Found", "Extra"],
             "Found: of the objects you labelled in the test images. Extra: what the model "
@@ -116,7 +117,9 @@ class TrainStep(Step):
         self.said = wrapped()
         self.mistakes = _table(["Test image", "Mistakes"])
         self.mistakes.currentItemChanged.connect(lambda item, _: self._look(item))
-        self.legend = plain("Green: found. Red: missed. Yellow: extra.", "muted")
+        self.legend = parts.chips(  # as they are coloured in the viewer
+            ("Found", "good"), ("Missed", "bad"), ("Extra", "warn")
+        )
         self.attach = parts.button("Save the model on OMERO", self._attach)
         self.more = parts.button("", self._label_more)
         self.run_all = parts.button(

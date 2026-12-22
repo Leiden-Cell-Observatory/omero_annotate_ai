@@ -73,7 +73,7 @@ class RunStep(Step):
         self._rows: dict[str, Row] = {}
         self._newest: Item | None = None  # what the run made last, if it is shown
         self._shown_at = 0.0
-        self.about = wrapped("Reading the training set")
+        self.about = parts.Hint("Reading the training set")
         self.models = QComboBox()
         self.models.setAccessibleName("Model")
         self.models.setSizeAdjustPolicy(
@@ -81,14 +81,15 @@ class RunStep(Step):
         )
         self.models.activated.connect(self._other_model)
         self.note = wrapped()
-        self.start = parts.button("Run on all images", self.start_run)
+        self.start = parts.button("Run on all images", self.start_run, "right_arrow")
         self.install = parts.button("Add Cellpose 4", self._add_model)
         self.bar = parts.progress_bar()
         self.how_far = wrapped(role="muted")
         self.follow = QCheckBox("Show each image when it is done")
         self.follow.setChecked(True)
         self.follow.toggled.connect(self._follow)
-        self.stop = parts.button("Stop", self.stop_run)
+        self.stop = parts.button("Stop", self.stop_run, "square")
+        self.stop.setProperty("role", "stop")
         self.list = ImageList()
         self.list.chosen.connect(self._picked)
         self.trial = parts.button(TRY, self.try_it)

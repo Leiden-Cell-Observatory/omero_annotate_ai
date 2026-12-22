@@ -7,12 +7,15 @@ Newest first. The full list of pull requests per version is on
 
 **New: the desktop app *OMERO Annotate*** ([the five steps](app.md),
 [installer](installation.md#install-the-desktop-app) for Windows, macOS and Linux). It is napari
-with one panel, needs no Python, and picks the build that fits the graphics card, or none.
+with one panel, needs no Python, and picks the build that fits the graphics card, or none. The
+same panel is in the Plugins menu of a napari you already use (`omero-annotate-ai[app]`).
 
 1. **Images:** choose a dataset or plate, the channel, and how many images to label. *More
    options* has the division, parts of large images, other channels, and blind labelling.
-2. **Label** with micro-SAM (click, box, and clicks that correct), napari's tools, or a model that
-   labels the whole image. *Compare models* shows several models on one image.
+2. **Label** with micro-SAM (click, box, lasso, line, and clicks that correct), napari's tools, or
+   a model that labels the whole image. micro-SAM comes for light microscopy, electron microscopy
+   and everyday pictures, with its three methods to find all objects. *Compare models* shows
+   several models on one image, each in its colour.
 3. **Train** Cellpose 4, Cellpose 3 or micro-SAM on the labels, and use the model in step 2 for the
    next images. It is tested against the one before training, and the
    app says when it does worse under one condition, which can look like an effect of a treatment.

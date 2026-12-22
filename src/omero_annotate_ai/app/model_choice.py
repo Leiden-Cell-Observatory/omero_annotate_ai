@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -25,7 +24,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from . import envs, parts
+from . import envs, look, parts, viewer
 from .models import PARAMS, defaults
 from .settings import settings
 
@@ -43,9 +42,30 @@ LABELS = {
     "nms_thresh": "Overlap threshold",
     "pmin": "Darkest, percentile",
     "pmax": "Brightest, percentile",
+    "method": "Method",
+    "foreground_threshold": "Object threshold",
+    "min_size": "Smallest object",
 }
-AUTOMATIC = ("diameter", "prob_thresh", "nms_thresh")
+AUTOMATIC = (
+    "diameter",
+    "prob_thresh",
+    "nms_thresh",
+    "foreground_threshold",
+    "min_size",
+)
 """Parameters for which 0 means: the model decides."""
+WORDS = {
+    "sparse": "Standard",
+    "apg": "Thorough (slower)",
+    "dense": "Tightly packed objects",
+    "hvit_t_cells": "Microscopy, smallest (fast)",
+    "hvit_s_cells": "Microscopy, small",
+    "hvit_b_cells": "Microscopy, larger",
+    "hvit_l_cells": "Microscopy, largest (slow)",
+    "hvit_s_em_mito": "Mitochondria in EM",
+    "hvit_s_em_nuclei": "Nuclei in EM",
+}
+"""What a choice is called, where its name in the model's package says little."""
 
 
 @dataclass
@@ -99,13 +119,10 @@ class ModelPanel(QFrame):
     ) -> None:
         super().__init__(parent)
         self._first = choice
-        self.model = QComboBox()
+        self.model = parts.choice()
         self.model.setAccessibleName("Model")
-        self.model.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
         for model in available:
-            self.model.addItem(envs.NAMES[model], ModelChoice(model))
+            self._add(envs.NAMES[model], ModelChoice(model))
         self.gear = parts.button(
             "⚙", lambda: self.opened.setVisible(self.gear.isChecked())
         )
@@ -144,6 +161,11 @@ class ModelPanel(QFrame):
         )
         self._fill(choice.params)
 
+    def _add(self, title: str, choice: ModelChoice) -> None:
+        """With the colour its labels have when models are compared."""
+        colour = viewer.found_colour(self.model.count())
+        self.model.addItem(look.dot(colour), title, choice)
+
     def choices(self) -> list[ModelChoice]:
         """All that can be chosen, with the settings each starts from."""
         return [self.model.itemData(i) for i in range(self.model.count())]
@@ -151,7 +173,7 @@ class ModelPanel(QFrame):
     def add_trained(self, trained: Sequence[Trained]) -> None:
         """List the models of this training set too; one chosen before is chosen."""
         for model in trained:
-            self.model.addItem(model.info.name, ModelChoice(model.family, model.params))
+            self._add(model.info.name, ModelChoice(model.family, model.params))
             if model.params["own_model"] == self._first.params.get("own_model"):
                 self.model.setCurrentIndex(self.model.count() - 1)
                 self._fill(self._first.params)
@@ -181,19 +203,21 @@ class ModelPanel(QFrame):
 
     def _field(self, key: str, kind: Any, value: Any) -> QWidget:
         if isinstance(kind, list):
-            box = QComboBox()
-            box.addItems(kind)
-            box.setCurrentText(str(value))
-            self._read[key] = box.currentText
+            box = parts.choice()
+            for name in kind:
+                box.addItem(WORDS.get(name, name), name)
+            box.setCurrentIndex(max(box.findData(str(value)), 0))
+            self._read[key] = box.currentData
             return box
         if isinstance(kind, str):
             return self._path_field(key, kind, str(value))
         _, low, high = kind
         spin = QDoubleSpinBox()
-        spin.setDecimals(1 if high >= 100 else 2)
+        spin.setDecimals(0 if high >= 10000 else 1 if high >= 100 else 2)
         spin.setSingleStep(5 if high >= 500 else 0.1)
         spin.setRange(low, high)
         spin.setValue(float(value))
+        spin.setSuffix(" pixels" if key == "min_size" else "")
         if key in AUTOMATIC:
             spin.setSpecialValueText("auto")
         self._read[key] = spin.value

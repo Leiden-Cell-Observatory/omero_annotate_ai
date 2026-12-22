@@ -26,6 +26,13 @@ POINTS, BOX = "Points", "Box"
 """What micro-SAM was shown of the object that is selected."""
 FOUND = ("cyan", "yellow", "magenta", "orange", "lime", "red", "white")
 """The outlines of the models that are compared."""
+
+
+def found_colour(place: int) -> str:
+    """The colour of a model wherever it is listed: by its place in the list."""
+    return FOUND[place % len(FOUND)]
+
+
 SPECK = 0.1
 """A separate piece of a label smaller than this share of its largest piece is a slip of
 the brush, not another object."""
@@ -99,10 +106,13 @@ class Viewer:
         self,
         points: Sequence[tuple[float, float, bool]] = (),
         box: Sequence[float] | None = None,
+        around: Sequence[Sequence[float]] = (),
+        line: Sequence[Sequence[float]] = (),
     ) -> None:
-        """The points (green: belongs to the object, red: does not) and the box
-        micro-SAM was given."""
-        rectangle = [] if box is None else [np.reshape(box, (2, 2))]
+        """What micro-SAM was given: the points (green: belongs to the object, red: does
+        not), and the box, or what was drawn ``around`` the object; ``line``: one that
+        is being drawn across it."""
+        rectangle = [] if box is None or len(around) else [np.reshape(box, (2, 2))]
         layer = self._ours(POINTS)
         if layer is not None or points:
             places = np.array([p[:2] for p in points], float).reshape(-1, 2)
@@ -114,24 +124,25 @@ class Viewer:
             layer.face_color = ["lime" if p[2] else "red" for p in points] or "lime"
             layer.selected_data = set()
         layer = self._ours(BOX)
-        if layer is not None or rectangle:
+        if layer is not None or rectangle or len(around) or len(line):
             if layer is None:
                 layer = self._add_on_top(Shapes(ndim=2, name=BOX))
             layer.data = []
+            look = {
+                "edge_color": "lime",
+                "face_color": "transparent",
+                "edge_width": max(1, self.napari.dims.range[-1].stop / 400),
+            }
             if rectangle:
-                wide = max(1, self.napari.dims.range[-1].stop / 400)
-                layer.add_rectangles(
-                    rectangle,
-                    edge_color="lime",
-                    face_color="transparent",
-                    edge_width=wide,
-                )
+                layer.add_rectangles(rectangle, **look)
+            if len(around) > 2:
+                layer.add_polygons([np.array(around, float)], **look)
+            if len(line) > 1:
+                layer.add_paths([np.array(line, float)], **look)
 
-    def show_found(self, name: str, labels: np.ndarray) -> None:
+    def show_found(self, name: str, labels: np.ndarray, colour: str) -> None:
         """The outlines a model found, on top of the labels."""
         self._drop(name)
-        used = {x.metadata.get("found") for x in self.napari.layers}
-        colour = next((c for c in FOUND if c not in used), FOUND[0])
         layer = Labels(labels, name=name, colormap={None: colour, 0: "transparent"})
         layer.contour, layer.opacity, layer.editable = 2, 1, False
         layer.metadata["found"] = colour

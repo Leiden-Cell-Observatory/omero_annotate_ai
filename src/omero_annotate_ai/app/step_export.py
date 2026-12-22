@@ -50,7 +50,7 @@ class ExportStep(Step):
     def __init__(self, panel: Panel) -> None:
         super().__init__(panel)
         self.ts = panel.ts
-        self.about = wrapped("Looking for labels")
+        self.about = parts.Hint("Looking for labels")
         self.table = QTreeWidget()
         self.table.setHeaderLabels(["Condition", "Images", "Objects", "Per image"])
         self.table.setRootIsDecorated(False)
