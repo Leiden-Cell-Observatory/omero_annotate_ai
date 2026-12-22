@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from scipy.stats import fisher_exact
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,26 @@ class Score:
             self.matched + other.matched,
             self.extra + other.extra,
         )
+
+
+def chance(a: tuple[int, int], b: tuple[int, int]) -> float:
+    """How likely two (yes, no) counts differ this much by chance alone (Fisher's
+    exact test). Objects of one image resemble each other, so it is a lower limit."""
+    _, probability = fisher_exact([a, b])
+    return float(probability)
+
+
+def compare(ours: Score, theirs: Score) -> int:
+    """Which of two models did better on the same images: 1 (ours), -1 (theirs), or 0
+    when the difference may be chance.
+
+    Counts what went right (objects found) against what went wrong (objects missed, and
+    found where there are none).
+    """
+    a, b = ((s.matched, s.truth - s.matched + s.extra) for s in (ours, theirs))
+    if chance(a, b) >= 0.05:
+        return 0
+    return 1 if a[0] * sum(b) > b[0] * sum(a) else -1
 
 
 def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> Score:

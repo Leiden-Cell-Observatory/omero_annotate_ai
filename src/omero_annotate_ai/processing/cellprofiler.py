@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import csv
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -22,9 +22,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from ..bundle import atomic_write, pixel_digest
 from ..errors import IntegrityError
+from ..rows import EXTERNAL_TOOL, checked_by_person
 from ..sources import read_unit
 from ..sources.zarr_discovery import discover_zarr_images
-from ..trainingset import EXTERNAL_TOOL, _software_version
+from ..trainingset import _software_version
 from .bia_data import changed_input
 
 if TYPE_CHECKING:
@@ -46,11 +47,28 @@ def save_for_cellprofiler(
 ) -> Path:
     """Write the set's annotated images and outlines to ``folder``; returns the CSV.
 
+    See :func:`saving`, which does the same image by image; ``progress(done, total)``
+    is called after each one.
+    """
+    steps = saving(ts, folder)
+    while True:
+        try:
+            done, total = next(steps)
+        except StopIteration as end:
+            return end.value
+        if progress is not None:
+            progress(done, total)
+
+
+def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Path]:
+    """Save for CellProfiler one image at a time, so that whoever runs it can do
+    other work in between, or stop: yields ``(done, total)``, returns the CSV.
+
     Excluded and open units are left out. Channels are read as the app showed them:
     a projected set projects the drawn and training channels as it does, the other
     channels by their maximum. ``Metadata_Checked`` is ``yes`` when a person drew,
     corrected or accepted the outlines, ``no`` when only a model did. Files of the
-    same name are replaced; ``progress(done, total)`` is called after each image.
+    same name are replaced; the CSV is written last.
 
     Raises:
         ValueError: Nothing is annotated yet, the set is volumetric, images differ
@@ -97,7 +115,7 @@ def save_for_cellprofiler(
     keys = sorted({key for r in rows for key in r.well_metadata})
     used = {"image", "plate", "well", "checked"}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
-    checked = _checked(ts)
+    checked = checked_by_person(config)
     drawn = {config.label_channel(), *config.training_channels()}
 
     folder = Path(folder).expanduser().resolve()
@@ -152,8 +170,7 @@ def save_for_cellprofiler(
                 folder / f"outlines_{(done - 1) // _PER_PAGE + 1:02}.png", tiles
             )
             tiles = []
-        if progress is not None:
-            progress(done, len(rows))
+        yield done, len(rows)
 
     seen = [record["Metadata_Checked"] == "yes" for record in records]
     text = _methods(ts, rows, seen, n_objects)
@@ -224,27 +241,6 @@ def _plates(
     return plates
 
 
-def _checked(ts: TrainingSet) -> Callable[[Row], bool]:
-    """Whether a person has seen a row's outlines, from what the set records."""
-    config = ts.config
-    own = config.extensions.get("omero_annotate_ai", {})
-    listed = set(own.get("checked", []))  # accepted unchanged while checking
-    sessions = {s.id: s for s in config.sessions}
-
-    def checked(row: Row) -> bool:
-        if row.annotation_id in listed:
-            return True
-        session = sessions.get(row.session)
-        if session is None:
-            return False
-        if session.tool is None:  # drawn, corrected or accepted in this package
-            return True
-        # A run on all images copies the hand outlines in without naming a tool.
-        return "outlined_in" in own and session.tool == EXTERNAL_TOOL
-
-    return checked
-
-
 def _methods(ts: TrainingSet, rows: list[Row], seen: list[bool], n_objects: int) -> str:
     """Where the outlines come from, in sentences for a methods section.
 
@@ -277,7 +273,8 @@ def _methods(ts: TrainingSet, rows: list[Row], seen: list[bool], n_objects: int)
             f"For {_count(unknown, 'image')} the set does not record that a person "
             "saw the outlines."
         )
-    proposed = [r for r in rows if r.segmented_with]
+    by_tool = {n for n, s in sessions.items() if s.tool is not None}  # told above
+    proposed = [r for r in rows if r.segmented_with and r.session not in by_tool]
     if proposed:
         models = ", ".join(sorted({str(r.segmented_with).split()[0] for r in proposed}))
         sentences.append(
@@ -331,30 +328,43 @@ def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:
     return np.where(mask != 0, np.searchsorted(ids, mask) + 1, 0).astype(np.uint16)
 
 
-def _tile(pixels: np.ndarray, labels: np.ndarray, caption: str) -> Image.Image:
-    """One image, scaled down, with its outlines and a line saying which it is."""
+def outlined(
+    pixels: np.ndarray, labels: np.ndarray, longest: int, line: int = 1
+) -> np.ndarray:
+    """An image scaled to ``longest`` pixels with its outlines, ``line`` pixels wide,
+    as RGB."""
     low, high = np.percentile(pixels, (1, 99.8))
     gray = np.clip((pixels - low) / max(high - low, 1) * 255, 0, 255).astype(np.uint8)
-    scale = _TILE / max(gray.shape)
+    scale = longest / max(gray.shape)
     size = (
         max(round(gray.shape[1] * scale), 1),
         max(round(gray.shape[0] * scale), 1),
     )
     small = np.array(Image.fromarray(gray).resize(size).convert("RGB"))
     # Outlines are drawn after scaling, so a line stays one pixel wide.
-    ids = np.array(Image.fromarray(labels).resize(size, Image.Resampling.NEAREST))
-    padded = np.pad(ids, 1, mode="edge")
+    numbers = labels.astype(np.int32)  # a type Pillow can scale
+    ids = np.array(Image.fromarray(numbers).resize(size, Image.Resampling.NEAREST))
+    padded, inner = np.pad(ids, line, mode="edge"), slice(line, -line)
     neighbours = (
-        padded[:-2, 1:-1],
-        padded[2:, 1:-1],
-        padded[1:-1, :-2],
-        padded[1:-1, 2:],
+        padded[: -2 * line, inner],
+        padded[2 * line :, inner],
+        padded[inner, : -2 * line],
+        padded[inner, 2 * line :],
     )
     small[(ids != 0) & np.any([ids != n for n in neighbours], axis=0)] = _PINK
-    tile = Image.new("RGB", (_TILE, size[1] + _CAPTION))
+    return small
+
+
+def _tile(pixels: np.ndarray, labels: np.ndarray, caption: str) -> Image.Image:
+    """One image, scaled down, with its outlines and a line saying which it is."""
+    small = outlined(pixels, labels, _TILE)
+    tile = Image.new("RGB", (_TILE, small.shape[0] + _CAPTION))
     tile.paste(Image.fromarray(small), (0, 0))
     ImageDraw.Draw(tile).text(
-        (4, size[1] + 4), caption, fill="white", font=ImageFont.load_default(size=13)
+        (4, small.shape[0] + 4),
+        caption,
+        fill="white",
+        font=ImageFont.load_default(size=13),
     )
     return tile
 

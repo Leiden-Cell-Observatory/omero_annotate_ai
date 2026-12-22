@@ -22,6 +22,22 @@ def new(tmp_path, n_images=3, **kwargs):
 
 
 class TestCreate:
+    def test_a_planned_set_is_nowhere_until_it_is_tracked(self, tmp_path):
+        config, source, omero = omero_set(tmp_path)
+        ts = TrainingSet.plan(
+            config,
+            omero.conn(),
+            home=tmp_path / "home",
+            image_source=source,
+            omero_writes=omero,
+            images=[source.get_image(i) for i in source.arrays],
+        )
+        assert len(ts.rows) == 3 and ts.table_id is None
+        assert omero.tables == {} and not (tmp_path / "home").exists()
+        ts.start_tracking()
+        assert len(omero.tables[ts.table_id]) == 3
+        assert (ts.bundle_dir / "tracking_table.csv").exists()
+
     def test_records_the_omero_server(self, tmp_path):
         ts, _, _ = new(tmp_path)
         saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")

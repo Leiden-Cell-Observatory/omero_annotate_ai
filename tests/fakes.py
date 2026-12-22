@@ -170,6 +170,7 @@ class FakeOmero(OmeroWrites):
     fail: dict[str, int] = field(default_factory=dict)
     crash: dict[str, int] = field(default_factory=dict)
     tables: dict[int, pd.DataFrame] = field(default_factory=dict)
+    titles: dict[int, str] = field(default_factory=dict)
     labels: dict[int, Upload] = field(default_factory=dict)
     rois: dict[int, Upload] = field(default_factory=dict)
     configs: list[int] = field(default_factory=list)
@@ -225,8 +226,12 @@ class FakeOmero(OmeroWrites):
             raise ConnectionError(f"simulated {name} failure")
 
     # tables -------------------------------------------------------------------
+    def find_tables(self, conn):
+        return [(i, name, "") for i, name in reversed(self.titles.items())]
+
     def create_table(self, conn, rows, title, container_type, container_ids):
         table_id = self._new_id()
+        self.titles[table_id] = title
         self.tables[table_id] = new_table_frame(rows).drop(
             columns=list(self.missing_columns)
         )
