@@ -166,6 +166,7 @@ strict = [
     "src/omero_annotate_ai/errors.py",
     "src/omero_annotate_ai/events.py",
     "src/omero_annotate_ai/session.py",
+    "src/omero_annotate_ai/history.py",
     "src/omero_annotate_ai/reconcile.py",
     "src/omero_annotate_ai/claims.py",
     "src/omero_annotate_ai/provenance.py",

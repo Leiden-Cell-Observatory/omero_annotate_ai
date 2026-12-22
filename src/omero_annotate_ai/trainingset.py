@@ -56,7 +56,8 @@ from .events import (
     also_logged,
     log_events,
 )
-from .omero import omero_functions, tracking_table
+from .history import BY_HAND, History, checked, from_records, read_file
+from .omero import history_table, omero_functions, tracking_table
 from .omero._untyped import ezomero
 from .omero.omero_functions import create_tracking_table as create_omero_tracking_table
 from .omero.omero_functions import replace_table_config
@@ -217,6 +218,24 @@ class OmeroWrites:
         """``(table_id, name, created)`` of the sets this user can see, newest first."""
         return tracking_table.find_tables(conn, limit=5000)
 
+    def retire_label(self, conn: Any, table_id: int, label_id: int) -> None:
+        """Move a replaced label file from its image to the set's table."""
+        history_table.retire_label(conn, table_id, label_id)
+
+    def retired_labels(self, conn: Any, table_id: int, tag: str) -> list[int]:
+        """The replaced label files carrying exactly ``tag``."""
+        return history_table.retired_labels(conn, table_id, tag)
+
+    def read_history(self, conn: Any, table_id: int) -> list[dict[str, Any]]:
+        """The set's events (see :mod:`..history`) on OMERO."""
+        return history_table.read_events(conn, table_id)
+
+    def add_history(
+        self, conn: Any, table_id: int, events: list[dict[str, Any]]
+    ) -> None:
+        """Add events to the set's history on OMERO."""
+        history_table.add_events(conn, table_id, events)
+
     def object_exists(self, conn: Any, kind: str, object_id: int) -> bool:
         """Whether an OMERO object (e.g. ``"Roi"``) still exists."""
         return conn.getObject(kind, int(object_id)) is not None
@@ -291,6 +310,7 @@ class TrainingSet:
         self.events: EventSink = log_events if events is None else also_logged(events)
         self.cancel = cancel
         self._bundle = bundle
+        self.history = History(self)
         self._batches_run = 0
         # What this user may do with the set on OMERO; known once it is opened.
         self.access: SetAccess | None = None
@@ -1167,7 +1187,8 @@ class TrainingSet:
 
         Units another session annotated (or reviewed: a newer label file) get the
         table's row; rows another computer added are appended; claims are updated.
-        ``sessions=True`` also reads the session records and notes they published.
+        ``sessions=True`` also reads the session records, notes and history they
+        published.
         """
         if self.is_local or self.table_id is None:
             return
@@ -1193,6 +1214,7 @@ class TrainingSet:
         self.rows.extend(remote.values())
         if sessions:
             self._merge_remote_config()
+            self.history.pull()
         if not self.read_only:
             self.save_local_table()
 
@@ -1395,6 +1417,7 @@ class TrainingSet:
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
             if ts.read_only:  # nothing here may be written: no repair, no claims
+                ts._catch_up_history()
                 return ts
             local_rows = ts.read_local_table()  # before releasing claims rewrites it
             ts._release_own_claims()
@@ -1404,8 +1427,20 @@ class TrainingSet:
             ts._config.omero_server = ts._connected_server()
             if ts._config.omero_server is not None:
                 ts.save_config()
+        ts._catch_up_history()
         ts._close_open_sessions()
         return ts
+
+    def _catch_up_history(self) -> None:
+        """Take over the history of other computers, and write down what the rows tell
+        that is in no history: work an interrupted run or version 0.6 did."""
+        if not self.history.pull():
+            return
+        known = {s.id for s in self._config.sessions}
+        if any(r.processed and r.session not in known for r in self.rows):
+            self._merge_remote_config()  # other computers' sessions: who they belong to
+        self.history.note(self.rows)
+        self.history.publish()
 
     def _plan_rows(self, images: Sequence[Any] | None = None) -> list[Row]:
         """Select the images and plan their units (a new set)."""
@@ -1674,7 +1709,7 @@ class TrainingSet:
         own = extensions.setdefault(OWN_EXTENSION, {})
         own.setdefault("added_units", []).append(
             {
-                "added": datetime.now().isoformat(timespec="seconds"),
+                "added": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "images": sorted({row.image_uri for row in new_rows}),
                 "timepoints": sorted({row.timepoint for row in new_rows}),
                 "region": "whole plane" if whole_plane else "as sampling",
@@ -1745,7 +1780,9 @@ class TrainingSet:
         ``annotator`` defaults to micro-SAM in napari. ``note`` is stored with the
         session (see :meth:`set_session_note` to add one afterwards).
         """
-        session = self.start_session(model=model, batch_size=batch_size)
+        session = self.start_session(
+            model=model or self._offered_model(annotator), batch_size=batch_size
+        )
         return self._run(session, annotator, note)
 
     def review(
@@ -1764,9 +1801,54 @@ class TrainingSet:
         alone. The session is recorded as a review, with ``note``.
         """
         session = self.start_session(
-            model=model, batch_size=batch_size, review=True, ids=ids
+            model=model or self._offered_model(annotator),
+            batch_size=batch_size,
+            review=True,
+            ids=ids,
         )
         return self._run(session, annotator, note)
+
+    def _offered_model(self, annotator: Annotator | None) -> str | None:
+        """The model a session with ``annotator`` works with: micro-SAM's, or none."""
+        if annotator is None or isinstance(annotator, MicroSamAnnotator):
+            return self._config.ai_model.pretrained_from
+        return None
+
+    def restore(self, annotation_id: str, digest: str) -> None:
+        """Make earlier outlines of a unit the current ones again, as a review session.
+
+        ``digest`` is the ``mask`` of one of its events (``history.of()``). What the
+        unit has now is kept like after any correction.
+
+        Raises:
+            LookupError: Nobody kept those outlines, the unit is excluded, or a
+                colleague has it open.
+        """
+        labels = self.history.mask(annotation_id, digest)
+        if labels is None:
+            raise LookupError(f"These outlines of {annotation_id} were not kept")
+        event = next(
+            (e for e in self.history.of(annotation_id) if e.mask == digest), None
+        )
+        made_with = None if event is None else event.made_with
+        session = self.start_session(review=True, ids=[annotation_id])
+        try:
+            batch = session.next_batch()
+            if batch is None:
+                raise LookupError(f"{annotation_id} is excluded or in use")
+            batch.mask_dir.mkdir(parents=True, exist_ok=True)
+            path = batch.mask_dir / f"{annotation_id}.tif"
+            tifffile.imwrite(path, labels, compression="zlib")
+            session.save(
+                batch,
+                annotation_id,
+                path,
+                segmented_with=None if made_with == BY_HAND else made_with or None,
+            )
+        finally:
+            session.finish(
+                f"Back to the outlines of {event.time}" if event is not None else None
+            )
 
     def _run(
         self,
@@ -1799,7 +1881,6 @@ class TrainingSet:
 
         - Description fields (:meth:`describe`): OMERO's copy, except fields set
           here.
-        - Checked units (:meth:`mark_checked`): those of both.
 
         Everything else in a set's config is fixed once it is created.
         """
@@ -1824,10 +1905,8 @@ class TrainingSet:
             if session_id in merged:
                 merged[session_id].note = note
         self._config.sessions = sorted(merged.values(), key=lambda s: s.id)
-        checked = {*_checked(self._config), *_checked(remote)}
         for name in DESCRIPTION_FIELDS - self._description_edits:
             setattr(self._config, name, getattr(remote, name))
-        self.mark_checked(checked)
         training = self._config.training
         for key in ("train_n", "validate_n", "test_n"):
             setattr(
@@ -1846,9 +1925,9 @@ class TrainingSet:
     ) -> int:
         """Record a new session in the config; returns its number.
 
-        Without ``tool`` the session ran in omero-annotate-ai and ``model`` defaults
-        to the config's model. With ``tool`` (masks made by another program) the
-        session records that tool and only the ``model`` given.
+        ``tool`` is the program that made the masks when it is not this one. ``model``
+        is recorded as given; without it, :meth:`end_session` records the models that
+        took part.
 
         For OMERO sets the number follows the sessions on OMERO and is published at
         once, then checked: if another computer published the same number at the
@@ -1861,12 +1940,12 @@ class TrainingSet:
         record = SessionRecord(
             id=1 + max([0, *known]),  # unannotated rows carry session -1
             kind=kind,
-            started=datetime.now(),
+            started=datetime.now().astimezone(),
             user=self._user(),
             host=claims.host_id(),
             software_version=_software_version(),
             tool=tool,
-            model=model if tool else model or self._config.ai_model.pretrained_from,
+            model=model,
             batch_size=batch_size,
         )
         self._config.sessions.append(record)
@@ -1902,42 +1981,23 @@ class TrainingSet:
     ) -> None:
         """Close a session's record and publish the config."""
         record = self._session(session_id)
-        record.ended = datetime.now()
+        record.ended = datetime.now().astimezone()
         record.status = status
+        record.model = record.model or self.history.models(session_id)
         record.n_annotated = annotated
         if note is not None:
             record.note = note
         self.save_config()
         self.publish_config()
-        if record.kind == "review":
-            self._share_checked()
-
-    def _share_checked(self) -> None:
-        """Publish until OMERO has what was checked here: two computers publishing at
-        the same moment can overwrite each other."""
-        if self.table_id is None:
-            return
-        for _ in range(5):
-            remote = self.omero_writes.read_config(self.conn, self.table_id)
-            if remote is None or _checked(self._config) <= _checked(remote):
-                break
-            self.publish_config()
-
-    def mark_checked(self, keys: Collection[str]) -> None:
-        """Record that a person looked at the outlines of these units and left them as
-        they are. :meth:`save_config` keeps it, :meth:`publish_config` shares it."""
-        if keys:
-            own = self._config.extensions.setdefault(OWN_EXTENSION, {})
-            own["checked"] = sorted({*own.get("checked", ()), *keys})
+        self.history.publish()
 
     def save_checked(self, keys: Collection[str]) -> None:
-        """:meth:`mark_checked`, kept in the folder and shared on OMERO at once."""
-        self.mark_checked(keys)
-        self.save_config()
+        """Record that a person looked at the outlines of these units and left them as
+        they are, and share it on OMERO."""
+        self.history.check(keys)
         if not self.is_local:
             self.ensure_connected()
-        self.publish_config()
-        self._share_checked()
+        self.history.publish()
 
     def set_session_note(self, session_id: int, note: str) -> None:
         """Set (or replace) a session's note, locally and on OMERO.
@@ -2004,6 +2064,7 @@ class TrainingSet:
         for record in self._config.sessions:
             if record.status == "open" and record.host in (None, host):
                 record.status = "interrupted"
+                record.model = record.model or self.history.models(record.id)
                 record.n_annotated = sum(
                     r.processed and not r.excluded and r.session == record.id
                     for r in self.rows
@@ -2208,6 +2269,7 @@ class TrainingSet:
                 self.write_table(committed)
             if failed:
                 claims.release(self, token, failed)
+        self.history.note(committed, {})
         self.end_session(session_id, len(committed), None)
         logger.info("Saved %d annotations", len(committed))
         return len(committed)
@@ -2235,10 +2297,6 @@ class TrainingSet:
                 patch_height=annotation.patch_height,
             )
         return meta
-
-
-def _checked(config: AnnotationConfig) -> set[str]:
-    return set(config.own_extension().get("checked", ()))
 
 
 def _mode(selection: Any) -> Mode:
@@ -2357,10 +2415,14 @@ def summarize(
     if conn is not None:
         ensure_connected(conn)
     config = read_set_config(ref, conn)
+    by_tool = any(s.tool is not None for s in config.sessions)
     if isinstance(ref, int):
+        events = OmeroWrites().read_history(conn, ref) if by_tool else []
+        events = from_records(events)
         rows = rows_from_frame(omero_functions.read_tracking_table(conn, ref))
     else:
         folder = Path(ref).expanduser()
+        events = read_file(folder) if by_tool else []
         csv = folder / "tracking_table.csv"
         rows = (
             rows_from_frame(pd.read_csv(csv, keep_default_na=False))
@@ -2385,5 +2447,5 @@ def summarize(
         progress=progress,
         sessions=tuple(config.sessions),
         excluded=excluded,
-        unchecked=len(unchecked(rows, config)),
+        unchecked=len(unchecked(rows, config, checked(rows, events))),
     )

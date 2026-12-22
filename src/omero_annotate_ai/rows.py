@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations
@@ -172,13 +172,16 @@ class Row(BaseModel):
             focus_z=self.z_slice if self.projection else -1,
         )
 
-    def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
-        """Mark the unit annotated, keeping its first annotation time."""
-        now = datetime.now().isoformat()
-        self.processed = True
-        self.annotation_updated_at = now
+    def stamp(self) -> None:
+        """Set the unit's annotation time to now, keeping its first one."""
+        self.annotation_updated_at = datetime.now().astimezone().isoformat()
         if self.annotation_created_at is None:
-            self.annotation_created_at = now
+            self.annotation_created_at = self.annotation_updated_at
+
+    def mark_processed(self, annotation_type: str = "segmentation_mask") -> None:
+        """Mark the unit annotated, now."""
+        self.stamp()
+        self.processed = True
         self.annotation_type = annotation_type
 
     @property
@@ -348,7 +351,8 @@ def rows_to_frame(rows: Sequence[Row], *, local: bool = False) -> pd.DataFrame:
             "mask_digest": r.mask_digest or "",
             "input_iscc": r.input_iscc or "",
             "mask_iscc": r.mask_iscc or "",
-            "segmented_with": r.segmented_with or "",
+            # Cut to the column's width: many models on one image must not stop a save.
+            "segmented_with": (r.segmented_with or "")[:512],
             "claimed_by": r.claimed_by,
             "claimed_at": r.claimed_at,
             "projection": r.projection,
@@ -629,7 +633,7 @@ UNKNOWN = "unknown"
 """Who drew a unit whose session is not in the config."""
 
 
-def _moment(text: datetime | str | None) -> datetime | None:
+def as_moment(text: datetime | str | None) -> datetime | None:
     """A stored time with its zone (stored without one: this computer's)."""
     if not text:
         return None
@@ -684,16 +688,17 @@ def drawn_by(row: Row, sessions: Sequence[SessionRecord]) -> str:
     return next((_who(s) for s in sessions if s.id == row.session), UNKNOWN)
 
 
-def checked_by_person(config: AnnotationConfig) -> Callable[[Row], bool]:
-    """Whether a person has seen a row's outlines, from what the set records: drew
-    or corrected them (the row's session names no other tool), or looked at them and
-    left them as they were (listed as ``checked``)."""
-    own = config.own_extension()
-    listed = set(own.get("checked", ()))
+def checked_by_person(
+    config: AnnotationConfig, looked_at: Collection[str]
+) -> Callable[[Row], bool]:
+    """Whether a person has seen a row's outlines: drew or corrected them (the row's
+    session names no other tool), or looked at them and left them as they were (it is
+    among ``looked_at``, see :meth:`~omero_annotate_ai.history.History.checked`)."""
+    over_all = "outlined_in" in config.own_extension()
     sessions = {s.id: s for s in config.sessions}
 
     def checked(row: Row) -> bool:
-        if row.annotation_id in listed:
+        if row.annotation_id in looked_at:
             return True
         session = sessions.get(row.session)
         if session is None:
@@ -701,14 +706,17 @@ def checked_by_person(config: AnnotationConfig) -> Callable[[Row], bool]:
         if session.tool is None:
             return True
         # A run on all images copies the hand outlines in without naming a tool.
-        return "outlined_in" in own and session.tool == EXTERNAL_TOOL
+        return over_all and session.tool == EXTERNAL_TOOL
 
     return checked
 
 
-def unchecked(rows: Iterable[Row], config: AnnotationConfig) -> list[Row]:
-    """The rows outlined by another program that no person has looked at."""
-    checked = checked_by_person(config)
+def unchecked(
+    rows: Iterable[Row], config: AnnotationConfig, looked_at: Collection[str]
+) -> list[Row]:
+    """The rows outlined by another program that no person has looked at (see
+    :func:`checked_by_person`)."""
+    checked = checked_by_person(config, looked_at)
     tools = {s.id for s in config.sessions if s.tool is not None}
     return [
         r
@@ -737,9 +745,11 @@ def by_person(
             if claims.is_live(r.claimed_by, r.claimed_at, claim_hours)
         ]
         ends = [claims.expires(r.claimed_at, claim_hours) for r in live]
-        moments = [_moment(r.annotation_updated_at) for r in mine]
-        moments += [_moment(r.claimed_at) for r in holding]
-        moments += [_moment(s.ended or s.started) for s in sessions if _who(s) == name]
+        moments = [as_moment(r.annotation_updated_at) for r in mine]
+        moments += [as_moment(r.claimed_at) for r in holding]
+        moments += [
+            as_moment(s.ended or s.started) for s in sessions if _who(s) == name
+        ]
         people.append(
             Person(
                 name=name,
@@ -776,7 +786,7 @@ def apart(
 
 def last_visit(sessions: Sequence[SessionRecord], user: str | None) -> datetime | None:
     """When ``user`` last worked on the set; None if they never did."""
-    mine = [_moment(s.ended or s.started) for s in sessions if s.user == user]
+    mine = [as_moment(s.ended or s.started) for s in sessions if s.user == user]
     return max((m for m in mine if m), default=None)
 
 
@@ -797,12 +807,12 @@ def since(
             for r in rows
             if r.session in kinds
             and r.processed
-            and (_moment(r.annotation_updated_at) or moment) > moment
+            and (as_moment(r.annotation_updated_at) or moment) > moment
         ]
         notes = [
             s.note
             for s in theirs
-            if s.note and (_moment(s.ended or s.started) or moment) > moment
+            if s.note and (as_moment(s.ended or s.started) or moment) > moment
         ]
         entry = Since(
             name, new.count("annotate"), new.count("review"), notes[-1] if notes else ""

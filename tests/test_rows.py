@@ -75,6 +75,7 @@ class TestRow:
         first = row.annotation_created_at
         row.mark_processed()
         assert row.processed and row.annotation_created_at == first
+        assert datetime.fromisoformat(first).tzinfo is not None
 
 
 @pytest.mark.unit

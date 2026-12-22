@@ -115,7 +115,7 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     keys = sorted({key for r in rows for key in r.well_metadata})
     used = {"image", "plate", "well", "checked"}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
-    checked = checked_by_person(config)
+    checked = checked_by_person(config, ts.history.checked())
     drawn = {config.label_channel(), *config.training_channels()}
 
     folder = Path(folder).expanduser().resolve()

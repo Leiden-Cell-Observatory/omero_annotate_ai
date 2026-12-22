@@ -162,7 +162,7 @@ class TestRoCrate:
     def test_local_set_and_rewrite(self, tmp_path):
         ts, path, _, by_id = _crate(tmp_path, storage="local", limit=None)
 
-        assert ts.is_local and len(by_id["./"]["hasPart"]) == 5 + 2 * 3
+        assert ts.is_local and len(by_id["./"]["hasPart"]) == 6 + 2 * 3
         ts.write_ro_crate()  # writing again replaces the file
         assert json.loads(path.read_text(encoding="utf-8"))["@graph"][1]["@id"] == "./"
 

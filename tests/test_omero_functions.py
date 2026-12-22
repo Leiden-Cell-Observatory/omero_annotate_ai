@@ -885,9 +885,12 @@ class TestDeleteTrainingSet:
 
     ME = 5
 
-    def _conn(self, missing=(), rois_on_images=None, owners=None, models=()):
+    def _conn(
+        self, missing=(), rois_on_images=None, owners=None, models=(), history=()
+    ):
         """owners: {(omero_type, id): experimenter id}; default is the user.
-        models: IDs of the set's model files and their records."""
+        models: IDs of the set's model files and their records; history: IDs of what
+        hangs on its table."""
         conn = Mock()
         conn.getUserId.return_value = self.ME
         gone = set(missing)
@@ -923,6 +926,9 @@ class TestDeleteTrainingSet:
         conn.getRoiService.return_value.findByImage.side_effect = find_by_image
 
         def find_all(query, params, ctx=None):
+            if "tag" not in params.map:
+                assert params.map["id"].val == self.TABLE_ID
+                return [Mock(**{"id.val": i}) for i in history]
             assert params.map["tag"].val == "omero-annotate-ai:100:%"
             return [Mock(**{"id.val": i, "file.name.val": f"model{i}"}) for i in models]
 
@@ -1007,6 +1013,13 @@ class TestDeleteTrainingSet:
         self._run(conn, self._rows(), dry_run=False)
         annotations = conn.deleteObjects.call_args_list[1].args
         assert annotations == ("Annotation", [21, 22, 31, 51, 52])
+
+    def test_the_history_goes_with_the_set(self):
+        conn = self._conn(history=[61, 62])
+        assert self._run(conn, self._rows())["history"] == [61, 62]
+        self._run(conn, self._rows(), dry_run=False)
+        annotations = conn.deleteObjects.call_args_list[1].args
+        assert annotations == ("Annotation", [21, 22, 31, 61, 62])
 
     def test_tagged_uploads_missing_from_the_table_are_found(self):
         """A crash between upload and table write leaves tagged, untracked objects."""

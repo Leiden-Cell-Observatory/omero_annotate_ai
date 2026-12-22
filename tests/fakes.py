@@ -160,6 +160,8 @@ class FakeOmero(OmeroWrites):
     ``fail`` / ``crash`` map a call name (``label``, ``label_after``, ``roi``,
     ``roi_after``, ``table``, ``read``, ``cells``, ``delete``) to the 1-based call
     number that fails with a ``ConnectionError`` / dies with :class:`Crash`.
+    ``retire`` moves a replaced label off its image, ``history`` adds events to the
+    history and ``read_history`` reads them.
     ``*_after`` fire once the object exists on the server, i.e. the upload happened
     but the caller never heard back. ``hooks`` maps ``read_config``,
     ``replace_config`` or a table method (see :class:`FrameTable`) to a callable run
@@ -173,6 +175,8 @@ class FakeOmero(OmeroWrites):
     titles: dict[int, str] = field(default_factory=dict)
     labels: dict[int, Upload] = field(default_factory=dict)
     rois: dict[int, Upload] = field(default_factory=dict)
+    retired: dict[int, int] = field(default_factory=dict)  # label -> set's table
+    history: dict[int, list[dict]] = field(default_factory=dict)
     configs: list[int] = field(default_factory=list)
     config_text: dict[int, str] = field(default_factory=dict)
     calls: dict[str, int] = field(default_factory=dict)
@@ -307,7 +311,9 @@ class FakeOmero(OmeroWrites):
     def find_tagged(self, conn, image_id, tag):
         def ids(store):
             return sorted(
-                i for i, u in store.items() if u.image_id == image_id and u.tag == tag
+                i
+                for i, u in store.items()
+                if u.image_id == image_id and u.tag == tag and i not in self.retired
             )
 
         return ids(self.labels), ids(self.rois)
@@ -326,12 +332,47 @@ class FakeOmero(OmeroWrites):
         for i in ids:
             store.pop(int(i), None)
 
+    def retire_label(self, conn, table_id, label_id):
+        self._call("retire")
+        if int(label_id) in self.labels:
+            self.retired[int(label_id)] = table_id
+
+    def retired_labels(self, conn, table_id, tag):
+        return [
+            i
+            for i, t in sorted(self.retired.items(), reverse=True)
+            if t == table_id and self.labels[i].tag == tag
+        ]
+
+    # history --------------------------------------------------------------------
+    def read_history(self, conn, table_id):
+        self._call("read_history")
+        return list(self.history.get(int(table_id), ()))
+
+    def add_history(self, conn, table_id, events):
+        self._call("history")
+        self.history.setdefault(int(table_id), []).extend(events)
+        self._call("history_after")
+
     # checks -------------------------------------------------------------------
+    def checked(self, table_id) -> set[str]:
+        """The units with a published event of somebody checking them."""
+        return {
+            e["annotation_id"]
+            for e in self.history.get(table_id, ())
+            if e["action"] == "checked"
+        }
+
+    @property
+    def on_images(self) -> set[int]:
+        """The label files a person sees at the images."""
+        return self.labels.keys() - self.retired.keys()
+
     def uploads_per_tag(self) -> dict[str, tuple[int, int]]:
-        """tag -> (number of label files, number of ROIs)."""
+        """tag -> (number of label files, number of ROIs) on the images."""
         counts: dict[str, list[int]] = {}
-        for upload in self.labels.values():
-            counts.setdefault(upload.tag, [0, 0])[0] += 1
+        for label_id in self.on_images:
+            counts.setdefault(self.labels[label_id].tag, [0, 0])[0] += 1
         for upload in self.rois.values():
             counts.setdefault(upload.tag, [0, 0])[1] += 1
         return {tag: (n[0], n[1]) for tag, n in counts.items()}

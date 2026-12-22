@@ -36,6 +36,7 @@ from bioimage_annotation_schema.mifa import save_bia_package as _save_bia_packag
 from . import provenance
 from .bundle import input_path, mask_path
 from .core.annotation_config import AnnotationConfig, SessionRecord
+from .history import HISTORY_FILE
 from .rows import Row, split_report, split_summary
 
 SCHEMA_VERSION = "0.1.0"
@@ -417,6 +418,7 @@ def write_ro_crate(
             SPLIT_REPORT_FILE,
             "config.yaml",
             "tracking_table.csv",
+            HISTORY_FILE,
         ),
     )
 

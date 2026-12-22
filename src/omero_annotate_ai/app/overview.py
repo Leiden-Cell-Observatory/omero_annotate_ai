@@ -73,13 +73,14 @@ def read(ts: Any) -> Facts:
         if ts.access is None:  # a set made in this run
             ts.access = ts.omero_writes.access(ts.conn, ts.table_id, None)
     config = ts.config
+    checked = ts.history.checked()
     facts = Facts(
         ts.user,
         ts.units(),
         config.sessions,
         float(config.workflow.claim_hours),
-        frozenset(config.own_extension().get("checked", ())),
-        len(rows.unchecked(ts.rows, config)),
+        frozenset(checked),
+        len(rows.unchecked(ts.rows, config, checked)),
     )
     if outlined_in(config) is not None:
         facts.names[EXTERNAL_TOOL] = "Copied from the first set"

@@ -18,7 +18,7 @@ from omero.sys import ParametersI
 from ..core.annotation_config import AnnotationConfig
 from ..processing.image_functions import label_to_rois
 from ..rows import Row, new_table_frame, rows_from_frame, rows_to_frame
-from . import tracking_table
+from . import history_table, tracking_table
 from .omero_utils import (
     list_annotations_by_namespace,
     list_user_tables,
@@ -362,6 +362,7 @@ _DELETE_KINDS = {
     "annotation_inputs": "FileAnnotation",
     "configs": "FileAnnotation",
     "models": "FileAnnotation",
+    "history": "FileAnnotation",
     "table": "FileAnnotation",
 }
 
@@ -412,6 +413,7 @@ def delete_training_set(
     - ``annotation_inputs``: the ``annotation_input_id`` of each row.
     - ``configs``: the set's config YAML(s), ``annotation_config_table_<id>.yaml``.
     - ``models``: the models trained on the set, with their records.
+    - ``history``: its events and the outlines replaced since.
     - ``table``: the tracking table FileAnnotation, deleted last.
 
     Objects are looked up in every group the user can see and deleted in the
@@ -493,6 +495,7 @@ def delete_training_set(
             a["id"] for a in _table_config_annotations(conn, table_id, containers)
         ]
         report["models"] = sorted(find_model_files(conn, table_id))
+        report["history"] = [a.id.val for a in history_table.attached(conn, table_id)]
 
         me = conn.getUserId()
         for kind in kinds:
@@ -529,6 +532,7 @@ def delete_training_set(
             *report["annotation_inputs"],
             *report["configs"],
             *report["models"],
+            *report["history"],
         ]
         if annotations:
             _delete_and_wait(conn, "Annotation", annotations)

@@ -83,7 +83,7 @@ def all_images_config(ts: TrainingSet) -> AnnotationConfig:
     for name in ("description", "version", "url", "changes", "previous_version"):
         setattr(config, name, None)
     config.name = f"{ts.name}, all images"
-    config.created = datetime.now()
+    config.created = datetime.now().astimezone()
     config.identity, config.sessions = Identity(), []
     config.selection = None
     config.sampling.patches = None
@@ -284,7 +284,7 @@ def cover(target: TrainingSet, source: TrainingSet | None) -> Cover:
     found = Cover()
     theirs: dict[tuple[Any, ...], Row] = {}
     if source is not None:
-        seen = checked_by_person(source.config)
+        seen = checked_by_person(source.config, source.history.checked())
         theirs = {
             _where(r): r
             for r in source.units()
@@ -753,11 +753,12 @@ SAMPLE = 20
 """Images drawn at random to judge a run by."""
 
 
-def random_sample(rows: Sequence[Row], config: AnnotationConfig) -> Sample | None:
+def random_sample(ts: TrainingSet) -> Sample | None:
     """The same images on every computer, whatever was checked before: a sample of only
     what is left would leave out the ones that looked worst. None if the model outlined
     too few images for a sample to save work."""
-    drawn = drawn_by_model(rows, config)
+    config = ts.config
+    drawn = drawn_by_model(ts.units(), config)
     if len(drawn) < 2 * SAMPLE:
         return None
     drawn.sort(key=lambda r: hashlib.sha256(r.annotation_id.encode()).digest())
@@ -765,7 +766,7 @@ def random_sample(rows: Sequence[Row], config: AnnotationConfig) -> Sample | Non
     people = {s.id for s in config.sessions if s.tool is None}
     return Sample(
         tuple(r.annotation_id for r in chosen),
-        tuple(r.annotation_id for r in unchecked(chosen, config)),
+        tuple(r.annotation_id for r in unchecked(chosen, config, ts.history.checked())),
         sum(r.session in people for r in chosen),
     )
 
