@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from omero_annotate_ai.processing.scoring import Score, match_objects
+from omero_annotate_ai.processing.scoring import Score, chance, compare, match_objects
 
 
 def labels(*boxes, shape=(40, 60)):
@@ -61,3 +61,20 @@ class TestScore:
     def test_scores_add_up_over_images(self):
         scores = [Score(5, 4, 1), Score(3, 3, 0)]
         assert sum(scores, Score()) == Score(truth=8, matched=7, extra=1)
+
+
+@pytest.mark.unit
+class TestCompare:
+    def test_better_worse_or_too_close(self):
+        good, bad = Score(91, 83, 6), Score(91, 50, 6)
+        assert (compare(good, bad), compare(bad, good)) == (1, -1)
+        assert compare(good, Score(91, 80, 7)) == 0
+        assert compare(good, good) == 0
+
+    def test_objects_that_are_not_there_count_too(self):
+        assert compare(Score(91, 83, 6), Score(91, 83, 80)) == 1
+
+    def test_few_objects_prove_nothing(self):
+        assert compare(Score(3, 3, 0), Score(3, 1, 0)) == 0
+        assert compare(Score(), Score()) == 0
+        assert chance((0, 0), (5, 1)) == 1

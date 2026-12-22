@@ -282,11 +282,20 @@ class Prompt:
 _SHARED_DTYPES = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32"}
 
 
-def worker_env() -> dict[str, str | None]:
+def worker_env(model: str) -> dict[str, str | None]:
     """Environment changes for a model process: no library folders of the app's
     environment (a worker would load the app's libraries instead of its own), and
-    no plotting backend it does not have."""
+    no plotting backend it does not have.
+
+    A Cellpose model file may come from anybody in the OMERO group, and a pickle can run
+    code: PyTorch is told to read weights only, whatever its version or the user's
+    environment says (Cellpose 4.2 leaves it to that default when it looks up which
+    network a file holds).
+    """
     changes: dict[str, str | None] = {"MPLBACKEND": "Agg"}
+    if model.startswith("cellpose"):
+        changes["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+        changes["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] = None
     paths = os.environ.get("LD_LIBRARY_PATH")
     if paths is not None:
         host = os.path.realpath(sys.prefix)
@@ -330,7 +339,7 @@ class _Service:
         self.scripts = scripts
         bins = [str(prefix / "bin"), str(prefix / "Scripts"), str(prefix)]
         env = appose.custom().bin_paths(*bins).base(str(prefix)).build()
-        self.service = env.python().env(**worker_env()).start()
+        self.service = env.python().env(**worker_env(model)).start()
         self.loaded = False
 
     def run(self, script: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -497,8 +506,12 @@ class ModelWorkers:
 
     def close(self) -> None:
         """Stop every model process, for good: no call starts one again."""
+        self._closed = True
+        self.release()
+
+    def release(self) -> None:
+        """End the model processes, for their memory; the next call starts one again."""
         with self._lock:
-            self._closed = True
             services = list(self._services.values())
             self._services.clear()
         for service in services:

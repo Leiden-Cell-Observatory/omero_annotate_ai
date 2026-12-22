@@ -105,7 +105,7 @@ class Job(QObject):
             )
             return
         env = QProcessEnvironment.systemEnvironment()
-        for key, value in worker_env().items():
+        for key, value in worker_env(self._model).items():
             if value is None:
                 env.remove(key)
             else:
