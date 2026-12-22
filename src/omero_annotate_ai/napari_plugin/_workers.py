@@ -13,19 +13,22 @@ Two single-thread executors, so nothing runs concurrently that must not:
 
 Callbacks (``on_done``/``on_error``) always run on the main thread: results travel
 back through a Qt signal, which Qt queues onto the thread of the receiving object.
+An answer for a widget that was deleted meanwhile is dropped (see :func:`is_gone`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
 import numpy as np
+from qtpy.compat import isalive
 from qtpy.QtCore import QObject, Signal
 
 from ..events import Event
@@ -34,6 +37,16 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 ErrorHandler = Callable[[BaseException], None]
+
+
+def is_gone(callback: Callable[..., Any]) -> bool:
+    """Whether a Qt object that ``callback`` works on was deleted: the object of a
+    method, or one a nested function uses."""
+    used = [getattr(callback, "__self__", None)]
+    for cell in getattr(callback, "__closure__", None) or ():
+        with contextlib.suppress(ValueError):  # a variable not assigned yet
+            used.append(cell.cell_contents)
+    return any(isinstance(o, QObject) and not isalive(o) for o in used)
 
 
 class _Delivery(QObject):
@@ -47,7 +60,8 @@ class _Delivery(QObject):
         self.ready.connect(self._call)
 
     def _call(self, callback: Callable[[Any], None], value: Any) -> None:
-        if not self.closed:  # the widget the callback updates may be gone
+        # Calling a deleted widget raises, and PyQt ends the process on that.
+        if not self.closed and not is_gone(callback):
             callback(value)
 
 
@@ -58,6 +72,9 @@ class Worker:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
         self._delivery = _Delivery()
         self._wanted = 0.0
+        self._jobs: set[Future[Any]] = set()  # queued or running
+        self.busy_since: float | None = None
+        """When the running job started (``time.monotonic``); None between jobs."""
 
     def run(
         self,
@@ -73,25 +90,34 @@ class Worker:
             self._wanted = time.monotonic()
 
         def job() -> T:
+            self.busy_since = time.monotonic()
             try:
                 value = fn()
             except BaseException as exc:
                 logger.exception("Background job failed")
                 self._delivery.ready.emit(on_error, exc)
                 raise
+            finally:
+                self.busy_since = None
             self._delivery.ready.emit(on_done, value)
             return value
 
-        return self._executor.submit(job)
+        future = self._executor.submit(job)
+        self._jobs.add(future)
+        future.add_done_callback(self._jobs.discard)
+        return future
 
     def quiet_for(self) -> float:
         """Seconds since somebody last asked for something, background jobs apart."""
         return time.monotonic() - self._wanted
 
-    def shutdown(self) -> None:
-        """Stop: drop queued jobs, wait for the running one, ignore late results."""
+    def shutdown(self, timeout: float | None = None) -> bool:
+        """Stop: drop queued jobs, ignore late results, and wait for the running one,
+        at most ``timeout`` seconds. False if it runs on: Python then waits for it
+        when it exits."""
         self._delivery.closed = True
-        self._executor.shutdown(wait=True, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=True)
+        return not wait(list(self._jobs), timeout).not_done
 
 
 class EventBridge(QObject):

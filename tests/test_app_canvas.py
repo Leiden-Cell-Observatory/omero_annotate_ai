@@ -77,15 +77,16 @@ class Mouse:
         QApplication.sendEvent(self.canvas.focusProxy(), event)
 
     def press(self, pos, button=LEFT, modifiers=Qt.KeyboardModifier.NoModifier):
-        self.held = button
-        self._send(TYPES.MouseButtonPress, pos, button, button, modifiers)
+        self.held |= button
+        self._send(TYPES.MouseButtonPress, pos, button, self.held, modifiers)
 
     def move(self, pos, modifiers=Qt.KeyboardModifier.NoModifier):
         self._send(TYPES.MouseMove, pos, NONE, self.held, modifiers)
 
-    def release(self, pos, modifiers=Qt.KeyboardModifier.NoModifier):
-        button, self.held = self.held, NONE
-        self._send(TYPES.MouseButtonRelease, pos, button, NONE, modifiers)
+    def release(self, pos, modifiers=Qt.KeyboardModifier.NoModifier, button=None):
+        button = button or self.held
+        self.held &= ~button
+        self._send(TYPES.MouseButtonRelease, pos, button, self.held, modifiers)
 
     def click(self, pos, modifiers=Qt.KeyboardModifier.NoModifier):
         self.press(pos, modifiers=modifiers)
@@ -141,6 +142,13 @@ class TestImage:
         data[0] = np.nan
         canvas.show_image(data, {}, {})
         assert pixels(canvas)[150:250, 250:350].mean() > 60
+
+    def test_a_1_bit_image_is_shown(self, canvas):
+        mask = np.zeros((200, 300), bool)
+        mask[:, 150:] = True
+        canvas.show_image(mask, {}, {})
+        shot = pixels(canvas)
+        assert shot[200, 200].max() < 60 and shot[200, 400].min() > 200
 
     def test_new_image_of_another_shape_removes_labels_and_outline(self, canvas):
         canvas.show_image(image(), {}, {})
@@ -439,6 +447,49 @@ class TestBrush:
         canvas.set_tool("brush")
         mouse.press(widget_position(canvas, 30, 30))
         canvas.set_tool("click")
+        assert len(strokes) == 1
+
+
+class TestTwoButtons:
+    """The button that was pressed first is the one that counts."""
+
+    @pytest.fixture
+    def at(self, canvas):
+        canvas.show_image(image(), {}, {})
+        canvas.set_tool("brush")
+        canvas.set_brush_size(5)
+        return lambda x: widget_position(canvas, 100, x)
+
+    def test_a_stroke_is_kept_when_the_wheel_is_pressed_too(self, canvas, mouse, at):
+        strokes = record(canvas.stroked)
+        center = canvas._viewer.scene.camera.center
+        mouse.press(at(50))
+        mouse.press(at(60), MIDDLE)
+        mouse.move(at(80))
+        mouse.release(at(80), button=LEFT)
+        mouse.release(at(80), button=MIDDLE)
+        mouse.move(at(200))  # nothing is held: this paints nothing
+        assert len(strokes) == 1 and canvas._stroke is None
+        assert not strokes[0][1][100, 90:].any()
+        assert canvas._viewer.scene.camera.center == center
+
+    def test_moving_the_image_paints_nothing(self, canvas, mouse, at):
+        strokes = record(canvas.stroked)
+        mouse.press(at(50), MIDDLE)
+        mouse.press(at(50), LEFT)
+        mouse.release(at(50), button=MIDDLE)
+        mouse.move(at(90))
+        mouse.release(at(90), button=LEFT)
+        assert strokes == []
+
+    def test_a_release_that_never_came_does_not_block_the_mouse(
+        self, canvas, mouse, at
+    ):
+        """It can go to another window."""
+        strokes = record(canvas.stroked)
+        mouse.press(at(50), MIDDLE)
+        mouse.held = NONE
+        mouse.drag(at(50), at(60))
         assert len(strokes) == 1
 
 

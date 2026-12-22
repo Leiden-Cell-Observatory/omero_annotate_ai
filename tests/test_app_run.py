@@ -13,7 +13,7 @@ pytest.importorskip("qtpy")
 pytest.importorskip("appose")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
+from qtpy.QtWidgets import QFileDialog, QMessageBox, QWidget  # noqa: E402
 
 from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
@@ -25,7 +25,8 @@ from omero_annotate_ai.app import (  # noqa: E402
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
 from omero_annotate_ai.app.glance import GlancePage  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # noqa: E402
-from omero_annotate_ai.app.run_page import interrupted  # noqa: E402
+from omero_annotate_ai.app.run_page import RunPage, interrupted  # noqa: E402
+from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
@@ -563,6 +564,16 @@ def ready(qtbot, window, ts):
     return page
 
 
+def opens_from(lab, monkeypatch):
+    """Sets opened by the window read the images of ``lab``."""
+    real = TrainingSet.open
+
+    def open_it(ref, conn=None, **kwargs):
+        return real(ref, conn, **{"image_source": lab.source, **kwargs})
+
+    monkeypatch.setattr(TrainingSet, "open", open_it)
+
+
 def wait_end(qtbot, window):
     qtbot.waitUntil(lambda: window.job is None, timeout=30_000)
 
@@ -713,15 +724,7 @@ class TestRunPage:
         assert window.close()
         assert "images. It can go on with the others" in asked[0]
 
-        monkeypatch.setattr(
-            TrainingSet,
-            "open",
-            classmethod(
-                lambda cls, ref, conn=None, *, home=None, _open=TrainingSet.open.__func__, **kw: (
-                    _open(cls, ref, conn, home=home, image_source=lab.source)
-                )
-            ),
-        )
+        opens_from(lab, monkeypatch)
         models = ModelWorkers(lambda _: Path(sys.prefix), STANDIN)
         second = MainWindow(home=tmp_path / "home", models=models)
         qtbot.addWidget(second)
@@ -781,6 +784,8 @@ class TestRunPage:
         page = window.page
         qtbot.waitUntil(lambda: page.summary.text() == "No model yet", timeout=5000)
         assert "Train a model on this set first" in page.news.text()
+        page.train.click()
+        assert isinstance(window.page, TrainPage)
 
     def test_not_enough_room_on_the_disk(self, qtbot, window, lab, monkeypatch):
         monkeypatch.setattr(
@@ -803,6 +808,61 @@ class TestRunPage:
         )
         window.job.stop()
         wait_end(qtbot, window)
+
+
+class TestOpening:
+    """Where a set over all images opens, and what must not be opened twice."""
+
+    def test_a_set_opened_to_look_at_is_opened_again_for_a_run(
+        self, qtbot, window, lab, monkeypatch
+    ):
+        lab = lab()
+        opens_from(lab, monkeypatch)
+        looked = TrainingSet.open(lab.ts.bundle_dir, home=lab.ts.home, read_only=True)
+        assert looked.read_only
+        monkeypatch.setattr(window, "with_login", lambda config, then: then())
+        window.run_model(looked)
+        qtbot.waitUntil(lambda: isinstance(window.page, RunPage), timeout=10_000)
+        assert not window.page.ts.read_only
+
+    def test_images_asked_for_are_checked_instead_of_the_run_page(
+        self, qtbot, window, lab, workers, monkeypatch
+    ):
+        lab = lab()
+        opens_from(lab, monkeypatch)
+        target = outlined_set(lab, workers)
+        asked = []
+        monkeypatch.setattr(window, "annotate", lambda ts, **kw: asked.append(kw))
+        window.open_set(target.bundle_dir, review=True, ids=["a"])
+        qtbot.waitUntil(lambda: bool(asked), timeout=10_000)
+        assert asked[0]["review"] and asked[0]["ids"] == ["a"]
+        window.open_set(target.bundle_dir)
+        qtbot.waitUntil(lambda: isinstance(window.page, RunPage), timeout=10_000)
+
+    def test_going_on_with_a_local_set_of_omero_images_asks_for_a_login(
+        self, window, lab, monkeypatch
+    ):
+        lab = lab()
+        assert lab.ts.is_local and lab.ts.config.source == "omero"
+        run_page.remember_running(lab.ts, "maria @ omero.example.org")
+        assert run_page.interrupted().ref == lab.ts.bundle_dir
+        asked = []
+        monkeypatch.setattr(window, "log_in", lambda then, *who: asked.append(who))
+        window.offer_interrupted()
+        window.job_line.go.click()
+        assert asked == [("omero.example.org", "maria")]
+
+    def test_going_on_does_not_stop_what_the_page_does(self, window, monkeypatch):
+        found = run_page.Interrupted(Path("set"), "", "The model was not done.")
+        monkeypatch.setattr(run_page, "interrupted", lambda: found)
+        page = QWidget()
+        page.busy_reason = lambda: "A model is being trained, and closing stops that."
+        window.show_page(page)
+        window.offer_interrupted()
+        window.job_line.go.click()
+        assert window.page is page
+        assert "list of sets when it is done" in window.message.text.text()
+        page.busy_reason = lambda: ""  # or closing the window asks
 
 
 def outlined_set(lab, workers) -> TrainingSet:

@@ -17,6 +17,7 @@ from omero_annotate_ai.rows import (
     by_person,
     keep_local_values,
     last_visit,
+    natural,
     new_table_frame,
     progress_summary,
     rows_from_frame,
@@ -24,6 +25,7 @@ from omero_annotate_ai.rows import (
     since,
     split_report,
     split_summary,
+    unit_noun,
 )
 
 
@@ -228,6 +230,17 @@ def _unit(number: int, session: int = -1, compound: str = "DMSO", **fields) -> R
 
 
 @pytest.mark.unit
+class TestUnitNoun:
+    def test_an_image_annotated_once_is_an_image(self):
+        assert unit_noun([_unit(1), _unit(2)]) == "image"
+        assert unit_noun([]) == "image"
+
+    def test_several_timepoints_or_patches_are_parts(self):
+        second = _unit(1).model_copy(update={"annotation_id": "1_1_0", "timepoint": 1})
+        assert unit_noun([_unit(1), second, _unit(2)]) == "part"
+
+
+@pytest.mark.unit
 class TestByCondition:
     def test_images_and_objects_per_value(self):
         rows = [_unit(1, 1), _unit(2), _unit(3, 1, "drug", n_objects=7)]
@@ -314,6 +327,18 @@ class TestApart:
     def test_too_few_images_say_nothing(self):
         rows = [_unit(i, 1) for i in range(3)] + [_unit(4, 2, "drug")]
         assert apart(rows, self.sessions, "compound") == []
+
+    def test_two_people_without_a_condition_in_common(self):
+        rows = [_unit(i, 1) for i in range(3)]
+        rows += [_unit(i, 2, "drug") for i in range(3, 6)]
+        both = {"key": "compound", "people": True}
+        assert apart(rows, self.sessions, **both) == [("anna", "ben")]
+        assert apart([*rows, _unit(7, 1, "drug")], self.sessions, **both) == []
+
+    def test_names_in_the_order_of_their_numbers(self):
+        assert sorted(["B10", "10 nM", "B2", "0.5 nM"], key=natural) == [
+            "0.5 nM", "10 nM", "B2", "B10",
+        ]  # fmt: skip
 
 
 @pytest.mark.unit

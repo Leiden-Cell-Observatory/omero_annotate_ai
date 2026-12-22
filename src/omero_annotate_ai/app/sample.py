@@ -106,7 +106,7 @@ def prepare(volume: np.ndarray) -> Stack:
     middle = for_screen(volume[len(volume) // 2])
     bright = float(np.median(middle)) / 255 > _BRIGHT_BACKGROUND
     if len(volume) == 1:
-        return Stack({"": middle}, 0, bright)
+        return Stack({"": middle}, 0, bright, busiest_part(middle))
     planes: dict[str, np.ndarray] = {}
     sharpest = 0
     for how in PROJECTIONS:

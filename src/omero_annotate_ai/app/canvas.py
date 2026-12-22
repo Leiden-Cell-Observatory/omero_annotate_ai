@@ -301,6 +301,7 @@ class Canvas(QWidget):
         self._stroke: _Stroke | None = None
         self._press: tuple[QPointF, bool] | None = None  # position, Alt
         self._pan_from: QPointF | None = None
+        self._button = Qt.MouseButton.NoButton  # the one that pans, clicks or paints
         self._space = False
         self._mouse: QPointF | None = None  # None: not over the canvas
         self._over_image: tuple[int, int] | None = None
@@ -429,7 +430,7 @@ class Canvas(QWidget):
         kind, e = event.type(), event
         types = QEvent.Type
         if kind in (types.MouseButtonPress, types.MouseButtonDblClick):
-            self._on_press(e.position(), e.button(), e.modifiers())
+            self._on_press(e.position(), e.button(), e.buttons(), e.modifiers())
         elif kind == types.MouseMove:
             self._on_move(e.position())
         elif kind == types.MouseButtonRelease:
@@ -464,8 +465,13 @@ class Canvas(QWidget):
         event.accept()
         return True
 
-    def _on_press(self, pos: QPointF, button: Any, modifiers: Any) -> None:
+    def _on_press(self, pos: QPointF, button: Any, held: Any, modifiers: Any) -> None:
         self._mouse = pos
+        if held & self._button and button != self._button:
+            return  # pressing the wheel during a stroke does not end or move it
+        self._button = button
+        self._end_stroke()  # of a button that was let go outside the window
+        self._pan_from = self._press = None
         if button == Qt.MouseButton.MiddleButton or (
             button == Qt.MouseButton.LeftButton and self._space
         ):
@@ -497,11 +503,12 @@ class Canvas(QWidget):
         self._track_mouse()
 
     def _on_release(self, pos: QPointF, button: Any) -> None:
+        if button != self._button:
+            return
+        self._button = Qt.MouseButton.NoButton
         if self._pan_from is not None:
             self._pan_from = None
             self._update_pointer()
-        elif button != Qt.MouseButton.LeftButton:
-            return
         elif self._stroke is not None:
             self._extend_stroke(self._position(pos))
             self._end_stroke()
@@ -722,7 +729,7 @@ class Canvas(QWidget):
 def contrast_limits(pixels: np.ndarray) -> tuple[float, float]:
     """1st and 99.8th percentile, from about a million pixels of a large image."""
     step = max(1, round(math.sqrt(pixels.size / 1e6)))
-    sample = pixels[::step, ::step]
+    sample = pixels[::step, ::step].astype(float)  # 1-bit images have no percentiles
     low, high = np.nanpercentile(sample, (1, 99.8))
     return float(low), float(max(high, low + 1e-6 + abs(low) * 1e-6))
 

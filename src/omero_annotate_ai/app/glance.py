@@ -18,7 +18,6 @@ from qtpy.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -26,10 +25,11 @@ from qtpy.QtWidgets import (
 )
 
 from ..rows import condition
-from ..trainingset import TrainingSet
+from ..trainingset import TrainingSet, needs_omero
 from . import theme
 from .account import AccountButton
-from .overview import _bar, _button, _muted, _strong, count
+from .labels import NameLabel
+from .overview import _bar, _button, _muted, count
 from .run_model import kept_picture
 
 if TYPE_CHECKING:
@@ -75,13 +75,11 @@ class GlancePage(QWidget):
         bar.setContentsMargins(8, 8, 12, 8)
         self.away = _button("Run on all images", back, link=True)
         bar.addWidget(self.away)
-        bar.addWidget(_strong(ts.name))
-        bar.addStretch(1)
+        bar.addWidget(NameLabel(ts.name), 1)
         self.account = AccountButton(window)
         bar.addWidget(self.account)
 
-        self.heading = QLabel()
-        self.heading.setProperty("role", "title")
+        self.heading = NameLabel("", "title")
         self.progress = _bar()
         self.progress.setMaximum(len(self.ids))
         grid = QWidget()
@@ -108,13 +106,15 @@ class GlancePage(QWidget):
         self.good.setProperty("primary", "true")
         self.correct = _button("", self.correct_marked)
         self.hint = _muted("")
+        self.hint.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addWidget(self.before)
         actions.addWidget(self.good)
         actions.addWidget(self.correct)
-        actions.addStretch(1)
-        actions.addWidget(self.hint)
+        actions.addWidget(self.hint, 1)
 
         body = QVBoxLayout()
         body.setContentsMargins(24, 16, 24, 16)
@@ -297,7 +297,7 @@ class GlancePage(QWidget):
             tile.update()
 
     def connection_changed(self) -> None:
-        if self.ts.is_local:
+        if not needs_omero(self.ts.config):
             self.account.refresh()
         else:
             self.window_.go_home()

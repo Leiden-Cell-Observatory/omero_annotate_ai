@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import random
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -179,7 +180,9 @@ def plan_split(
 
     Counts and fractions refer to split units. With ``stratify_by``, units are
     divided over the splits per condition; count mode fills test and validation
-    first so they reach as many conditions as possible.
+    first so they reach as many conditions as possible. Images are not taken from one
+    well both to learn from and to validate or test, as far as there are enough wells
+    (see :func:`_keep_wells_apart`).
 
     Raises:
         SelectionError: Too few units, an unknown ``stratify_by`` key, or
@@ -235,6 +238,8 @@ def plan_split(
         assignment, _ = _deal(strata, counts, rng)
         wanted = {category for category, n in counts if n > 0}
 
+    well_of = {key: _well(members[0], spec) for key, members in units.items()}
+    assignment = _keep_wells_apart(strata, assignment, well_of, {})
     shortfalls: dict[str, tuple[Category, ...]] = {}
     if spec.stratify_by:
         for stratum, keys in strata.items():
@@ -252,6 +257,32 @@ def plan_split(
         n_strata=len(strata),
         shortfalls=shortfalls,
     )
+
+
+def plan_usable_split(
+    images: Sequence[ImageInfo],
+    spec: SplitSpec,
+    seed: int,
+    unusable: Callable[[Sequence[str]], Iterable[str]],
+) -> SplitPlan:
+    """The split of a new set: :func:`plan_split`, planned again without the images
+    of which ``unusable`` says that the set cannot use them, until all chosen ones are.
+
+    Only chosen images are asked about: reading the sizes of a full plate is slow.
+
+    Raises:
+        SelectionError: As :func:`plan_split`, or no image is usable.
+    """
+    left_out: set[str] = set()
+    while True:
+        left = [image for image in images if image.uri not in left_out]
+        if not left:
+            raise SelectionError("No usable images.")
+        plan = plan_split(left, spec, rng_for(seed, "split"))
+        found = set(unusable(list(plan.assignment)))
+        if not found:
+            return plan
+        left_out |= found
 
 
 def _deal(
@@ -290,6 +321,116 @@ def _deal(
             has[i].add(category)
             taken += 1
     return assignment, shortfalls
+
+
+Side = Literal["learn", "hold out"]
+SIDES: tuple[Side, ...] = ("learn", "hold out")
+
+
+def _side(category: Category) -> Side:
+    return "learn" if category == "training" else "hold out"
+
+
+def _well(image: ImageInfo, spec: SplitSpec) -> str:
+    """The well of an image; a unit that cannot share one counts as its own well."""
+    if spec.split_unit == "image" and image.well:
+        return f"{image.plate}/{image.well}"
+    return _unit_key(image, spec)
+
+
+def _keep_wells_apart(
+    strata: Mapping[str, Sequence[str]],
+    assignment: Mapping[str, Category],
+    well_of: Mapping[str, str],
+    used: Mapping[str, set[Side]],
+) -> dict[str, Category]:
+    """``assignment`` with units traded, so that no well is on both sides.
+
+    Images of one well look alike: a model tested on a well it learned from looks
+    better than it is. Every stratum keeps its number of units per split, so the
+    conditions stay balanced, and what was dealt stays when trading does not help.
+    ``used`` holds the sides of the wells already in a set that is extended.
+    """
+    result = dict(assignment)
+    for keys in strata.values():
+        dealt: dict[str, Category] = {k: assignment[k] for k in keys if k in assignment}
+        shared = _n_shared(dealt, well_of, used)
+        if not shared:
+            continue
+        traded = _trade(keys, dealt, well_of, used)
+        if _n_shared(traded, well_of, used) < shared:
+            for key in dealt:
+                del result[key]
+            result.update(traded)
+    return result
+
+
+def _n_shared(
+    assignment: Mapping[str, Category],
+    well_of: Mapping[str, str],
+    used: Mapping[str, set[Side]],
+) -> int:
+    """Units that put a well on both sides: held out from a well that is learned
+    from, or added to learn from in a well the set already holds out."""
+    learned = {well for well, sides in used.items() if "learn" in sides}
+    learned |= {well_of[k] for k, c in assignment.items() if _side(c) == "learn"}
+    held = {well for well, sides in used.items() if "hold out" in sides}
+    return sum(
+        well_of[key] in (held if _side(category) == "learn" else learned)
+        for key, category in assignment.items()
+    )
+
+
+def _trade(
+    keys: Sequence[str],
+    dealt: Mapping[str, Category],
+    well_of: Mapping[str, str],
+    used: Mapping[str, set[Side]],
+) -> dict[str, Category]:
+    """Units of one stratum for the splits of ``dealt``: each well goes to one side,
+    first until both have enough units, then in proportion to what they need."""
+    wanted: dict[Side, list[Category]] = {side: [] for side in SIDES}
+    for category in dealt.values():
+        wanted[_side(category)].append(category)
+    wells: dict[str, list[str]] = {}
+    for key in keys:
+        wells.setdefault(well_of[key], []).append(key)
+
+    side: Side
+    owner: dict[str, Side] = {}
+    room: dict[Side, int] = {side: 0 for side in SIDES}
+    for well in sorted(wells, key=lambda well: well not in used):  # used wells first
+        size = len(wells[well])
+        if well in used:
+            if len(used[well]) > 1:
+                continue  # on both sides already: only when nothing else is left
+            side = next(iter(used[well]))
+        else:
+            short: list[Side] = [s for s in SIDES if room[s] < len(wanted[s])]
+            side = min(
+                short or [s for s in SIDES if wanted[s]],
+                key=lambda s: (room[s] + size / 2) / len(wanted[s]),
+            )
+        owner[well] = side
+        room[side] += size
+
+    picked = {
+        side: [k for k in keys if owner.get(well_of[k]) == side][: len(wanted[side])]
+        for side in SIDES
+    }
+    for side, other in (SIDES, SIDES[::-1]):
+        busy = Counter(well_of[key] for key in picked[other])
+        taken = {key for chosen in picked.values() for key in chosen}
+        rest = sorted(
+            (key for key in keys if key not in taken),
+            key=lambda key: (other in used.get(well_of[key], ()), busy[well_of[key]]),
+        )
+        picked[side] += rest[: len(wanted[side]) - len(picked[side])]
+    return {
+        key: category
+        for side in SIDES
+        for key, category in zip(picked[side], wanted[side], strict=True)
+    }
 
 
 # --- Units of one image -------------------------------------------------------
@@ -351,6 +492,19 @@ def z_slices_for(meta: ImageMeta, coverage: CoverageSpec, seed: int) -> list[int
     rng = rng_for(seed, "z_slices", meta.image_uri)
     return select_indices(
         meta.size_z, coverage.z_slice_mode, coverage.z_slices, coverage.n_slices, rng
+    )
+
+
+def has_planes(meta: ImageMeta, coverage: CoverageSpec) -> bool:
+    """Whether an image has any of the timepoints and slices that are asked for."""
+    return (
+        coverage.timepoint_mode != "specific"
+        or min(coverage.timepoints) < max(meta.size_t, 1)
+    ) and (
+        bool(coverage.projection)
+        or coverage.three_d
+        or coverage.z_slice_mode != "specific"
+        or min(coverage.z_slices) < max(meta.size_z, 1)
     )
 
 
@@ -459,15 +613,18 @@ def plan_extension(
     Images are never removed and a split unit already in the set never changes split,
     so a lower count changes nothing. New split units are assigned whole (every
     image of a new well), dealt like :func:`plan_split` deals them, with splits a
-    condition lacks going to that condition first. ``available`` lists the images
+    condition lacks going to that condition first, and wells kept on the side (to
+    learn from, or to validate and test) they are on. ``available`` lists the images
     the set may draw from; it is only called when images must be added.
     """
     unit_name = f"{spec.split_unit}s"
     have: dict[Category, set[str]] = {c: set() for c in CATEGORIES}
     present: dict[str, set[Category]] = {}
     used: set[str] = set()
+    sides: dict[str, set[Side]] = {}
     for image, category in existing:
         key = _unit_key(image, spec)
+        sides.setdefault(_well(image, spec), set()).add(_side(category))
         have[category].add(key)
         present.setdefault(_stratum(image, spec), set()).add(category)
         used.add(image.uri)
@@ -482,6 +639,7 @@ def plan_extension(
 
     in_set = set[str]().union(*have.values())
     units: dict[str, list[str]] = {}
+    well_of: dict[str, str] = {}
     stratum_of: dict[str, str] = {}
     strata: dict[str, list[str]] = {}
     for image in available():
@@ -491,6 +649,7 @@ def plan_extension(
         if key in in_set:
             continue  # the rest of a well already in the set: it is not re-split
         if key not in units:
+            well_of[key] = _well(image, spec)
             stratum_of[key] = _stratum(image, spec)
             strata.setdefault(stratum_of[key], []).append(key)
         units.setdefault(key, []).append(image.uri)
@@ -502,6 +661,7 @@ def plan_extension(
         ("training", missing["training"]),
     )
     assignment, shortfalls = _deal(strata, counts, rng, present)
+    assignment = _keep_wells_apart(strata, assignment, well_of, sides)
 
     picks: dict[Category, tuple[str, ...]] = {}
     for category in CATEGORIES:

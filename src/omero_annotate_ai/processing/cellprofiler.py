@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import csv
 import re
-from collections.abc import Callable, Generator, Iterable
+from collections import Counter
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -66,13 +67,16 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
 
     Excluded and open units are left out. Channels are read as the app showed them:
     a projected set projects the drawn and training channels as it does, the other
-    channels by their maximum. ``Metadata_Checked`` is ``yes`` when a person drew,
+    channels by their maximum. A file named after a channel holds that channel, also
+    where an image has its channels in another order. Sets of several timepoints,
+    slices or patches get columns for them. ``Metadata_Checked`` is ``yes`` when a person drew,
     corrected or accepted the outlines, ``no`` when only a model did. Files of the
     same name are replaced; the CSV is written last.
 
     Raises:
         ValueError: Nothing is annotated yet, the set is volumetric, images differ
-            in their number of channels, or an image has over 65,535 objects.
+            in their number of channels or in the names of them, or an image has over
+            65,535 objects.
         IntegrityError: An image or outline no longer has the pixels recorded when
             it was annotated.
     """
@@ -107,13 +111,16 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     first_class = config.classes[0].name if config.classes else ""
     objects = _name(first_class, "Objects", taken)
     taken.add("objects")  # the label images are <id>_objects.tif
+    labels_of = {uri: _channel_labels(ts, image) for uri, image in images.items()}
+    order = _channel_order(rows, labels_of)
     channels = [
         _name(label, f"ch{c}", taken)
-        for c, label in enumerate(_channel_labels(ts, images[rows[0].image_uri]))
+        for c, label in enumerate(labels_of[rows[0].image_uri])
     ]
     plates = _plates(ts, rows, images)
     keys = sorted({key for r in rows for key in r.well_metadata})
-    used = {"image", "plate", "well", "checked"}
+    places = _places(rows)
+    used = {"image", "plate", "well", "checked", *(name.lower() for name in places)}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
     checked = checked_by_person(config)
     drawn = {config.label_channel(), *config.training_channels()}
@@ -129,21 +136,23 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     n_objects = 0
     for done, row in enumerate(rows, start=1):
         record: dict[str, str] = {}
-        annotated = row.channel if row.channel >= 0 else config.label_channel()
-        drawn_on = np.empty((0, 0))
+        annotated = _drawn_channel(ts, row)
+        drawn_on = read_unit(source, row, annotated)
+        change = changed_input(row, drawn_on)
+        if change is not None:
+            raise IntegrityError(
+                f"Images on the server no longer match what was outlined: "
+                f"{change}. No load_data.csv was written."
+            )
         for c, name in enumerate(channels):
-            unit = row
+            unit, channel = row, order[row.image_uri][c]
             if row.projection and c not in drawn:
                 unit = row.model_copy(update={"projection": "max"})
-            pixels = read_unit(source, unit, c)
-            if c == annotated:
-                drawn_on = pixels
-                change = changed_input(row, pixels)
-                if change is not None:
-                    raise IntegrityError(
-                        f"Images on the server no longer match what was outlined: "
-                        f"{change}. No load_data.csv was written."
-                    )
+            pixels = (
+                drawn_on
+                if unit is row and channel == annotated
+                else read_unit(source, unit, channel)
+            )
             record[f"Image_FileName_{name}"] = _write(
                 folder, f"{row.annotation_id}_{name}.tif", pixels
             )
@@ -158,6 +167,8 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
         record["Metadata_Plate"] = plates.get(row.image_uri, "")
         record["Metadata_Well"] = row.well
         record["Metadata_Checked"] = "yes" if checked(row) else "no"
+        for name, place in places.items():
+            record[f"Metadata_{name}"] = str(place(row))
         for key, column in key_columns.items():
             record[column] = row.well_metadata.get(key, "")
         records.append(record)
@@ -173,7 +184,10 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
         yield done, len(rows)
 
     seen = [record["Metadata_Checked"] == "yes" for record in records]
-    text = _methods(ts, rows, seen, n_objects)
+    drawn_on_names = Counter(
+        labels_of[r.image_uri][_drawn_channel(ts, r)] for r in rows
+    )
+    text = _methods(ts, rows, seen, n_objects, drawn_on_names)
     atomic_write(
         folder / "methods.txt", lambda tmp: tmp.write_text(text, encoding="utf-8")
     )
@@ -200,6 +214,7 @@ def _write(folder: Path, name: str, pixels: np.ndarray) -> str:
 def _name(text: str, fallback: str, taken: set[str]) -> str:
     """``text`` as a CellProfiler name (letters, digits, ``_``; starts with a letter),
     unlike any in ``taken`` also when case is ignored, as file systems may."""
+    text = re.sub("[\N{MICRO SIGN}\N{GREEK SMALL LETTER MU}]", "u", text)  # not an M
     name = re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_") or fallback
     if not name[0].isalpha():
         name = f"ch{name}"
@@ -211,7 +226,7 @@ def _name(text: str, fallback: str, taken: set[str]) -> str:
     return unique
 
 
-def _channel_labels(ts: TrainingSet, image: object) -> Iterable[str]:
+def _channel_labels(ts: TrainingSet, image: object) -> list[str]:
     """OMERO's channel names; else the names the set gives its channels."""
     labels = getattr(image, "getChannelLabels", None)
     if labels is not None:
@@ -219,6 +234,55 @@ def _channel_labels(ts: TrainingSet, image: object) -> Iterable[str]:
     shown = {c: name for c, name, _ in ts.config.display.specs()}
     size_c = ts.image_source.metadata(image).size_c
     return [shown.get(c, f"ch{c}") for c in range(size_c)]
+
+
+def _channel_order(
+    rows: list[Row], labels_of: dict[str, list[str]]
+) -> dict[str, list[int]]:
+    """Per image, where the channels of the first image are, found by their names.
+
+    Raises:
+        ValueError: The names are not the same set, or not unique and in another order.
+    """
+    first = rows[0]
+    wanted = labels_of[first.image_uri]
+    order: dict[str, list[int]] = {}
+    differ: dict[str, str] = {}
+    for row in rows:
+        labels = labels_of[row.image_uri]
+        if labels == wanted:
+            order[row.image_uri] = list(range(len(labels)))
+        elif sorted(labels) == sorted(wanted) and len(set(labels)) == len(labels):
+            order[row.image_uri] = [labels.index(name) for name in wanted]
+        else:
+            differ[row.image_uri] = f"{row.image_name} ({', '.join(labels)})"
+    if differ:
+        named = ", ".join(list(differ.values())[:3])
+        more = f" and {len(differ) - 3} more" if len(differ) > 3 else ""
+        raise ValueError(
+            f"The channels of {named}{more} cannot be matched by name to those of "
+            f"{first.image_name} ({', '.join(wanted)}). Give the channels the same "
+            "names in OMERO, each name once, and save again."
+        )
+    return order
+
+
+def _drawn_channel(ts: TrainingSet, row: Row) -> int:
+    return row.channel if row.channel >= 0 else ts.config.label_channel()
+
+
+def _places(rows: list[Row]) -> dict[str, Callable[[Row], int]]:
+    """What tells the rows of one image apart, as columns; counted from 0 like the
+    set's table. Empty for a set of whole images at one timepoint."""
+    places: dict[str, Callable[[Row], int]] = {}
+    if len({r.timepoint for r in rows}) > 1:
+        places["Timepoint"] = lambda r: r.timepoint
+    if len({r.z_slice for r in rows if not r.projection}) > 1:
+        places["ZSlice"] = lambda r: r.z_slice
+    if any(r.is_patch for r in rows):
+        places["PatchX"] = lambda r: r.patch_x
+        places["PatchY"] = lambda r: r.patch_y
+    return places
 
 
 def _plates(
@@ -241,7 +305,13 @@ def _plates(
     return plates
 
 
-def _methods(ts: TrainingSet, rows: list[Row], seen: list[bool], n_objects: int) -> str:
+def _methods(
+    ts: TrainingSet,
+    rows: list[Row],
+    seen: list[bool],
+    n_objects: int,
+    drawn_on: Counter[str],
+) -> str:
     """Where the outlines come from, in sentences for a methods section.
 
     Only what the set records: no names of people, and no date, so that saving
@@ -281,6 +351,11 @@ def _methods(ts: TrainingSet, rows: list[Row], seen: list[bool], n_objects: int)
             f"In {_count(len(proposed), 'image')} the outlining started from "
             f"proposals of {models}."
         )
+    if len(drawn_on) > 1:  # images with their channels in another order
+        where = " and on ".join(
+            f"{name} in {_count(n, 'image')}" for name, n in drawn_on.items()
+        )
+        sentences.append(f"The outlines were drawn on {where}.")
     units = ts.units()
     if excluded := sum(r.excluded for r in units):
         sentences.append(f"Images left out on purpose: {excluded}.")
@@ -333,8 +408,9 @@ def outlined(
 ) -> np.ndarray:
     """An image scaled to ``longest`` pixels with its outlines, ``line`` pixels wide,
     as RGB."""
-    low, high = np.percentile(pixels, (1, 99.8))
-    gray = np.clip((pixels - low) / max(high - low, 1) * 255, 0, 255).astype(np.uint8)
+    values = np.nan_to_num(pixels.astype(np.float64))  # also 1-bit and missing pixels
+    low, high = np.percentile(values, (1, 99.8))
+    gray = np.clip((values - low) / ((high - low) or 1) * 255, 0, 255).astype(np.uint8)
     scale = longest / max(gray.shape)
     size = (
         max(round(gray.shape[1] * scale), 1),

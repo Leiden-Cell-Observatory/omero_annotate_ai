@@ -505,6 +505,12 @@ def _split_level(rows: Iterable[Row], key: Callable[[Row], str]) -> dict[str, An
     }
 
 
+def unit_noun(rows: Sequence[Row]) -> str:
+    """What to call a unit: "image", or "part" when an image has several (timepoints,
+    slices or patches), so nobody takes their number for that of the images."""
+    return "part" if len({r.image_uri for r in rows}) < len(rows) else "image"
+
+
 def split_report(
     rows: Sequence[Row],
     split_unit: str,
@@ -664,12 +670,12 @@ def by_condition(rows: Sequence[Row], key: str) -> list[Tally]:
         groups.setdefault(condition(row, key), []).append(row)
     return [
         Tally(name, len(group), sum(r.processed for r in group), _objects(group))
-        for name, group in sorted(groups.items(), key=lambda item: _counting(item[0]))
+        for name, group in sorted(groups.items(), key=lambda item: natural(item[0]))
     ]
 
 
-def _counting(name: str) -> list[tuple[int, float, str]]:
-    """Sort key that compares the numbers in a name as numbers."""
+def natural(name: str) -> list[tuple[int, float, str]]:
+    """Sort key that compares the numbers in a name as numbers (B2 before B10)."""
     parts = re.split(r"(\d+(?:\.\d+)?)", name.lower())
     return [(0, float(p), "") if i % 2 else (1, 0.0, p) for i, p in enumerate(parts)]
 
@@ -759,18 +765,24 @@ def apart(
     sessions: Sequence[SessionRecord],
     key: str,
     at_least: int = 3,
+    *,
+    people: bool = False,
 ) -> list[tuple[str, str]]:
-    """Pairs of conditions in which nobody outlined images of both.
+    """Pairs of conditions in which nobody outlined images of both; with ``people``,
+    pairs of people who outlined no condition in common.
 
-    Comparing such a pair compares two people as much as two conditions. Conditions
-    with fewer than ``at_least`` outlined images are left out: too early to tell.
+    Comparing such a pair compares two people as much as two conditions. Those with
+    fewer than ``at_least`` outlined images are left out: too early to tell.
     """
-    drawers: dict[str, list[str]] = {}
+    met: dict[str, list[str]] = {}
     for row in rows:
         if row.processed and not row.excluded:
-            who = drawn_by(row, sessions)
-            drawers.setdefault(condition(row, key), []).append(who)
-    enough = {name: set(who) for name, who in drawers.items() if len(who) >= at_least}
+            where, who = condition(row, key), drawn_by(row, sessions)
+            name, other = (who, where) if people else (where, who)
+            met.setdefault(name, []).append(other)
+    enough = {
+        name: set(others) for name, others in met.items() if len(others) >= at_least
+    }
     return [(a, b) for a, b in combinations(enough, 2) if not enough[a] & enough[b]]
 
 

@@ -145,6 +145,14 @@ class TestOnOmero:
         text = json.loads(b"".join(record.getFileInChunks()))
         assert text["file_id"] == file_id and text["score"]["matched"] == 83
 
+    def test_deleting_a_model_keeps_the_others(self, omero_conn, table_id, trained):
+        for info in (info_for(), info_for(b"other", name="v2")):
+            model_files.attach(omero_conn, table_id, trained, info)
+        first, second = model_files.list_models(omero_conn, table_id)
+        model_files.delete(omero_conn, table_id, first)
+        assert model_files.list_models(omero_conn, table_id) == [second]
+        assert len(find_model_files(omero_conn, table_id)) == 2  # and its record
+
     def test_works_from_another_group(self, omero_conn, table_id, trained, tmp_path):
         user_group = "1"  # OMERO's own group "user": holds no data
         omero_conn.SERVICE_OPTS.setOmeroGroup(user_group)

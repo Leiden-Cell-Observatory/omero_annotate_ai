@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("qtpy")
 psutil = pytest.importorskip("psutil")
 
+from omero_annotate_ai.app import envs  # noqa: E402
 from omero_annotate_ai.app.jobs import Job  # noqa: E402
 
 pytestmark = pytest.mark.napari
@@ -66,6 +67,16 @@ class TestJob:
         r = run("import time; print('epoch 1'); time.sleep(60)")
         qtbot.waitUntil(lambda: r.lines == ["epoch 1"], timeout=20000)
         assert r.job.running and r.ended == []
+
+    @pytest.mark.parametrize("wrong_on_gpu", [True, False])
+    def test_a_gpu_that_computes_wrongly_is_not_trained_on(
+        self, qtbot, run, monkeypatch, wrong_on_gpu
+    ):
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+        monkeypatch.setattr(envs, "processor_only", lambda model: wrong_on_gpu)
+        r = run("import os; print(os.environ.get('CUDA_VISIBLE_DEVICES'))")
+        qtbot.waitUntil(lambda: bool(r.ended), timeout=20000)
+        assert r.lines == ["-1" if wrong_on_gpu else "None"]
 
     def test_a_progress_bar_is_told_but_not_logged(self, qtbot, run):
         r = run(
@@ -157,7 +168,10 @@ class TestCancel:
         assert not r.job.running
 
         def gone(process) -> bool:
-            return not process.is_running() or process.status() == psutil.STATUS_ZOMBIE
+            try:
+                return process.status() == psutil.STATUS_ZOMBIE
+            except psutil.NoSuchProcess:
+                return True
 
         qtbot.waitUntil(lambda: gone(child) and gone(parent), timeout=5000)
         assert "Cancelled" in r.log.read_text()

@@ -17,10 +17,20 @@ Newest first. The full list of pull requests per version is on
 - **Train from the Jupyter training-data widget**: a **Train** box (trainer, epochs,
   model name) and `training_widget.train()`; `omero-training-export.ipynb` trains
   micro-SAM, Cellpose or BiaPy on the export.
+- **Train a model in the desktop app** ([guide](training-in-the-app.md)), here or on another
+  computer. It is tested against the same model before training, with the same settings.
+- **Cellpose training starts from `cpsam_v2`**, the default of Cellpose 4.2; it was `cpsam`.
 - **Trained models stay with their training set.** `model_files.attach` puts a model on
   OMERO next to the set's table, with a record of the images it learned from (and their
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get
   it on another computer, and `delete_training_set` deletes it with the set.
+- **A set opened on the wrong OMERO server is refused** (`WrongServer`, which names the
+  right one). A set kept in a folder used to read whatever images had its IDs on the
+  server logged in to. The same server under two names is recognised by its database.
+- **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
+  claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
+- **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
+  the list of known servers; they overwrote each other.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
 - **Run a trained model on all images in the desktop app**
   ([guide](run-on-all-images.md)), into a second set. A run that was stopped goes on where
@@ -31,6 +41,26 @@ Newest first. The full list of pull requests per version is on
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.
+
+- **Images of one well are no longer both trained on and tested on when that can be
+  avoided.** Images of one well look alike, so such a test makes a model look better than
+  it is. With `split.unit: image` (the default) each well of a plate now goes either to
+  training or to validation and test, as far as there are enough wells; the numbers per
+  split and per condition stay as asked. `TrainingSet.extend` does the same and looks at
+  the wells the set already holds.
+  **What this changes for a seed:** a seed gives another selection than in 0.6.1 only
+  where the old one had a well on both sides. Sets of datasets, projects or whole wells
+  (`split.unit: well`), and draws that already kept the wells apart, are the same. Sets
+  that exist keep their images: they are read from their table and never planned again.
+- **Images without the timepoints or z-slices asked for are left out and replaced**, as
+  images lacking a channel already were, with a warning that names them. Before, such an
+  image was chosen and gave nothing to annotate, down to a set without a single unit; now
+  a set of nothing is refused (`SelectionError`). In such a container a seed can give
+  another selection than in 0.6.1.
+- **Context channels with the same name are all shown.** Of two channels called `Fluo`
+  only one was; the second is now `Fluo (2)`, also in sets that exist.
+- **Container pickers** drop a late answer for a type or group that is no longer chosen,
+  and the seed field names what is wrong with it instead of raising.
 
 ## 0.6.1
 
