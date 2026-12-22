@@ -865,6 +865,18 @@ class TestTheApp:
         assert out.returncode == 0, out.stderr
         assert out.stdout == ""
 
+    def test_it_fits_on_a_small_screen(self, qtbot):
+        window = QWidget()
+        qtbot.addWidget(window)
+        room = window.screen().availableSize()
+        window.resize(room.width() // 2, room.height() // 2)
+        window.show()
+        panel_module.fit_on_screen(window)
+        assert not window.isMaximized()
+        window.resize(room.width() + 1, room.height() // 2)
+        panel_module.fit_on_screen(window)
+        assert window.isMaximized()
+
     def test_it_loads_no_model_library(self):
         code = (
             "import sys\n"
@@ -892,6 +904,7 @@ class TestTheApp:
         # With calls unfinished the app leaves by os._exit, and pytest with it.
         monkeypatch.setattr(panel_module, "Panel", lambda _: Mock(unfinished=False))
         monkeypatch.setattr(panel_module, "dock", Mock())
+        monkeypatch.setattr(panel_module, "fit_on_screen", Mock())
         monkeypatch.setattr(type(qapp), "exec", lambda *a: 0)
         assert __main__.main([]) == 0
         assert not gateway.isEnabledFor(logging.INFO)  # it logs the key at INFO

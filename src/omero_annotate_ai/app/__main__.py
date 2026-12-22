@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     from napari import Viewer
 
-    from .panel import APP_NAME, Panel, dock
+    from .panel import APP_NAME, Panel, dock, fit_on_screen
 
     app.setApplicationName(APP_NAME)
     certificates.require()
@@ -53,10 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     panel.go_to("images")
     panel.offer_interrupted()
     viewer.window.show()
-    window = viewer.window._qt_window
-    room = window.screen().availableSize()
-    if window.width() > room.width() or window.height() > room.height():
-        window.showMaximized()  # or the panel is partly beside a small screen
+    fit_on_screen(panel.window())
     code = app.exec()
     if panel.unfinished:
         # Python would wait at its end for the thread of a call that never returns.

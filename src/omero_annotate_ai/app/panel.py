@@ -614,3 +614,13 @@ def dock(panel: Panel, viewer: Any) -> None:
         panel, name=APP_NAME, area="right", add_vertical_stretch=False
     )
     widget.setTitleBarWidget(QWidget())  # that is where the button to close it is
+
+
+def fit_on_screen(window: QWidget) -> None:
+    """On a small screen napari's first window is too wide: the panel would be partly
+    beside it."""
+    screen = window.screen()
+    assert screen is not None
+    room = screen.availableSize()
+    if window.width() > room.width() or window.height() > room.height():
+        window.showMaximized()
