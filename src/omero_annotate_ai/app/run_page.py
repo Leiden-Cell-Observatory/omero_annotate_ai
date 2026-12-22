@@ -50,6 +50,7 @@ from .overview import (
     clock,
     condition_keys,
 )
+from .page import Page
 from .run_model import TRY_FIRST, Cover, Item, Run, Sample
 from .save_cellprofiler import gigabytes
 
@@ -393,7 +394,7 @@ def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
 # --- The page -----------------------------------------------------------------------------
 
 
-class RunPage(QWidget):
+class RunPage(Page):
     """See the module; ``ts`` is the first set or the one over all images, ``model``
     the digest of the model to choose."""
 

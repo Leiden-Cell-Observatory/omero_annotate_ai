@@ -70,6 +70,7 @@ from .explore_wall import Wall
 from .flow import FlowLayout
 from .labels import NameLabel, on_button, plain, tip, wrapped
 from .overview import Facts, apart_words, known, read
+from .page import Page
 from .population import MEASURE, MEASURES, Population, UnitObjects
 
 if TYPE_CHECKING:
@@ -180,7 +181,7 @@ def _wrapping_bar(*margins: int, spacing: int) -> tuple[QFrame, FlowLayout]:
     return frame, bar
 
 
-class ExplorePage(QWidget):
+class ExplorePage(Page):
     """Call :meth:`refresh` once it is shown."""
 
     def __init__(self, window: MainWindow, ts: Any) -> None:

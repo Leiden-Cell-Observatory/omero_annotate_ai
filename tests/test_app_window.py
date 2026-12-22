@@ -25,6 +25,7 @@ from omero_annotate_ai.app import account, sets_page, theme  # noqa: E402
 from omero_annotate_ai.app import window as window_module  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
+from omero_annotate_ai.app.page import Page  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
 from omero_annotate_ai.app.window import sentence  # noqa: E402
 from omero_annotate_ai.errors import ConnectionFailed  # noqa: E402
@@ -221,7 +222,7 @@ class TestSetsPage:
         window.conn = Mock(host="omero.example.org")
         window.go_home()
         qtbot.waitUntil(asked.is_set, timeout=5000)
-        window.show_page(QWidget())
+        window.show_page(Page())
         qtbot.wait(20)  # the page is deleted
         with qtbot.capture_exceptions() as errors:
             answer.set()
@@ -892,7 +893,7 @@ class TestLateAnswers:
     ):
         window.go_home()
         page = window.page
-        window.show_page(QWidget())
+        window.show_page(Page())
         qtbot.waitUntil(lambda: not isalive(page), timeout=5000)
         with qtbot.capture_exceptions() as errors:
             slow_omero.set()
@@ -970,7 +971,7 @@ class TestClosing:
     ):
         saved, seen = [], []
 
-        class Page(QWidget):
+        class Saving(Page):
             def close_page(self):
                 seen.append(window.isVisible())
                 window.io.run(
@@ -980,7 +981,7 @@ class TestClosing:
                 )
 
         window.show()
-        window.show_page(Page())
+        window.show_page(Saving())
         window.io.run(
             lambda: (time.sleep(0.2), saved.append("outlines")), lambda _: None, print
         )

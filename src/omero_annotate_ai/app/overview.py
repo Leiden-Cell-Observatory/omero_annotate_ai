@@ -40,6 +40,7 @@ from .account import AccountButton
 from .explore_cache import count_objects
 from .flow import FlowLayout
 from .labels import NameLabel, on_button, wrapped
+from .page import Page
 from .publish import PublishDialog
 from .run_model import looked_at, models_of, outlined_in
 
@@ -234,7 +235,7 @@ def condition_keys(units: Sequence[Row], config: Any) -> list[str]:
     return list(dict.fromkeys([*spread, *differ, *wells]))
 
 
-class OverviewPage(QWidget):
+class OverviewPage(Page):
     def __init__(self, window: MainWindow, ts: Any) -> None:
         super().__init__()
         self.window_ = window

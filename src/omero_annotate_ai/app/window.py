@@ -39,6 +39,7 @@ from .background import Background, JobLine
 from .explore_data import View
 from .labels import wrapped
 from .models import ModelError, ModelWorkers
+from .page import Page
 from .run_model import outlined_in
 
 logger = logging.getLogger(__name__)
@@ -187,9 +188,9 @@ class MainWindow(QMainWindow):
 
     # --- pages ------------------------------------------------------------------
 
-    def show_page(self, page: QWidget) -> None:
+    def show_page(self, page: Page) -> None:
         """Show ``page``; the page shown before is closed and removed."""
-        old = self.pages.currentWidget()
+        old = self.page
         if old is page:
             return
         self.pages.addWidget(page)
@@ -202,7 +203,7 @@ class MainWindow(QMainWindow):
         page.setFocus()
 
     @property
-    def page(self) -> QWidget | None:
+    def page(self) -> Page | None:
         return self.pages.currentWidget()
 
     def go_home(self) -> None:
@@ -403,7 +404,7 @@ class MainWindow(QMainWindow):
 
     def _show_job(self) -> None:
         """The line about the job, unless the page shown is about it."""
-        if self.job is None or getattr(self.page, "job", None) is self.job:
+        if self.job is None or (self.page is not None and self.page.job is self.job):
             self.job_line.hide()
         else:
             self.job_line.show_job(self.job)
@@ -417,8 +418,7 @@ class MainWindow(QMainWindow):
             return
 
         def go() -> None:
-            page = self.page
-            if reason := getattr(page, "busy_reason", lambda: "")():
+            if self.page is not None and (reason := self.page.busy_reason()):
                 self.say(
                     f"{reason} Go on with the run from the list of sets when it is done."
                 )
@@ -470,9 +470,8 @@ class MainWindow(QMainWindow):
 
     def account_changed(self) -> None:
         """Tell the page that another user or another OMERO group is chosen."""
-        page = self.page
-        if page is not None and hasattr(page, "connection_changed"):
-            page.connection_changed()
+        if self.page is not None:
+            self.page.connection_changed()
 
     # --- background work and messages --------------------------------------------
 
@@ -538,9 +537,8 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if isinstance(app, QApplication):
             theme.apply(app, "light" if theme.chosen() == "dark" else "dark")
-            page = self.page
-            if page is not None and hasattr(page, "theme_changed"):
-                page.theme_changed()
+            if self.page is not None:
+                self.page.theme_changed()
 
     # --- closing ----------------------------------------------------------------
 
@@ -549,7 +547,7 @@ class MainWindow(QMainWindow):
             super().closeEvent(event)
             return
         page = self.page
-        reasons = [getattr(page, "busy_reason", lambda: "")()]
+        reasons = [page.busy_reason()] if page is not None else []
         if self.job is not None:
             reasons.append(self.job.closing_words())
         busy = " ".join(r for r in reasons if r)
@@ -588,13 +586,11 @@ class MainWindow(QMainWindow):
         self._closed = True
         super().closeEvent(event)
 
-    def _close_page(self, page: QWidget) -> None:
-        close = getattr(page, "close_page", None)
-        if close is not None:
-            try:
-                close()
-            except Exception:  # noqa: BLE001 - closing: logged, never blocks
-                logger.exception("Closing %s", type(page).__name__)
+    def _close_page(self, page: Page) -> None:
+        try:
+            page.close_page()
+        except Exception:  # noqa: BLE001 - closing: logged, never blocks
+            logger.exception("Closing %s", type(page).__name__)
 
 
 def _ref(ts: Any) -> Ref:

@@ -1,6 +1,9 @@
 """Model processes through Appose: stand-in workers (numpy only), real micro-SAM opt-in."""
 
+import ast
+import importlib
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -17,6 +20,7 @@ pytest.importorskip("appose")
 from omero_annotate_ai.app import models as models_module  # noqa: E402
 from omero_annotate_ai.app.models import (  # noqa: E402
     DEFAULT_SAM,
+    IDENTIFY,
     MICROSAM_LOAD,
     SCRIPTS,
     TORCH,
@@ -515,6 +519,30 @@ class TestDescribe:
     def test_own_model_by_file_name(self):
         text = describe("stardist", {"variant": "x", "own_model": "/m/organoids_v2"})
         assert text.startswith("stardist:organoids_v2")
+
+
+class TestMicroSamContract:
+    """If this fails after a micro-SAM upgrade, change the scripts in models.py and the
+    version pin together."""
+
+    def test_what_the_worker_uses_is_in_the_installed_micro_sam(self):
+        pytest.importorskip("micro_sam")
+        tree = ast.parse(MICROSAM_LOAD + IDENTIFY["microsam"])
+        nodes = list(ast.walk(tree))
+        used = {
+            alias.name: getattr(importlib.import_module(node.module), alias.name)
+            for node in nodes
+            if isinstance(node, ast.ImportFrom) and node.module.startswith("micro_sam")
+            for alias in node.names
+        }
+        assert {"get_sam2_model", "promptable_segmentation_2d"} <= set(used)
+        for call in nodes:
+            if isinstance(call, ast.Call) and getattr(call.func, "id", "") in used:
+                named = {k.arg: None for k in call.keywords if k.arg}
+                if len(named) < len(call.keywords):  # **kwargs, filled by name
+                    named |= dict.fromkeys(("points", "labels", "boxes"))
+                signature = inspect.signature(used[call.func.id])
+                signature.bind(*call.args, **named)
 
 
 def disc(shape, center, radius):

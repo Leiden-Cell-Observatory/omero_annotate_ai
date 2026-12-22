@@ -59,6 +59,7 @@ from omero_annotate_ai.app.explore_data import (  # noqa: E402
 from omero_annotate_ai.app.explore_images import Layout, Skyline, second_line  # noqa: E402
 from omero_annotate_ai.app.explore_reader import Reader  # noqa: E402
 from omero_annotate_ai.app.overview import Facts, read  # noqa: E402
+from omero_annotate_ai.app.page import Page  # noqa: E402
 from omero_annotate_ai.app.population import NotMeasurable  # noqa: E402
 from omero_annotate_ai.app.run_model import far_more  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
@@ -1602,7 +1603,7 @@ class TestReading:
         number, height = wall.current_key, wall.verticalScrollBar().value()
         place = (page.population.entry(number).id, page.population.position[number])
         qtbot.keyClick(wall, KEY.Key_Return)
-        window.show_page(QWidget())  # the annotate screen
+        window.show_page(Page())  # the annotate screen
         opened[0]["back"]()
         page = window.page
         qtbot.waitUntil(

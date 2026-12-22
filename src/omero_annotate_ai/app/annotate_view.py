@@ -32,6 +32,7 @@ from qtpy.QtWidgets import (
 from . import theme
 from .canvas import Canvas, Tool
 from .labels import NameLabel, plain, wrapped
+from .page import Page
 
 Action = Callable[[], Any]
 
@@ -144,7 +145,7 @@ class KeyButton(QPushButton):
             painter.drawText(at, baseline, words)
 
 
-class AnnotateView(QWidget):
+class AnnotateView(Page):
     """The parts of the screen. The page has a method for each button."""
 
     set_tool: Callable[[Tool], None]

@@ -35,6 +35,7 @@ from . import parts, theme
 from .account import AccountButton
 from .labels import NameLabel, plain, wrapped
 from .models_dialog import show_models
+from .page import Page
 
 if TYPE_CHECKING:
     from .window import MainWindow
@@ -137,7 +138,7 @@ class SetRow(QWidget):
         layout.addWidget(self.explore)
 
 
-class SetsPage(QWidget):
+class SetsPage(Page):
     open_set = Signal(object)
     new_set = Signal()
 

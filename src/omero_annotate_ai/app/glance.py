@@ -30,6 +30,7 @@ from ..words import count
 from . import parts, theme
 from .account import AccountButton
 from .labels import NameLabel, wrapped
+from .page import Page
 from .run_model import keep_marked, kept_picture, marked
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ SHEET = 8
 window of 1240 x 800."""
 
 
-class GlancePage(QWidget):
+class GlancePage(Page):
     """See the module. ``ids`` are the images, in the order to show them."""
 
     def __init__(

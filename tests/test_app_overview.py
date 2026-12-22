@@ -10,13 +10,14 @@ import pytest
 pytest.importorskip("qtpy")
 
 from qtpy.QtCore import Qt  # noqa: E402
-from qtpy.QtWidgets import QLabel, QProgressBar, QPushButton, QWidget  # noqa: E402
+from qtpy.QtWidgets import QLabel, QProgressBar, QPushButton  # noqa: E402
 
 from omero_annotate_ai import claims, rows  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import overview  # noqa: E402
 from omero_annotate_ai.app.labels import NameLabel  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage, access_words  # noqa: E402
+from omero_annotate_ai.app.page import Page  # noqa: E402
 from omero_annotate_ai.forms import NewSetForm, Planes  # noqa: E402
 from omero_annotate_ai.omero import model_files  # noqa: E402
 from omero_annotate_ai.omero.omero_utils import SetAccess  # noqa: E402
@@ -152,7 +153,7 @@ class TestConditions:
     def test_counting_stops_when_the_page_is_left(self, qtbot, window, uncounted):
         shown(qtbot, window, uncounted)
         with qtbot.capture_exceptions() as errors:
-            window.show_page(QWidget())
+            window.show_page(Page())
             window.io.run(lambda: None, lambda _: None, print).result(5)
             qtbot.wait(20)
         assert errors == []

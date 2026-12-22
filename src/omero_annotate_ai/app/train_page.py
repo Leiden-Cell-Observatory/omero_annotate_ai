@@ -39,6 +39,7 @@ from .labels import NameLabel, plain, tip, wrapped
 from .mistakes import Gallery
 from .models_dialog import show_models
 from .overview import when
+from .page import Page
 from .training import Facts, Model
 
 if TYPE_CHECKING:
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     from .window import MainWindow
 
 
-class TrainPage(QWidget):
+class TrainPage(Page):
     told = Signal(str, int, int)
     """A step on a worker: what, how many done, of how many."""
 
