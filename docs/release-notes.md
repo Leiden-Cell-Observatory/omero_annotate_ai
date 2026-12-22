@@ -43,6 +43,10 @@ Newest first. The full list of pull requests per version is on
   image was chosen and gave nothing to annotate, down to a set without a single unit; now
   a set of nothing is refused (`SelectionError`). In such a container a seed can give
   another selection than in 0.6.1.
+- **Context channels with the same name are all shown.** Of two channels called `Fluo`
+  only one was; the second is now `Fluo (2)`, also in sets that exist.
+- **Container pickers** drop a late answer for a type or group that is no longer chosen,
+  and the seed field names what is wrong with it instead of raising.
 
 ## 0.6.1
 
