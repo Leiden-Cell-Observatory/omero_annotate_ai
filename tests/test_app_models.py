@@ -285,6 +285,9 @@ class TestMicroSamScript:
         prompts.tiled_promptable_segmentation_2d = None
         for name in ("micro_sam", "micro_sam.v2"):
             monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        devices = ModuleType("micro_sam.util")
+        devices.get_device = lambda: "cuda"
+        monkeypatch.setitem(sys.modules, "micro_sam.util", devices)
         monkeypatch.setitem(sys.modules, "micro_sam.v2.util", util)
         monkeypatch.setitem(
             sys.modules, "micro_sam.v2.prompt_based_segmentation", prompts
@@ -292,11 +295,16 @@ class TestMicroSamScript:
         scope = {"task": SimpleNamespace(export=lambda **_: None, outputs={})}
         exec(MICROSAM_LOAD, scope)
         return SimpleNamespace(
-            embed=scope["embed"], built=built, computed=computed, closed=closed
+            embed=scope["embed"],
+            built=built,
+            computed=computed,
+            closed=closed,
+            device=scope["task"].outputs["device"],
         )
 
     def test_starting_loads_no_model(self, script):
         assert script.built == []
+        assert script.device == "cuda"  # known before the first image
         script.embed("a", np.zeros((4, 4)), "p", "vit_b_own", 4)
         assert script.built == ["vit_b_own"]
 
