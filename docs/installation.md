@@ -27,7 +27,7 @@ so. Models can be added and removed later under *Models* on the start page.
 |---|---|---|
 | Windows, Linux with an NVIDIA card (GTX 900 or later, driver 525 or later; RTX 50: driver 580) | all four | the card; StarDist only on Linux |
 | Linux with an AMD card (RX 6800/6900, RX 7000, RX 9000, some workstation and laptop chips) | all four | the card (ROCm); StarDist on the processor |
-| Mac with an Apple processor | all four | the Mac's GPU; StarDist on the processor |
+| Mac with an Apple processor | all four | the Mac's graphics card; StarDist on the processor |
 | Linux on ARM | Cellpose 4 and 3 | an NVIDIA card, else the processor: PyTorch has no AMD build for ARM |
 | any other Windows or Linux PC | all four | the processor |
 

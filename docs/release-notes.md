@@ -15,7 +15,8 @@ Newest first. The full list of pull requests per version is on
   exports for others stop without it. 0.6 wrote CC-BY-4.0 into every set, so in a set from
   0.6 it counts as not chosen: set it again with `ts.describe(license=...)`.
 - **For publication** in the desktop app: title, description, authors with ORCID, licence,
-  the rule for what counts as an object, and whether you are named.
+  the rule for what counts as an object, and whether you are named. *Save and make the
+  copy* there makes the copy for others while you work on.
 - **The images a set was chosen from are kept** (`candidates.csv`, also on OMERO), and
   `ts.check_choice()` makes the choice again and compares. The config says which version,
   commit and way of choosing made the set (`created_with`).

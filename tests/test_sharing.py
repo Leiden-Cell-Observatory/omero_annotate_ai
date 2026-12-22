@@ -20,7 +20,12 @@ from omero_annotate_ai.errors import ConfigError, IntegrityError
 from omero_annotate_ai.history import read_file
 from omero_annotate_ai.processing.model_record import ModelInfo
 from omero_annotate_ai.rows import read_rows
-from omero_annotate_ai.sharing import public_names, public_uris, without_paths
+from omero_annotate_ai.sharing import (
+    copying,
+    public_names,
+    public_uris,
+    without_paths,
+)
 from tests.fakes import annotate, create_set, omero_set, reopen
 
 pytestmark = pytest.mark.unit
@@ -233,6 +238,18 @@ class TestSharedFolder:
         row.mark_excluded(session=1)
         ts.write_ro_crate()
         assert not mask_path(folder, row.annotation_id).exists()
+
+    def test_outlining_on_does_not_mix_with_the_copy(self, two_people, tmp_path):
+        ts, _, _ = two_people
+        steps = copying(ts, tmp_path / "copy")
+        assert next(steps) == (1, 3)
+        annotate(ts, limit=1)
+        assert [done for done, _ in steps] == [2, 3]
+        rows = read_rows(tmp_path / "copy" / "tracking_table.csv")
+        assert sum(r.processed for r in rows) == 3
+        for row in rows:
+            there = mask_path(tmp_path / "copy", row.annotation_id).exists()
+            assert there == row.processed
 
     def test_a_changed_mask_stops_the_export(self, two_people):
         ts, _, omero = two_people

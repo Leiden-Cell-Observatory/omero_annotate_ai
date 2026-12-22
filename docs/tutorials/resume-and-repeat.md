@@ -172,6 +172,9 @@ ts.describe(license="CC-BY-4.0")  # or CC0-1.0; nobody chooses it for you
 ts.write_ro_crate()  # writes a copy for others into ts.shared_dir()
 ```
 
+In the app: **For publication** at the top of a set, then *Save and make the copy*. It is
+made while you work on, and *Open folder* shows it.
+
 Annotators are called "annotator 1", "annotator 2" and so on, unless a person chose to be
 named with `ts.name_me(...)` or in the app under **For publication**. Login names and paths
 on your computer or server never go into the copy, and session notes only after
