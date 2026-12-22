@@ -10,6 +10,7 @@ decided by the user, who fixes a place or leaves it (X)."""
 from __future__ import annotations
 
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -148,9 +149,8 @@ class Places(QWidget):
         left = [] if image is None else self._left.get(image.annotation_id, [])
         self.found = [
             p
-            for p in self._seen
+            for p in self.page.not_suggested(self._seen)
             if not any(_same(p, q) for q in left)
-            and not (p.kind == "missing" and self.page.is_suggested(p))
         ]
         if self.now is not None:  # fixed, or still there
             self.now = next((p for p in self.found if _same(p, self.now)), None)
@@ -205,4 +205,6 @@ class Places(QWidget):
 
 
 def _same(a: Place, b: Place) -> bool:
-    return a.kind == b.kind and np.hypot(a.y - b.y, a.x - b.x) < max(a.size, b.size) / 2
+    return (
+        a.kind == b.kind and math.hypot(a.y - b.y, a.x - b.x) < max(a.size, b.size) / 2
+    )

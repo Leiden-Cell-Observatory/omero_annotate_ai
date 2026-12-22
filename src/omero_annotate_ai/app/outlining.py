@@ -10,7 +10,7 @@ image that is, and what becomes of the outlines, is up to
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import cv2
@@ -503,14 +503,18 @@ class Outlining(AnnotateView):
         self._changed()
         return n
 
-    def is_suggested(self, place: Place) -> bool:
-        """Whether an object is suggested at a place without one, or may still be."""
-        if self.image is None:
-            return False
+    def not_suggested(self, places: Sequence[Place]) -> list[Place]:
+        """Without the places of a missing object that is suggested, or may still be."""
+        missing = [p for p in places if p.kind == "missing"]
+        if self.image is None or not missing:
+            return list(places)
         key, asking = self.image.annotation_id, self.asking
         if asking.goes_on and self.suggest.expects(key, self.objects.count):
-            return True
-        return self.suggest.on(key).covers(place.y, place.x, place.size)
+            return [p for p in places if p.kind != "missing"]
+        spots = np.array([(p.y, p.x, p.size) for p in missing])
+        covered = self.suggest.on(key).covers(spots)
+        left_out = {id(p) for p, on in zip(missing, covered, strict=True) if on}
+        return [p for p in places if id(p) not in left_out]
 
     def next_place(self) -> None:
         self.places.next()

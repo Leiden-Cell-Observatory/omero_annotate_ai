@@ -20,6 +20,8 @@ from omero_annotate_ai.app import asking, outlining, places  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
+from omero_annotate_ai.app.second_look import Place  # noqa: E402
+from omero_annotate_ai.app.similar import Suggestion  # noqa: E402
 from omero_annotate_ai.app.tiles import nearest  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.bundle import mask_path, write_mask  # noqa: E402
@@ -1386,6 +1388,20 @@ class TestSuggestionsAndPlaces:
         models.gates["outline"].set()
         me.until(lambda: len(me.page._waiting) == 9)
         assert self.places_seen(me) == []
+
+    def test_thousands_of_places_do_not_hold_up_the_mouse(self, start):
+        """An image with 3000 objects still to do: gone through on every move."""
+        me = start()
+        page = me.page
+        box = slice(50, 60), slice(100, 110)
+        suggested = page.suggest.on(page.image.annotation_id)
+        suggested.found = [Suggestion(box, np.ones((10, 10), bool)) for _ in range(150)]
+        suggested.places, suggested.own = [], True
+        there, elsewhere = Place("missing", 55, 105, 10), Place("missing", 20, 20, 10)
+        started = time.monotonic()
+        page.places._show_found([there] + [elsewhere] * 3000)
+        assert time.monotonic() - started < 0.25
+        assert page.places.found == [elsewhere] * 3000
 
     def test_esc_takes_the_suggestions_away_for_good(self, start):
         me = start()
