@@ -29,7 +29,7 @@ from ..words import are, count
 from . import parts, viewer
 from .asking import Asking
 from .compare import Compare
-from .image_list import ImageList
+from .image_list import ImageList, blind_names
 from .labels import plain, wrapped
 from .loop import LOGIN_ENDED, AnnotateLoop, Shown
 from .model_choice import (
@@ -424,7 +424,13 @@ class LabelStep(Step):
     def _show_list(self) -> None:
         rows = self._rows()
         done = {r.annotation_id for r in rows if r.processed and not r.excluded}
-        self.list.show_rows(rows, self.ts.config, done | self._saved, self._excluded)
+        self.list.show_rows(
+            rows,
+            self.ts.config,
+            done | self._saved,
+            self._excluded,
+            blind_names(self.ts.rows, self.ts.config),
+        )
 
     def _show_progress(self) -> None:
         self._show_list()

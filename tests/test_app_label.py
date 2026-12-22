@@ -243,6 +243,16 @@ class TestGoingThrough:
         assert (ts.rows[0].n_objects, ts.rows[0].segmented_with) == (2, None)
         assert me.panel.states["label"].text() == "1 of 4"
 
+    def test_blind_shows_no_names(self, start, lab, tmp_path):
+        ts = lab()
+        ts.config.display.blind = True
+        me = start(ts)
+        texts = [me.step.list.topLevelItem(i).text(1) for i in range(4)]
+        assert sorted(texts) == [f"Image {i}" for i in range(1, 5)]
+        me.step.exclude_image()
+        me.until(lambda: "is excluded" in me.panel.message.text.text())
+        assert not any(r.image_name in me.panel.message.text.text() for r in ts.rows)
+
     def test_undo_never_reaches_the_image_before(self, start, lab):
         me = start(lab())
         me.draw(1)
