@@ -121,8 +121,9 @@ jobs:
     - name: Open the window and draw an image
       run: env\Scripts\python installer\check.py --window
 
+    # napari's pytest plugin would choose the OpenGL before the app does.
     - name: App canvas tests
-      run: env\Scripts\python -m pytest tests/test_app_canvas.py -m canvas -v
+      run: env\Scripts\python -m pytest tests/test_app_canvas.py -m canvas -v -p no:napari
 
   build:
     needs: [test, lint, notebooks, installed-versions]
