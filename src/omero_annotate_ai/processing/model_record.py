@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import tifffile
+from scipy.stats import binomtest
 
 from ..bundle import pixel_digest, slug
 from ..core.annotation_config import AnnotationConfig
@@ -310,19 +311,75 @@ class Weakest:
     words: str = ""
     condition: tuple[str, str] | None = None
 
+    def concerns(self, rows: Iterable[Row]) -> bool:
+        """Whether one of ``rows`` (the ones nobody has checked) has the condition."""
+        if self.condition is None:
+            return False
+        key, value = self.condition
+        return any(row.well_metadata.get(key) == value for row in rows)
+
+
+def weakest_kept(config: AnnotationConfig) -> Weakest:
+    """What a set outlined by a model keeps of :func:`weakest_condition`: whoever saves
+    or opens it need not have the model's record."""
+    kept = config.own_extension().get("run", {}).get("weakest") or {}
+    if not kept.get("condition"):
+        return Weakest()
+    key, value = kept["condition"]
+    return Weakest(str(kept["words"]), (str(key), str(value)))
+
 
 ENOUGH_IMAGES, ENOUGH_OBJECTS = 2, 10
 """Test images and objects a condition needs before it is compared with the others."""
 
+_TOO_FEW = (
+    "Too few test images to tell whether the model does worse under some conditions "
+    "than under others."
+)
+
+
+def _missed(score: Score) -> tuple[int, int]:
+    """Objects that went wrong, and right."""
+    return score.truth - score.matched, score.matched
+
+
+def _not_there(score: Score) -> tuple[int, int]:
+    return score.extra, score.matched
+
+
+def _worse(
+    images: Sequence[Score],
+    others: Score,
+    count: Callable[[Score], tuple[int, int]],
+    tests: int,
+) -> tuple[float, bool]:
+    """How much larger the part that goes wrong is on ``images`` than on the ``others``
+    (0 when chance may explain it), and whether that is so without any one of them.
+
+    Objects of one image go wrong together. Counted as if they were independent, one odd
+    image is enough to make a condition look bad.
+    """
+
+    def gap(scores: Sequence[Score]) -> float:
+        here, there = count(sum(scores, Score())), count(others)
+        if not sum(here) or not sum(there) or chance(here, there) * tests >= 0.05:
+            return 0.0
+        return max(here[0] / sum(here) - there[0] / sum(there), 0.0)
+
+    rest = [[*images[:i], *images[i + 1 :]] for i in range(len(images))]
+    return gap(images), all(gap(scores) for scores in rest)
+
 
 def weakest_condition(info: ModelInfo) -> Weakest:
-    """The condition under which the model finds a smaller part of the objects than
-    under the others, in a sentence with the numbers.
+    """The condition under which the model does worse than under the others: it misses
+    more of the objects, or more of what it draws is not there. In sentences with the
+    numbers, and with what it does to counts when the test images show that.
 
     A model that misses more objects in treated wells than in untreated ones looks like
     an effect of the treatment, and the score over all test images does not show it.
     Only a gap that chance hardly gives is named (corrected for the number of
-    conditions looked at); with too few test images it says that instead.
+    comparisons), and only when no single image makes it; with too few test images it
+    says that instead.
     """
     groups: dict[tuple[str, str], list[Score]] = {}
     tested = [
@@ -334,34 +391,81 @@ def weakest_condition(info: ModelInfo) -> Weakest:
         for condition in conditions.items():
             groups.setdefault(condition, []).append(score)
     everything = sum((score for _, score in tested), Score())
-    compared = {
-        condition: (len(scores), sum(scores, Score()))
-        for condition, scores in groups.items()
-        if len(scores) < len(tested)
-    }
-    worst, gap = Weakest(), 0.0
-    for (key, value), (images, here) in compared.items():
-        truth = everything.truth - here.truth
-        matched = everything.matched - here.matched
-        if (
-            min(images, len(tested) - images) < ENOUGH_IMAGES
-            or min(here.truth, truth) < ENOUGH_OBJECTS
-        ):
-            if worst.condition is None:
-                worst = Weakest(
-                    "Too few test images to tell whether the model does worse under "
-                    "some conditions than under others."
-                )
-            continue
-        here_gap = matched / truth - here.matched / here.truth
-        likely = chance(
-            (here.matched, here.truth - here.matched), (matched, truth - matched)
+    compared = {c: scores for c, scores in groups.items() if len(scores) < len(tested)}
+    worst, largest, too_few = Weakest(), 0.0, False
+    for condition, scores in compared.items():
+        here = sum(scores, Score())
+        others = Score(
+            everything.truth - here.truth,
+            everything.matched - here.matched,
+            everything.extra - here.extra,
         )
-        if here_gap > gap and likely * len(compared) < 0.05:
-            gap = here_gap
-            worst = Weakest(
-                f"Fewest found where {key} is {value}: {here.matched} of {here.truth} "
-                f"in {images} test images, against {matched} of {truth} in the others.",
-                (key, value),
+        too_few |= min(here.truth, others.truth) < ENOUGH_OBJECTS
+        if min(len(scores), len(tested) - len(scores)) < ENOUGH_IMAGES:
+            too_few = True
+            continue
+        gaps: dict[Callable[[Score], tuple[int, int]], float] = {}
+        for kind in (_missed, _not_there):
+            if min(sum(kind(here)), sum(kind(others))) < ENOUGH_OBJECTS:
+                continue
+            gap, sure = _worse(scores, others, kind, 2 * len(compared))
+            if gap and sure:
+                gaps[kind] = gap
+            too_few |= bool(gap) and not sure
+        if gaps and max(gaps.values()) > largest:
+            largest = max(gaps.values())
+            words = _weak_words(
+                condition,
+                len(scores),
+                here,
+                others,
+                _missed in gaps,
+                _not_there in gaps,
             )
-    return worst
+            worst = Weakest(words, condition)
+    return worst if worst.condition or not too_few else Weakest(_TOO_FEW)
+
+
+def _weak_words(
+    condition: tuple[str, str],
+    images: int,
+    here: Score,
+    others: Score,
+    misses: bool,
+    draws: bool,
+) -> str:
+    key, value = condition
+    where, tests = f"where {key} is {value}", f"in {images} test images"
+    said: list[str] = []
+    if misses:
+        said.append(
+            f"The model misses most {where}: it found {here.matched} of {here.truth} "
+            f"objects {tests}, against {others.matched} of {others.truth} in the others."
+        )
+    if draws:
+        said.append(
+            f"{'It also' if misses else 'The model'} draws most objects that are not "
+            f"there {'under that condition' if misses else where}: {here.extra} of the "
+            f"{here.matched + here.extra} it drew {tests}, against {others.extra} of "
+            f"{others.matched + others.extra} in the others."
+        )
+    off = _counts_off(here, others)
+    said.append(
+        f"Its counts come out too {'low' if off < 0 else 'high'} there, which can look "
+        "like a real difference."
+        if off
+        else "A difference in counts there can come from the model."
+    )
+    return " ".join(said)
+
+
+def _counts_off(here: Score, others: Score) -> int:
+    """Whether counts come out too low (-1) or too high (1) compared with the others; 0
+    when the test images do not show it: what is missed and what is drawn, but not
+    there, make up for each other."""
+    missed, extra = here.truth - here.matched, here.extra
+    if binomtest(extra, missed + extra).pvalue >= 0.05:
+        return 0
+    ratio, usual = ((s.matched + s.extra) / max(s.truth, 1) for s in (here, others))
+    off = 1 if extra > missed else -1
+    return off if (ratio - usual) * off > 0 else 0

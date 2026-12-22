@@ -5,9 +5,14 @@ import shlex
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from omero_annotate_ai.cli import _build_parser, parse_set
+from omero_annotate_ai.core.annotation_config import (
+    OWN_EXTENSION,
+    AnnotationConfig,
+)
 from omero_annotate_ai.processing.model_record import (
     ModelInfo,
     Weakest,
@@ -15,6 +20,7 @@ from omero_annotate_ai.processing.model_record import (
     file_sha256,
     outdated,
     weakest_condition,
+    weakest_kept,
 )
 from omero_annotate_ai.processing.scoring import Score
 from omero_annotate_ai.processing.training_functions import export_training_set
@@ -234,8 +240,9 @@ class TestWeakestCondition:
         )
         weakest = weakest_condition(info)
         assert weakest.words == (
-            "Fewest found where drug is 10 µM: 12 of 20 in 2 test images, against "
-            "70 of 71 in the others."
+            "The model misses most where drug is 10 µM: it found 12 of 20 objects in 2 "
+            "test images, against 70 of 71 in the others. Its counts come out too low "
+            "there, which can look like a real difference."
         )
         assert weakest.condition == ("drug", "10 µM")
 
@@ -261,6 +268,68 @@ class TestWeakestCondition:
             *[({"drug": "B"}, Score(20, 18, 0))] * 2,
         )
         assert weakest_condition(info) == Weakest()
+
+    def test_drawn_but_not_there_counts_too_high(self):
+        info = tested_on(
+            *[({"drug": "none"}, Score(30, 29, 1))] * 2,
+            *[({"drug": "B"}, Score(30, 29, 14))] * 2,
+        )
+        weakest = weakest_condition(info)
+        assert weakest.condition == ("drug", "B")
+        assert weakest.words == (
+            "The model draws most objects that are not there where drug is B: 28 of "
+            "the 86 it drew in 2 test images, against 2 of 60 in the others. Its counts "
+            "come out too high there, which can look like a real difference."
+        )
+
+    def test_no_direction_when_the_errors_make_up_for_each_other(self):
+        info = tested_on(
+            *[({"drug": "none"}, Score(30, 30, 0))] * 2,
+            *[({"drug": "B"}, Score(30, 18, 12))] * 2,
+        )
+        words = weakest_condition(info).words
+        assert "misses most where drug is B" in words
+        assert "It also draws most objects that are not there" in words
+        assert words.endswith("A difference in counts there can come from the model.")
+        assert "too low" not in words and "too high" not in words
+
+    def test_one_odd_image_does_not_make_a_condition(self):
+        """Its objects go wrong together, so they count for less than their number."""
+        fine = [({"drug": "none"}, Score(40, 39, 0))] * 3
+        odd = [Score(40, 15, 0), Score(40, 39, 0), Score(40, 39, 0)]
+        info = tested_on(*fine, *[({"drug": "B"}, s) for s in odd])
+        weakest = weakest_condition(info)
+        assert weakest.condition is None
+        assert weakest.words.startswith("Too few test images to tell")
+
+    def test_chance_alone_is_hardly_ever_reported(self):
+        """The model does as well everywhere; its images differ as real ones do."""
+        rng = np.random.default_rng(1)
+
+        def image(drug, found=0.9):
+            right = rng.binomial(40, rng.beta(found * 35, (1 - found) * 35))
+            return {"drug": drug}, Score(40, int(right), int(rng.binomial(4, 0.5)))
+
+        def named(**found):
+            tests = [image(d, found.get(d, 0.9)) for d in "ABC" for _ in range(4)]
+            return weakest_condition(tested_on(*tests)).condition
+
+        assert sum(named() is not None for _ in range(200)) <= 10
+        assert sum(named(B=0.55) == ("drug", "B") for _ in range(50)) >= 45
+
+    def test_what_a_set_keeps_of_it(self, tmp_path):
+        ts, _ = described(tmp_path)
+        config = ts.config
+        assert weakest_kept(config) == Weakest()
+        kept = Weakest("Misses most in B.", ("drug", "B"))
+        config.extensions[OWN_EXTENSION] = {"run": {"weakest": asdict(kept)}}
+        again = AnnotationConfig.from_yaml(config.to_yaml())
+        assert weakest_kept(again) == kept
+        rows = ts.rows[:1]
+        rows[0].well_metadata = {"drug": "A"}
+        assert not kept.concerns(rows)
+        rows[0].well_metadata = {"drug": "B"}
+        assert kept.concerns(rows) and not Weakest("Too few").concerns(rows)
 
     def test_many_conditions_make_one_gap_more_likely_by_chance(self):
         def info(others: int):
