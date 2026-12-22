@@ -415,6 +415,8 @@ def marked(ts: TrainingSet) -> list[str]:
 
 def _marks(ts: TrainingSet) -> dict[str, list[str]]:
     """Per marked image its outlines (their digest) and the time of the mark."""
+    if is_planned(ts):  # on OMERO it has no folder yet
+        return {}
     try:
         kept = json.loads(_marks_path(ts).read_text(encoding="utf-8"))
     except (OSError, ValueError):

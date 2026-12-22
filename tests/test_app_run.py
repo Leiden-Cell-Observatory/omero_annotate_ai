@@ -637,8 +637,9 @@ class TestRunPage:
         assert page.run.text() == "Run on 7 images"
         assert len(list(lab.ts.home.glob("local/*"))) == 1  # nothing made yet
 
-    def test_a_whole_run(self, qtbot, window, lab):
-        lab = lab(values={7: 99})
+    @pytest.mark.parametrize("storage", ["local", "omero"])
+    def test_a_whole_run(self, qtbot, window, lab, storage):
+        lab = lab(storage, values={7: 99})
         page = ready(qtbot, window, lab.ts)
         page.run.click()
         assert window.job is not None and window.job_line.isHidden()
