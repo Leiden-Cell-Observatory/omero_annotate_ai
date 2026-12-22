@@ -411,7 +411,7 @@ class MainWindow(QMainWindow):
 
     def offer_interrupted(self) -> None:
         """After a start: offer to go on with a run on all images that was cut off."""
-        from .run_page import forget_interrupted, interrupted
+        from .run_job import forget_interrupted, interrupted
 
         found = interrupted()
         if found is None:

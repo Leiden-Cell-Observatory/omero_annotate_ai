@@ -18,7 +18,7 @@ pytest.importorskip("appose")
 from qtpy.QtTest import QTest  # noqa: E402
 from qtpy.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
 
-from omero_annotate_ai.app import envs, models, run_page  # noqa: E402
+from omero_annotate_ai.app import envs, models, run_job  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.background import Awake  # noqa: E402
 from omero_annotate_ai.app.explore_page import ExplorePage  # noqa: E402
@@ -67,7 +67,7 @@ def somebody(tmp_path, monkeypatch, qapp):
     monkeypatch.setattr(envs, "processor_only", lambda model: False)
     monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
     monkeypatch.setattr(Awake, "command", lambda self: ["true"])
-    monkeypatch.setattr(run_page, "QUIET", 0.0)
+    monkeypatch.setattr(run_job, "QUIET", 0.0)
     identify = dict.fromkeys(app_lab.MODELS, app_lab.IDENTIFY)
     monkeypatch.setattr(models, "IDENTIFY", identify)
     close = QMessageBox.StandardButton.Close

@@ -75,8 +75,8 @@ A Qt window around napari's canvas, without the napari viewer. Modules marked \*
 | *Explore*: the page and its two walls | `explore_page.py`, `explore_images.py`, `explore_objects.py`, `explore_wall.py` (what the walls share) |
 | *Explore*: filters, unusual images; measures of objects; reading | `explore_data.py`\*; `population.py`\*; `explore_cache.py`\*, `explore_reader.py` |
 | *Train a model*: the page, its steps, the process, the mistakes shown | `train_page.py`, `training.py`\*, `jobs.py`, `mistakes.py` |
-| *Run on all images*: the page, its steps, checking many at once | `run_page.py`, `run_model.py`\*, `glance.py` |
-| Work that goes on while other pages are shown | `background.py`; its users are `run_page.py`, `save_cellprofiler.py`, `publish.py` |
+| *Run on all images*: the page; what a run does; when each step happens; checking many at once | `run_page.py`; `run_model.py`\*; `run_job.py`; `glance.py` |
+| Work that goes on while other pages are shown | `background.py`; its users are `run_job.py`, `save_cellprofiler.py`, `publish.py` |
 | *For publication*, *Save for CellProfiler* | `publish.py`, `save_cellprofiler.py` |
 
 What holds everywhere in it:
