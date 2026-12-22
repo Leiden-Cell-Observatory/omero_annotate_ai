@@ -66,7 +66,7 @@ A Qt window around napari's canvas, without the napari viewer. Modules marked \*
 | *New set*: the dialog, its sample image, which images it picks | `new_set.py`, `sample.py`, `pick.py` |
 | The overview of a set, per condition and per person | `overview.py` |
 | Annotating: accept, skip, leave | `annotate_page.py`; `annotate_view.py` for its parts and the table of keys |
-| What the mouse, tools and models do to an image | `outlining.py`; `objects.py`\* for the objects and undo; `canvas.py` for drawing them |
+| What the mouse, tools and models do to an image | `outlining.py`; `objects.py`\* for the objects and undo (a model's objects are looked up on a worker, `Proposal`); `canvas.py` for drawing them |
 | Which image comes next, saving, uploading | `loop.py` |
 | Panels of the annotate screen | `model_choice.py` (the proposing model), `rule.py` (what counts as an object), `history_panel.py`, `places.py` (places to look at again) |
 | Suggested objects; outlines that contradict each other | `similar.py`\*; `second_look.py`\* |

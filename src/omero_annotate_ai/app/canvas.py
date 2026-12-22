@@ -825,9 +825,12 @@ def _update(shown: np.ndarray, labels: np.ndarray) -> Box | None:
     top = left = bottom = right = -1
     rows = max(1, _STRIP // labels.shape[1])
     for start in range(0, labels.shape[0], rows):
-        strip = labels[start : start + rows]
-        new, old = strip.astype(np.uint16), shown[start : start + rows]
-        if strip.max() > 0xFFFF:
+        strip, old = labels[start : start + rows], shown[start : start + rows]
+        largest = strip.max()
+        if not largest and not old.any():  # a new image: nothing to convert
+            continue
+        new = strip.astype(np.uint16)
+        if largest > 0xFFFF:
             new[(new == 0) & (strip != 0)] = 1
         different = new != old
         if not different.any():

@@ -27,7 +27,7 @@ from .labels import on_button
 from .loop import Shown
 from .model_choice import ModelChoice, ModelPanel, keep, recall, remember, remembered
 from .models import DEFAULT_SAM, PARAMS, Prompt
-from .objects import Objects, one_object
+from .objects import Objects, Proposal, one_object
 from .places import WHY, Places
 from .rule import RulePanel
 from .second_look import Place
@@ -495,12 +495,12 @@ class Outlining(AnnotateView):
     def keep_suggested(self) -> None:
         """Keep every object that is suggested; one undo takes them back."""
         if self.image is not None and self._waiting:
-            self._add_proposal(self._waiting_labels(), self.asking.made_with)
+            self._add_proposal(Proposal(self._waiting_labels()), self.asking.made_with)
 
-    def _add_proposal(self, labels: np.ndarray, words: str) -> int:
+    def _add_proposal(self, proposal: Proposal, words: str) -> int:
         """Add objects of a model; how many there were."""
         before = set(self.objects.sizes)
-        n = self.objects.add_proposal(labels)
+        n = self.objects.add_proposal(proposal)
         self._made_by(words, set(self.objects.sizes) - before)
         self._drop_outline()
         self._changed()
@@ -592,11 +592,11 @@ class Outlining(AnnotateView):
         self._proposing = True
         self._say("")
 
-        def find() -> tuple[np.ndarray, str]:
+        def find() -> tuple[Proposal, str]:
             labels = models.propose(choice.model, image.pixels, choice.params)
-            return labels, models.made_with(choice.model, choice.all_params)
+            return Proposal(labels), models.made_with(choice.model, choice.all_params)
 
-        def done(found: tuple[np.ndarray, str]) -> None:
+        def done(found: tuple[Proposal, str]) -> None:
             self._proposing = False
             if not self._add_proposal(*found):
                 self._say(f"{choice.name} found nothing that is not outlined already")

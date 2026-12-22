@@ -11,12 +11,14 @@ from omero_annotate_ai.bundle import (
     atomic_write,
     bundles_of,
     collect_masks,
+    file_digest,
     fresh_scratch,
     home_dir,
     local_bundle,
     mask_path,
     new_local_id,
     omero_bundle,
+    pixel_digest,
     read_made_with,
     read_pixel_size,
     read_tiff,
@@ -153,6 +155,17 @@ class TestMask:
         write_mask(tmp_path / "a.tif", labels, made_with)
         assert read_made_with(tmp_path / "a.tif") == made_with
         assert np.array_equal(tifffile.imread(tmp_path / "a.tif"), labels)
+
+    def test_a_large_mask_is_written_in_few_strips_and_keeps_its_digest(self, tmp_path):
+        """The app waits for it: with tifffile's own strips it took twice as long."""
+        labels = np.zeros((2000, 3000), np.uint32)
+        labels[100:900, 50:2500] = 70_000
+        write_mask(tmp_path / "a.tif", labels)
+        with tifffile.TiffFile(tmp_path / "a.tif") as tif:
+            page = tif.pages.first
+            assert page.compression == tifffile.COMPRESSION.ADOBE_DEFLATE
+            assert len(page.dataoffsets) <= 40
+        assert file_digest(tmp_path / "a.tif") == pixel_digest(labels)
 
     def test_a_mask_of_another_program_says_nothing(self, tmp_path):
         tifffile.imwrite(tmp_path / "a.tif", np.zeros((3, 4)), metadata=None)

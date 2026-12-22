@@ -262,7 +262,8 @@ class AnnotatePage(Outlining):
     def _save(self) -> None:
         image, objects = self.image, self.objects
         assert image is not None
-        key, labels = image.annotation_id, objects.labels.copy()
+        # Not copied: nobody draws on these objects after they are accepted.
+        key, labels = image.annotation_id, objects.labels
         made = self._made.get(key, {})
         texts = [text for i in made if i in objects.sizes for text in made[i]]
         models = dict.fromkeys(t for text in texts for t in text.split("; "))
