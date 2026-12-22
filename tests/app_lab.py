@@ -215,7 +215,7 @@ class Person:
 
     def __init__(self, home: Path, models: ModelWorkers | None = None) -> None:
         self.models = models or stand_in_models()
-        self.viewer = napari.Viewer(show=False)
+        self.viewer = napari.Viewer(show=False, show_welcome_screen=False)
         self.panel = Panel(self.viewer, home=home, models=self.models)
         dock(self.panel, self.viewer)
         self.window = self.viewer.window._qt_window

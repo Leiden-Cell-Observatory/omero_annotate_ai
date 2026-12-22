@@ -21,9 +21,11 @@ from napari.utils.theme import get_theme
 from qtpy.QtCore import QEvent, QObject, Qt, QTimer
 from qtpy.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -145,7 +147,8 @@ class Panel(QWidget):
 
         self.name = NameLabel("")
         self.account = AccountButton(self)
-        layout = QVBoxLayout(self)
+        steps = QWidget()
+        layout = QVBoxLayout(steps)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         layout.addWidget(self.account, 0, Qt.AlignmentFlag.AlignRight)
@@ -179,9 +182,19 @@ class Panel(QWidget):
         policy.setRetainSizeWhenHidden(True)  # or the buttons move when it comes
         self.message.setSizePolicy(policy)
         self.job_line = JobLine()
-        layout.addWidget(self.job_line)
-        layout.addWidget(self.message)
-        self.setMinimumWidth(WIDTH)
+        room = QScrollArea()  # or a low window would grow with what is in the panel
+        room.setFrameShape(QFrame.Shape.NoFrame)
+        room.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        room.setWidgetResizable(True)
+        room.setWidget(steps)
+        everything = QVBoxLayout(self)
+        everything.setContentsMargins(0, 0, 0, 0)
+        everything.addWidget(room, 1)
+        everything.addWidget(self.job_line)
+        everything.addWidget(self.message)
+        bar = room.verticalScrollBar()
+        assert bar is not None
+        self.setMinimumWidth(WIDTH + bar.sizeHint().width())
         self._look = QTimer(self)
         self._look.setInterval(LOOK_MS)
         self._look.timeout.connect(self._say_if_slow)

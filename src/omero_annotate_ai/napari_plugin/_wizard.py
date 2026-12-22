@@ -332,6 +332,7 @@ class ContainerBrowser(QWidget):
         for label, cid in shown:
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, cid)
+            item.setToolTip(label)
             self.list.addItem(item)
             item.setSelected(cid in picks)
         self._quiet = False

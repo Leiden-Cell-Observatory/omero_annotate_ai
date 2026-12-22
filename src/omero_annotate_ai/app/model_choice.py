@@ -118,7 +118,7 @@ class ModelPanel(QFrame):
         head.addWidget(self.model, 1)
         head.addWidget(defaults_button)
         column = QVBoxLayout(self)
-        column.setContentsMargins(12, 12, 12, 12)
+        column.setContentsMargins(0, 4, 0, 4)
         column.setSpacing(10)
         column.addLayout(head)
         column.addWidget(self._rows)
@@ -162,7 +162,7 @@ class ModelPanel(QFrame):
         spin.setRange(low, high)
         spin.setValue(float(value))
         if key in AUTOMATIC:
-            spin.setSpecialValueText("automatic")
+            spin.setSpecialValueText("auto")
         self._read[key] = spin.value
         return spin
 

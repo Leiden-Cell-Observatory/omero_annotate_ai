@@ -57,6 +57,7 @@ class LabelStep(Step):
         self._finding = False
         self._warned = ""  # what Save asked about, before it does it anyway
         self._start = np.zeros((1, 1), np.uint32)  # the labels as they were shown
+        self._one = bool(back) and ids is not None and len(ids) == 1
         self._picked = False  # the user clicked on the label that is selected
         self._last = ""  # the image saved last
         self._told = ""  # what the note says about micro-SAM
@@ -117,7 +118,7 @@ class LabelStep(Step):
         self.skip = parts.button("Skip", self.skip_image)
         self.exclude = parts.button("Exclude", self.exclude_image)
         self.exclude.setToolTip("Leave this image out: nothing in it can be labelled")
-        one = self._back and self._ids is not None and len(self._ids) == 1
+        one = self._one
         self.save_button = parts.button(
             "Save and go back" if one else "Save and next", self.save
         )
@@ -128,7 +129,6 @@ class LabelStep(Step):
         for button in self._moves:
             buttons.addWidget(button)
             button.setVisible(not one)
-        self.list.setVisible(not one)
         column = self.column
         column.addWidget(self.hint)
         column.addLayout(tools)
@@ -139,7 +139,9 @@ class LabelStep(Step):
             column.addWidget(self.model_panel)
             self._name_model()
         self.progress = plain(role="muted")
-        column.addWidget(self.list, 1)
+        column.addWidget(self.list, 100)
+        column.addStretch(1)
+        self.list.setVisible(not one)
         column.addWidget(self.progress)
         column.addWidget(self.note)
         column.addWidget(self.next_step)
@@ -466,6 +468,8 @@ class LabelStep(Step):
     def _toggle_settings(self) -> None:
         if self.model_panel is not None:
             self.model_panel.setVisible(self.settings.isChecked())
+            # In a low window there is no room for both.
+            self.list.setVisible(not self.settings.isChecked() and not self._one)
 
     def find_objects(self) -> None:
         """Let the chosen model label what has no label yet."""

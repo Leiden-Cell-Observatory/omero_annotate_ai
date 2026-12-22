@@ -263,7 +263,7 @@ class NewSet(QWidget):
         self._counts_changed = self._projection_chosen = False
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
-        self.browser = ContainerBrowser(self._run)
+        self.browser = ContainerBrowser(self._run, wide=True)
         self.browser.picked.connect(self._picked)
         self.browser.list.setMinimumHeight(100)
         self.channel = combo()

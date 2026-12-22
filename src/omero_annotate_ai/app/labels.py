@@ -8,7 +8,7 @@ from typing import Any
 
 from qtpy.QtCore import QSize, Qt
 from qtpy.QtGui import QPainter
-from qtpy.QtWidgets import QLabel
+from qtpy.QtWidgets import QLabel, QSizePolicy
 
 MAX_WIDTH = 420
 """A longer name asks for no more room than this; it gets more if there is some."""
@@ -70,12 +70,40 @@ def plain(text: str = "", role: str = "") -> QLabel:
     return label
 
 
+class _Wrapped(QLabel):
+    """As high as its text needs: in a low window a layout would cut lines off."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setMinimumWidth(1)
+        policy = self.sizePolicy()
+        policy.setVerticalPolicy(QSizePolicy.Policy.Maximum)
+        self.setSizePolicy(policy)
+
+    def _fit(self) -> None:
+        if self.text() and self.width() < 100:  # not laid out yet
+            return
+        height = self.heightForWidth(self.width()) if self.text() else 0
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        self._fit()
+
+    def resizeEvent(self, event: Any) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit()
+
+
 def wrapped(text: str = "", role: str = "") -> QLabel:
     """A sentence that may hold such a name; one without a space in it does not widen
     the window."""
-    label = plain(text, role)
-    label.setWordWrap(True)
-    label.setMinimumWidth(1)
+    label = _Wrapped()
+    label.setProperty("role", role)
+    label.setText(text)
     return label
 
 
