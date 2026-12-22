@@ -856,7 +856,7 @@ class TestDock:
         history = sc.SimpleOMEROConnection()._get_connections_file()
         gateway_class = MagicMock()
         gateway_class.return_value = _fake_gateway()
-        monkeypatch.setattr(sc, "BlitzGateway", gateway_class)
+        monkeypatch.setattr(sc, "CheckedGateway", gateway_class)
         widget.host.setText("omero.example.org")
         widget.user.setText("someone")
         widget.password.setText("secret")

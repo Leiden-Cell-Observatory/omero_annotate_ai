@@ -257,7 +257,7 @@ class TestConnectGatewayArgs:
         from unittest.mock import MagicMock
 
         gw_cls = MagicMock()
-        monkeypatch.setattr(sc, "BlitzGateway", gw_cls)
+        monkeypatch.setattr(sc, "CheckedGateway", gw_cls)
         return gw_cls
 
     @pytest.mark.parametrize(
@@ -475,6 +475,21 @@ class TestSavedLogins:
         if os.name == "posix":  # Windows: the profile folder's ACL keeps it private
             assert path.stat().st_mode & 0o777 == 0o600
         assert b"s3cret-pw" not in path.read_bytes()
+
+    @pytest.mark.skipif(os.name != "posix", reason="Windows keeps profiles private")
+    def test_nobody_else_can_read_or_prepare_the_file(self, tmp_path, monkeypatch):
+        from omero_annotate_ai.omero import tokens
+
+        folder = tmp_path / "shared"
+        folder.mkdir(mode=0o777)
+        folder.chmod(0o777)
+        planted = folder / "tokens.tmp"
+        planted.touch()
+        planted.chmod(0o666)
+        monkeypatch.setattr(tokens, "tokens_file", lambda: folder / "tokens.json")
+        tokens.save_login(_TokenConn(), "omero.example.org", None)
+        assert (folder / "tokens.json").stat().st_mode & 0o777 == 0o600
+        assert folder.stat().st_mode & 0o777 == 0o700
 
     def test_without_remember_nothing_is_saved(self, manager, monkeypatch):
         from omero_annotate_ai.omero.tokens import saved_logins

@@ -24,6 +24,7 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..omero import certificates
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection, is_url_host
 from .window import sentence
 
@@ -66,7 +67,6 @@ class LoginDialog(QDialog):
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.password.returnPressed.connect(self.log_in)
         self.remember = QCheckBox("Stay logged in on this computer")
-        self.remember.setChecked(True)
         self.remember.setToolTip(
             "Saves an OMERO session token, never the password. It ends after a week "
             "without use."
@@ -75,6 +75,11 @@ class LoginDialog(QDialog):
         self.error.setProperty("role", "error")
         self.error.setWordWrap(True)
         self.error.hide()
+
+        self.accept_new = QPushButton("Accept the new certificate")
+        self.accept_new.clicked.connect(self._accept_certificate)
+        self.accept_new.hide()
+        self._changed: certificates.CertificateChanged | None = None
 
         form = QFormLayout()
         form.addRow("Server", self.server)
@@ -99,6 +104,7 @@ class LoginDialog(QDialog):
         layout.setSpacing(12)
         layout.addLayout(form)
         layout.addWidget(self.error)
+        layout.addWidget(self.accept_new)
         layout.addLayout(buttons)
 
         self._fill_servers(host, user)
@@ -175,18 +181,28 @@ class LoginDialog(QDialog):
         def done(result: tuple[Any, str]) -> None:
             conn, username = result
             self.window_.set_connection(conn, server_label(host, port, username))
-            self.window_.say("")
+            self.window_.say(certificates.note(host, port))
             self.connected.emit()
             self.accept()
 
         def failed(exc: BaseException) -> None:
             self.button.setEnabled(True)
             self._show_error(sentence(exc, "log in")[0])
+            if isinstance(exc, certificates.CertificateChanged):
+                self._changed = exc
+                self.accept_new.show()
             self.password.setFocus()
 
         self.button.setEnabled(False)
         self.error.hide()
+        self.accept_new.hide()
         self.window_.io.run(connect, done, failed)
+
+    def _accept_certificate(self) -> None:
+        if self._changed is not None:
+            certificates.trust(self._changed)
+        self.accept_new.hide()
+        self._show_error("The new certificate is accepted. Log in again.")
 
     def _show_error(self, text: str) -> None:
         self.error.setText(text)

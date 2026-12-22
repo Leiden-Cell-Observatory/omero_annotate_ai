@@ -58,7 +58,7 @@ a new file per feature.
 | `annotators.py` / `presegment.py` | `test_annotators.py` / `test_presegment*.py` |
 | `sources/` | `test_image_sources.py` |
 | `provenance.py` / `schema_export.py` | `test_provenance.py` / `test_schema_export.py` |
-| `omero/` | `test_omero_functions.py`, `test_simple_connection.py` |
+| `omero/` | `test_omero_functions.py`, `test_simple_connection.py`, `test_certificates.py` |
 | `processing/` | `test_training_functions.py`, `test_training_layout.py`, `test_normalization.py` |
 | `processing/cellprofiler.py` | `test_cellprofiler.py` |
 | `processing/scoring.py` / `processing/model_record.py` | `test_scoring.py` / `test_model_record.py` |
