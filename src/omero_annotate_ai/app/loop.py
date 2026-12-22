@@ -64,6 +64,10 @@ ones are handed back at once: a colleague can take them."""
 KEEP_BYTES = 512 * 2**20
 """Saved images kept in memory to go back to; older ones are read from the folder."""
 
+KEEP_READ = 10
+"""Saved images of which the disk keeps what micro-SAM read, at least 14 MB each; older
+ones are read again when they are clicked on."""
+
 
 @dataclass(frozen=True, slots=True)
 class Shown:
@@ -512,6 +516,8 @@ class AnnotateLoop(QObject):
             batch_size=1, review=self._review, ids=self._ids
         )
         self._embeddings = session.scratch
+        for left in self._embeddings.parent.glob("s*-revise/*.zarr"):  # after a crash
+            shutil.rmtree(left, ignore_errors=True)
         self._session = session  # last: close() may come at any moment
 
     def _on_started(self, _: None) -> None:
@@ -737,8 +743,9 @@ class AnnotateLoop(QObject):
         )
 
     def _forget_old(self) -> None:
-        """Keep the newest saved images in memory, up to ``KEEP_BYTES``."""
-        room = KEEP_BYTES
+        """Keep the newest saved images in memory, up to ``KEEP_BYTES``, and what
+        micro-SAM read of the last ``KEEP_READ`` on disk."""
+        room, read, old = KEEP_BYTES, KEEP_READ, []
         for image in reversed(list(self._images.values())):
             if image.pixels is None or image.state in ("open", "skipped"):
                 continue
@@ -747,17 +754,21 @@ class AnnotateLoop(QObject):
             pending = image.id in self._jobs or (
                 self._saving is not None and self._saving.image is image
             )
-            if room >= 0 or pending or image is self._at or image.state != "accepted":
+            read -= 1
+            if pending or image is self._at or image.state != "accepted":
                 continue
             if image.draft is not None:
                 continue
-            image.pixels, image.labels, image.context = None, None, {}
-            old = image.embedding
-            self._io.run(
-                lambda p=old: shutil.rmtree(p, ignore_errors=True),
-                lambda _: None,
-                lambda _: None,
-            )
+            if room < 0:
+                image.pixels, image.labels, image.context = None, None, {}
+            if room < 0 or read < 0:
+                old.append(image.embedding)
+
+        def remove() -> None:
+            for path in old:
+                shutil.rmtree(path, ignore_errors=True)
+
+        self._io.run(remove, lambda _: None, lambda _: None)
 
     # --- the end ----------------------------------------------------------------------
 
