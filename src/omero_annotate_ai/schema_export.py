@@ -122,35 +122,32 @@ def _parameter(value: str) -> float | str:
 
 
 def presegment_tools(rows: Sequence[Row]) -> list[bas.Tool]:
-    """One tool per distinct ``Row.segmented_with``: the model that proposed masks.
+    """One tool per distinct model in ``Row.segmented_with`` (``; `` between them).
 
     The text is ``"<software>:<model> key=value ..."`` as napari-multi-segmenter's
-    ``describe()`` writes it; numbers become floats.
+    ``describe()`` writes it; numbers become floats. The app adds ``version`` (of the
+    software) and ``weights`` (the first digits of the weights file's SHA-256, the
+    model's version here).
     """
-    tools: list[bas.Tool] = []
-    seen: set[str] = set()
-    for row in rows:
-        text = row.segmented_with
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        head, *pairs = text.split()
-        name, _, model = head.partition(":")
-        parameters = {
-            key: _parameter(value)
-            for key, _, value in (pair.partition("=") for pair in pairs)
+    texts = [text for r in rows for text in (r.segmented_with or "").split("; ")]
+    return [_presegment_tool(text) for text in dict.fromkeys(filter(None, texts))]
+
+
+def _presegment_tool(text: str) -> bas.Tool:
+    head, *pairs = text.split()
+    name, _, model = head.partition(":")
+    values = {key: value for key, _, value in (p.partition("=") for p in pairs)}
+    version, weights = values.pop("version", None), values.pop("weights", None)
+    parameters = {key: _parameter(value) for key, value in values.items()}
+    return bas.Tool.model_validate(
+        {
+            "name": name,
+            "version": version,
+            "mode": "interactive" if name == "microsam" else "automatic",
+            "model": {"name": model, "version": weights} if model else None,
+            "parameters": parameters or None,
         }
-        tools.append(
-            bas.Tool.model_validate(
-                {
-                    "name": name,
-                    "mode": "automatic",
-                    "model": {"name": model} if model else None,
-                    "parameters": parameters or None,
-                }
-            )
-        )
-    return tools
+    )
 
 
 def _filters(well_filters: dict[str, list[str]] | None) -> list[dict[str, Any]]:

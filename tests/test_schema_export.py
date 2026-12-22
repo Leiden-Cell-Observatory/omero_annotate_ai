@@ -302,6 +302,18 @@ class TestSchemaDocuments:
         ]
         assert tools[0].parameters == {"prob_thresh": 0.5, "pmin": 1.0}
 
+    def test_presegment_tools_say_exactly_which_model(self):
+        cellpose = "cellpose4:cpsam_v2 diameter=30 version=4.2.1.1 weights=01234567"
+        rows = self._rows(f"{cellpose}; microsam:hvit_t_cells version=2.0.2", cellpose)
+        first, clicks = presegment_tools(rows)
+        assert (first.version, first.model.version) == ("4.2.1.1", "01234567")
+        assert first.parameters == {"diameter": 30.0}
+        assert (clicks.name, clicks.mode, clicks.version) == (
+            "microsam",
+            "interactive",
+            "2.0.2",
+        )
+
     def test_annotation_set_becomes_semi_automatic_with_proposals(self):
         config = create_default_config()
         config.methodology.method = "manual"

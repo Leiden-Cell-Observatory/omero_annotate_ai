@@ -30,6 +30,7 @@ from typing import Any
 import numpy as np
 
 from ..errors import OmeroAnnotateAIError
+from ..processing.model_record import file_sha256
 from . import envs
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,9 @@ PARAMS: dict[str, dict[str, Any]] = {
 }
 
 
+IDENTITY = ("version", "weights", "device", "dtype")
+
+
 def defaults(model: str) -> dict[str, Any]:
     """The default value of each parameter of a proposal model."""
     return {k: "" if isinstance(v, str) else v[0] for k, v in PARAMS[model].items()}
@@ -81,7 +85,8 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
     """``"<model>:<what> key=value ..."``, as ``Row.segmented_with`` stores it.
 
     ``<what>`` is the own model's file name, else the variant; the other parameters
-    follow in the order of ``PARAMS[model]``.
+    follow in the order of ``PARAMS[model]``, then what :meth:`ModelWorkers.made_with`
+    knows of the model.
     """
     own = str(params.get("own_model") or "")
     what = Path(own).name if own else str(params.get("variant") or "pretrained")
@@ -89,7 +94,7 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
         f"{key}={params[key]:g}"
         if isinstance(params[key], float)
         else f"{key}={params[key]}"
-        for key in PARAMS.get(model, params)
+        for key in (*PARAMS.get(model, ()), *IDENTITY)
         if key not in ("variant", "own_model") and key in params
     ]
     return " ".join([f"{model}:{what}", *rest])
@@ -254,6 +259,43 @@ task.outputs["n"] = int(masks.max())
 }
 
 
+# What a loaded model is: its package's version, its weights file and its number type.
+IDENTIFY = {
+    "microsam": """
+import torch
+from importlib.metadata import version
+from micro_sam.v2.util import _get_registry_checkpoint, autocast_dtype
+task.outputs["version"] = version("micro_sam")
+task.outputs["weights"] = str(_get_registry_checkpoint(variant))
+task.outputs["dtype"] = str(autocast_dtype(device) or torch.float32)
+""",
+    "cellpose4": """
+from importlib.metadata import version
+model = get(variant, own_model)
+task.outputs["version"] = version("cellpose")
+task.outputs["weights"] = str(model.pretrained_model)
+task.outputs["dtype"] = str(model.net.dtype)
+""",
+    "cellpose3": """
+from importlib.metadata import version
+task.outputs["version"] = version("cellpose")
+task.outputs["weights"] = str(get(variant, own_model).pretrained_model)
+task.outputs["dtype"] = "float32"  # the only one it has
+""",
+    "stardist": """
+from importlib.metadata import version
+model = get(variant, own_model)
+files = [*model.logdir.glob("*.h5"), *model.logdir.glob("*.hdf5")]
+task.outputs["version"] = version("stardist")
+# The file StarDist itself takes: the newest one, of the best epoch if there is one.
+task.outputs["weights"] = str(
+    max(files, key=lambda f: ("best" in f.name, f.stat().st_mtime))
+)
+task.outputs["dtype"] = str(model.keras_model.compute_dtype)
+""",
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Scripts:
     """The worker scripts of one model family: ``load`` once, then the calls."""
@@ -350,6 +392,7 @@ class _Service:
         self.service = env.python().env(**worker_env(model)).start()
         self.loaded = False
         self.device = ""
+        self.identities: dict[tuple[str, str], dict[str, str]] = {}
 
     def run(self, script: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         from appose.service import TaskStatus
@@ -417,6 +460,34 @@ class ModelWorkers:
         (Apple) or ``cpu``; empty when it has not started."""
         service = self._services.get(model)
         return service.device if service is not None else ""
+
+    def made_with(self, model: str, params: Mapping[str, Any]) -> str:
+        """:func:`describe`, and exactly which model it was: ``version`` of its package,
+        ``weights`` (the first 8 digits of the file's SHA-256), ``device`` and ``dtype``.
+
+        For after the model outlined something; micro-SAM's model is the ``variant``.
+        What cannot be found out is left out: the outlines are there."""
+        service = self._services.get(model)
+        if service is None or not service.loaded:
+            return describe(model, params)
+        chosen = str(params.get("variant") or ""), str(params.get("own_model") or "")
+        if chosen not in service.identities:
+            known = {"device": service.device.partition(":")[0]}
+            try:
+                inputs = dict(zip(("variant", "own_model"), chosen, strict=True))
+                told = service.run(
+                    IDENTIFY[model], {**inputs, "device": service.device}
+                )
+                known = {
+                    "version": str(told["version"]),
+                    "weights": file_sha256(Path(told["weights"]))[:8],
+                    **known,
+                    "dtype": str(told["dtype"]).removeprefix("torch."),
+                }
+            except (_WorkerError, KeyError, OSError):
+                logger.warning("Could not tell which %s this is", model, exc_info=True)
+            service.identities[chosen] = known
+        return describe(model, {**params, **service.identities[chosen]})
 
     # --- micro-SAM ----------------------------------------------------------------
 

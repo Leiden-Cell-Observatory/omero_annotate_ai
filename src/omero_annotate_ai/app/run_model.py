@@ -51,7 +51,7 @@ from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs
-from .models import PARAMS, ModelError, ModelWorkers, defaults, describe
+from .models import PARAMS, ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
@@ -362,6 +362,8 @@ class Item:
     labels: np.ndarray | None = None
     n_objects: int = 0
     picture: bytes = b""
+    made_with: str | None = None
+    """The model that made the outlines, as ``Row.segmented_with`` stores it."""
     seconds: float = 0.0
     """To read and outline it, or only to outline it during a run."""
 
@@ -542,13 +544,7 @@ class Run:
         connection: call it again later."""
         if self._row(item.id).processed:  # asked twice, while the app closes
             return
-        self._commit(
-            item,
-            describe(
-                self.settings["family"],
-                {**self.settings["params"], "own_model": str(self._path)},
-            ),
-        )
+        self._commit(item, item.made_with)
 
     def give_back(self, item: Item, error: BaseException) -> None:
         """The model could not outline this image: leave it open."""
@@ -630,7 +626,7 @@ class Run:
         tried = self._tried.pop(item.id, None)
         if tried is not None:
             item.labels, item.n_objects = tried.labels, tried.n_objects
-            item.picture = tried.picture
+            item.picture, item.made_with = tried.picture, tried.made_with
             return
         for left in reversed(range(TRIES)):
             try:
@@ -649,6 +645,7 @@ def outline(
     started = time.perf_counter()
     params = {**settings["params"], "own_model": str(path)}
     item.outlined(workers.propose(settings["family"], item.pixels, params))
+    item.made_with = workers.made_with(settings["family"], params)
     item.seconds += time.perf_counter() - started
     return item
 
