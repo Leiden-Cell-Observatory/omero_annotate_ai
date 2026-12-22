@@ -589,7 +589,9 @@ class _Condition(QWidget):
         self.accepted.setMaximumHeight(90)
         self.remove = QPushButton("✕")
         self.remove.setToolTip("Remove this condition")
-        self.remove.setFixedWidth(28)
+        self.remove.setProperty("role", "link")  # in the app: less space around it
+        cross = self.remove.fontMetrics().horizontalAdvance("✕")
+        self.remove.setFixedWidth(max(28, cross + 14))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         left = QVBoxLayout()
