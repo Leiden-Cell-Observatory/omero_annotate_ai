@@ -69,6 +69,7 @@ Python, and picks the build that fits the graphics card, or none.
 
 **Fixed**
 
+- An image outlined to its edges, without any background, lost its first object in the ROIs.
 - Of two context channels with the same name only one was shown; the second is now `Fluo (2)`.
 - `localhost` and `localhost:6064` overwrote each other in the list of known servers.
 - Container pickers drop a late answer for a type or group that is no longer chosen, and the seed

@@ -215,6 +215,12 @@ class TestROICreation:
             assert shape.t == 0
             assert "micro_sam" in shape.label
 
+    def test_a_plane_without_background_keeps_its_first_object(self):
+        full = np.ones((20, 20), dtype=np.int32)
+        full[:, 10:] = 2
+        shapes = process_label_plane(full, z_slice=0, channel=0, timepoint=0)
+        assert len(shapes) == 2
+
     def test_process_label_plane_with_offset(self):
         """
         Tests processing a label plane with a patch offset.
