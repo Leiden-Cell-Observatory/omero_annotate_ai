@@ -33,10 +33,16 @@ from qtpy.QtWidgets import (
 )
 
 from ..errors import ConnectionFailed
-from ..processing.model_record import ModelInfo, outdated, weakest_condition
+from ..processing.model_record import (
+    ModelInfo,
+    Weakest,
+    outdated,
+    weakest_condition,
+    weakest_kept,
+)
 from ..rows import Row, checked_by_person, condition, unchecked
 from ..trainingset import TrainingSet, needs_omero
-from . import run_model, theme
+from . import run_model, theme, training
 from .account import AccountButton
 from .background import Background, duration, ready_at
 from .explore_cache import count_objects
@@ -326,8 +332,9 @@ class Plan:
     cover: Cover
     learned: set[str]
     tested: set[str]
-    weak_words: str = ""
-    weak: tuple[str, str] | None = None
+    weakest: Weakest = field(default_factory=Weakest)
+    verdict: str = ""
+    usable: bool = True
     old: str = ""
     tried: list[Item] = field(default_factory=list[Item])
     path: Path | None = None
@@ -383,10 +390,11 @@ def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
             )
     settings = target.config.own_extension()["run"]
     plan = Plan(target, info, settings, run_model.cover(target, source), set(), set())
+    plan.weakest = weakest_kept(target.config)
     if info is not None:
         plan.learned, plan.tested = run_model.used_by(info, target.rows)
-        weakest = weakest_condition(info)
-        plan.weak_words, plan.weak = weakest.words, weakest.condition
+        plan.weakest = weakest_condition(info)
+        plan.verdict, plan.usable = training.verdict(info)
         plan.old = outdated(info, source.units()) if source is not None else ""
     return plan
 
@@ -395,9 +403,12 @@ def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
 
 
 class RunPage(QWidget):
-    """See the module; ``ts`` is the first set or the one over all images."""
+    """See the module; ``ts`` is the first set or the one over all images, ``model``
+    the digest of the model to choose."""
 
-    def __init__(self, window: MainWindow, ts: Any, *, go_on: bool = False) -> None:
+    def __init__(
+        self, window: MainWindow, ts: Any, *, go_on: bool = False, model: str = ""
+    ) -> None:
         super().__init__()
         self.window_ = window
         self.ts: TrainingSet = ts
@@ -405,6 +416,7 @@ class RunPage(QWidget):
         self.plan: Plan | None = None
         self.job: RunJob | None = None
         self._go_on = go_on
+        self._wanted = model
         self._closed = False
         self._asked = 0  # answers about a model chosen earlier are dropped
 
@@ -422,6 +434,8 @@ class RunPage(QWidget):
         self.summary = QLabel("Reading the set")
         self.summary.setProperty("role", "title")
         self.progress = _bar()
+        self.progress.setAccessibleName("How far the run is")
+        self.progress.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.news = _words()
         self.model = QComboBox()
         self.model.setAccessibleName("Model")
@@ -439,6 +453,7 @@ class RunPage(QWidget):
         self.stop = _button("Stop", self.stop_run)
         self.check = _button("", self.check_all)
         self.one = _button("One by one", self.check_one_by_one)
+        self.correct = _button("", self.correct_marked)
         self.save = _button("Save for CellProfiler", self._save)
         self.over = _button("Overview", self._overview)
         self.again = _button("Try again", self._try)
@@ -450,6 +465,7 @@ class RunPage(QWidget):
             self.again,
             self.train,
             self.stop,
+            self.correct,
             self.check,
             self.one,
             self.save,
@@ -475,17 +491,22 @@ class RunPage(QWidget):
         self.sampled = _words()
 
         self.key = QComboBox()
-        self.key.setAccessibleName("Condition")
+        self.key.setAccessibleName("Compare the images by")
         self.key.currentIndexChanged.connect(lambda _: self._show())
         self.split = QWidget()
         split = QVBoxLayout(self.split)
         split.setContentsMargins(0, 8, 0, 0)
         split.setSpacing(12)
-        head = _heading("Conditions")
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        self.by = _strong("")
+        head.addWidget(self.by)
         head.addWidget(self.key)
         head.addStretch(1)
         self.conditions = _Table(stretch=(1, 1, 1, 1, 1, 1))
         split.addLayout(head)
+        self.weak = _words()  # right above the counts it is about
+        split.addWidget(self.weak)
         split.addWidget(self.conditions)
         self.failures = _words()
 
@@ -570,7 +591,12 @@ class RunPage(QWidget):
         self.model.clear()
         for info in models:
             made = clock(datetime.fromisoformat(info.created).astimezone())
-            self.model.addItem(f"{info.name}, trained {made}", info)
+            self.model.addItem(f"{info.name}, {_found_words(info)}, {made}", info)
+        # The one asked for, else the newest that can be used.
+        digests = [m.digest for m in models]
+        usable = [m.digest for m in models if training.verdict(m)[1]]
+        chosen = next((d for d in (self._wanted, *usable) if d in digests), None)
+        self.model.setCurrentIndex(0 if chosen is None else digests.index(chosen))
         self.model.blockSignals(False)
         self.model_name.setVisible(bool(models))
         self.model.setVisible(bool(models))
@@ -597,9 +623,16 @@ class RunPage(QWidget):
         self._asked += 1
         asked = self._asked
         self.summary.setText("Looking which images there are")
-        for widget in (self.run, self.again, self.pictures, self.first, self.check):
+        for widget in (
+            self.run,
+            self.again,
+            self.train,
+            self.pictures,
+            self.first,
+            self.check,
+        ):
             widget.hide()
-        self.score.setText(_score_words(info) if info is not None else "")
+        self.score.setText(training.sentence(info) if info is not None else "")
         self.cost.setText("")
 
         def planned(plan: Plan) -> None:
@@ -615,7 +648,7 @@ class RunPage(QWidget):
                 self.start_run()
             else:
                 self._count_objects(plan.target)
-            if self._focus_next:  # the Stop button had it
+            if self._focus_next:  # the progress bar had it
                 self._focus_next = False
                 (self.run if self.check.isHidden() else self.check).setFocus()
 
@@ -667,7 +700,7 @@ class RunPage(QWidget):
             plan.target.rows,
             plan.cover.for_model,
             plan.target.config.split.seed or 0,
-            plan.weak,
+            plan.weakest.condition,
         )
         rows = {r.annotation_id: r for r in plan.target.rows}
         done = {i.id for i in plan.tried}
@@ -688,7 +721,7 @@ class RunPage(QWidget):
             if not left:
                 plan.trying = False
                 self._show()
-                self.run.setFocus()
+                (self.run if plan.usable else self.train).setFocus()
                 return
             self.cost.setText(
                 f"Trying the model on {TRYING[len(keys) - len(left)]} of {len(keys)} "
@@ -786,7 +819,7 @@ class RunPage(QWidget):
             self._bind()
             self.window_._show_job()  # noqa: SLF001 - this page is about it
             self._show()
-            self.stop.setFocus()
+            self.progress.setFocus()  # not Stop: Space pressed once more would stop it
 
         def failed(error: BaseException) -> None:
             if not self._closed:
@@ -837,6 +870,8 @@ class RunPage(QWidget):
         self.stop.setEnabled(job is not None and not job.stopping)
         self.model.setEnabled(job is None and self.model.count() > 1)
         self.again.setVisible(False)
+        self.train.setVisible(planned and plan is not None and not plan.usable)
+        self.correct.hide()
         self.split.show()
         self.progress.setVisible(not planned)
         self.over.setVisible(not planned and job is None)
@@ -852,16 +887,29 @@ class RunPage(QWidget):
                 button.setVisible(may and not planned and bool(open_))
             self.run.setVisible(may and bool(left) and plan.info is not None)
             self.run.setEnabled(not plan.trying)
+            marked = run_model.marked(target) if may and not planned else []
+            self.correct.setText(f"Correct {count(len(marked), 'marked image')}")
+            self.correct.setVisible(bool(marked))
             if planned:
                 self._show_before(plan)
             else:
-                self._show_after(plan, rows, len(open_))
+                self._show_after(plan, rows, len(open_), len(marked))
             untried = left > len(self._failed_images)
-            self._make_primary(self.run if untried and may else self.check)
+            self._make_primary(
+                self.train
+                if planned and not plan.usable
+                else self.run
+                if untried and may and plan.usable
+                else self.check
+                if len(open_) > len(marked)
+                else self.correct
+            )
         if planned and plan is not None:
             self._show_cover(plan)
+            self.weak.say("")
         else:
             self._show_conditions(target)
+            self._show_weak(target, rows)
         self._show_first(target, planned)
         self._show_failures(rows, job)
 
@@ -875,9 +923,11 @@ class RunPage(QWidget):
         self.key.setCurrentIndex(max(self.key.findText(chosen), 0))
         self.key.blockSignals(False)
         self.key.setVisible(len(keys) > 1)
+        self.by.setText("By" if len(keys) > 1 else f"By {keys[0]}" if keys else "")
+        self.by.setVisible(bool(keys))
 
     def _make_primary(self, chosen: QWidget | None) -> None:
-        for button in (self.run, self.check, self.train):
+        for button in (self.run, self.correct, self.check, self.train):
             button.setProperty("primary", "true" if button is chosen else "false")
             button.style().unpolish(button)
             button.style().polish(button)
@@ -901,13 +951,20 @@ class RunPage(QWidget):
             f"{text}The outlines go into a new set, {plan.target.name}, so they never "
             "end up in the training data."
         )
-        self._show_warnings(plan)
+        self._show_warnings(plan, plan.weakest.words)
         self.run.setText(f"Run on {count(n, 'image')}")
         if not plan.trying:
             self._show_cost(plan)
 
-    def _show_warnings(self, plan: Plan) -> None:
-        said = [plan.weak_words, plan.old]
+    def _show_weak(self, target: TrainingSet, rows: Sequence[Row]) -> None:
+        """What the model does worse under one condition, for as long as nobody has
+        checked its outlines there: it can pass for an effect of the condition."""
+        weakest = weakest_kept(target.config)
+        concerns = weakest.concerns(unchecked(rows, target.config))
+        self.weak.say(weakest.words if concerns else "", muted=False)
+
+    def _show_warnings(self, plan: Plan, weak: str = "") -> None:
+        said = [plan.verdict, weak, plan.old]
         if plan.info is not None and not run_model.scored_with_settings(plan.info):
             said.append(
                 "The record of this model does not say which settings it was tested "
@@ -955,7 +1012,7 @@ class RunPage(QWidget):
                 else "Keep the computer awake."
             )
         )
-        self.summary.setText(f"{job.done} of {count(job.total, 'image')} done")
+        self.summary.setText(f"{job.done} of {count(job.total, 'image')} so far")
         self.progress.setMaximum(max(job.total, 1))
         self.progress.setValue(job.done)
         self.cost.setText(
@@ -966,12 +1023,20 @@ class RunPage(QWidget):
         if job.last:
             self._show_pictures(job.last, job.target)
 
-    def _show_after(self, plan: Plan, rows: Sequence[Row], open_: int) -> None:
+    def _show_after(
+        self, plan: Plan, rows: Sequence[Row], open_: int, marked: int
+    ) -> None:
         done = sum(r.processed for r in rows)
-        self.summary.setText(f"{done} of {count(len(rows), 'image')} done")
+        out = sum(r.excluded for r in rows)
+        self.summary.setText(
+            f"{done - out} of {count(len(rows), 'image')} outlined"
+            + (f", {out} left out by a person" if out else "")
+        )
         self.progress.setMaximum(max(len(rows), 1))
         self.progress.setValue(done)
         said = [self._trouble] if self._trouble else []
+        if marked:
+            said.append(f"{count(marked, 'image')} you marked still to correct.")
         if plan.target.read_only:
             said.append("You can look at these outlines, but not change this set.")
         if open_:
@@ -1036,7 +1101,7 @@ class RunPage(QWidget):
                 _muted(text)
                 for text in (
                     "",
-                    "Images done",
+                    "Outlined",
                     "Objects an image",
                     "No objects",
                     "Checked",
@@ -1049,7 +1114,7 @@ class RunPage(QWidget):
             middle = f"{statistics.median(counts):g} (median)" if counts else ""
             table.add(
                 NameLabel(name),
-                QLabel(f"{sum(r.processed for r in rows)} of {len(rows)}"),
+                QLabel(f"{len(done)} of {len(rows)}"),
                 QLabel(middle),
                 QLabel(str(counts.count(0)) if counts else ""),
                 QLabel(
@@ -1067,7 +1132,7 @@ class RunPage(QWidget):
                 target.units(),
                 target.config,
                 self.key.currentText(),
-                plan.weak if plan is not None else None,
+                plan.weakest.condition if plan is not None else None,
             )
         )
         sample = (
@@ -1146,11 +1211,18 @@ class RunPage(QWidget):
         self._glance(self._unchecked(), "Outlines nobody has checked")
 
     def check_one_by_one(self) -> None:
+        self._open(self._unchecked())
+
+    def correct_marked(self) -> None:
+        """What was marked at a glance, now or another day."""
+        self._open(run_model.marked(self._target()))
+
+    def _open(self, ids: list[str]) -> None:
         target, window = self._target(), self.window_
         window.annotate(
             target,
             review=True,
-            ids=self._unchecked(),
+            ids=ids,
             back=lambda: window.run_model(target),
         )
 
@@ -1163,7 +1235,7 @@ class RunPage(QWidget):
     def _unchecked(self) -> list[str]:
         """What needs a human eye most first, then condition by condition."""
         target, key = self._target(), self.key.currentText()
-        weak = self.plan.weak if self.plan is not None else None
+        weak = self.plan.weakest.condition if self.plan is not None else None
         rows = unchecked(target.rows, target.config)
         rows.sort(
             key=lambda r: (condition(r, key) if key else "", _in_order(r.image_name))
@@ -1233,14 +1305,11 @@ def _in_order(name: str) -> list[tuple[int, str]]:
     ]
 
 
-def _score_words(info: ModelInfo) -> str:
+def _found_words(info: ModelInfo) -> str:
     score = info.score
     if not score["images"]:
-        return "No test images were outlined, so nobody knows how well it does."
-    return (
-        f"On {count(score['images'], 'test image')}: {score['matched']} of "
-        f"{score['truth']} objects found, {score['extra']} found that are not there."
-    )
+        return "not tested"
+    return f"{score['matched']} of {score['truth']} found"
 
 
 def _by_condition(rows: Sequence[Row], key: str) -> list[tuple[str, list[Row]]]:

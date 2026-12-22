@@ -10,6 +10,11 @@ a difference between two conditions is then never a difference between two model
 
 ## Before the run
 
+From the result of a training, the model you were looking at is chosen; from the set, the newest
+one that can be used. The list shows how many objects of the test images each model found. The page
+repeats what training did to the model: for a broken model, or one that does worse than before
+training, it offers another training first.
+
 The app first tries the model on three images and shows them with their outlines. Look at them:
 if they are wrong, more outlines and [a new training](training-in-the-app.md) help more than a run.
 
@@ -28,17 +33,19 @@ so when its record does not have them.
 ## During the run
 
 You can open other sets and pages; a line at the bottom shows how far the run is. If the model is
-slow, the run waits while you are outlining. *Stop*, or closing the app, keeps what is done. The next
-start offers to go on, and no image is outlined twice. An image the model fails on is listed and
-stays open; after three failures in a row the run stops.
+slow, the run waits while you are outlining. *Stop*, or closing the app, keeps what is done. The
+next start offers to go on, and no image is outlined twice. An image the model fails on is listed
+and stays open; after three failures in a row the run stops.
 
 ## After the run: what to look at first
 
 - **No objects found.** An empty well, an image out of focus, or a model that failed.
 - **Far more objects than others with the same condition.** At least twice the median, and more
   than the images of that condition usually differ. Often dirt or background taken for objects.
-- **A condition where the model missed most on the test images.** Shown only when chance hardly
-  explains the gap. Fewer objects there may be the model, not your treatment.
+- **A condition where the model did worst on the test images.** Shown only when chance hardly
+  explains the gap. Fewer or more objects there may be the model, not your treatment. The numbers
+  stand above the table with the counts for as long as outlines of that condition are not checked
+  ([how it is decided](training-in-the-app.md#reading-the-result)).
 - **Drawn at random, to judge the whole run by.** Doubtful images say nothing about the others,
   so 20 images are drawn at random, when the model outlined 40 or more. Once all 20 are checked:
 
@@ -46,8 +53,10 @@ stays open; after three failures in a row the run stops.
 > between 2 and 31 are likely to need correcting (95% confidence).
 
 *Check at a glance* shows eight images at a time. Mark the ones that need correcting (click or
-++enter++), look closer with ++space++, and say that the others are good (++ctrl+enter++). *Back*
-returns to the sheet before. *One by one* opens each image at full size instead.
+++enter++), see one larger with ++space++, and save the others as checked (++ctrl+enter++). *Back*
+returns to the sheet before. The marks stay on this computer until those images are corrected or
+accepted: the page says how many there are, and *Correct* opens them. *One by one* opens each image
+at full size instead.
 
 ## What "checked" means
 

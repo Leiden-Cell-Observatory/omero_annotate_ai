@@ -18,7 +18,9 @@ from omero_annotate_ai.processing.cellprofiler import save_for_cellprofiler
 save_for_cellprofiler(ts, Path("organoids_for_cellprofiler"))
 ```
 
-Every annotated image is saved; images you left out and images not yet outlined are not.
+Every outlined image is saved; images you left out and images not yet outlined are not, and the
+app says how many are missing. A set to train on holds only the images chosen for that: to measure
+a whole plate, [run a model on all images](../run-on-all-images.md) first and save that set.
 Outlines drawn by a colleague are fetched from OMERO. Saving into the same folder again
 replaces the files.
 
@@ -28,7 +30,7 @@ replaces the files.
 | `<annotation_id>_objects.tif` | The outlines: 16-bit, 0 is background, objects numbered 1, 2, 3, ... |
 | `load_data.csv` | One line per image |
 | `outlines_01.png`, ... | 30 images per page with their outlines, in the order of the CSV |
-| `methods.txt` | Sentences for your methods section: how many objects and images, who or which model outlined them, what was checked and what was left out |
+| `methods.txt` | Sentences for your methods section: how many objects and images, who or which model outlined them, what was checked, what was left out, and under which condition the model does worse |
 
 Look through the `outlines` pages before you measure: a missed or wrong outline shows at a
 glance. Images nobody checked say so under the picture.

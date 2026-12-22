@@ -125,8 +125,21 @@ def lab(tmp_path, monkeypatch):
     return make
 
 
-def train(ts, name="Nuclei", weights=b"weights", day=21, **changes) -> ModelInfo:
-    """A model file with its record, as the train page leaves them."""
+def score(truth, matched, extra=0, images=1) -> dict[str, int]:
+    return {"images": images, "truth": truth, "matched": matched, "extra": extra}
+
+
+def train(
+    ts,
+    name="Nuclei",
+    weights=b"weights",
+    day=21,
+    counts=None,
+    tests=(),
+    **changes,
+) -> ModelInfo:
+    """A model file with its record, as the train page leaves them; ``tests`` are more
+    test images, as (drug, truth, matched, extra)."""
     folder = ts.bundle_dir / "models"
     folder.mkdir(exist_ok=True)
     trained = folder / "new"
@@ -150,6 +163,18 @@ def train(ts, name="Nuclei", weights=b"weights", day=21, **changes) -> ModelInfo
                 **({"score": {"truth": 9, "matched": 8, "extra": 1}} if i == 2 else {}),
             }
             for i, r in enumerate(ts.units())
+        ]
+        + [
+            {
+                "annotation_id": f"test{i}",
+                "image": f"test{i}",
+                "split": "test",
+                "used": True,
+                "conditions": {"drug": drug},
+                "mask_digest": "",
+                "score": {"truth": truth, "matched": matched, "extra": extra},
+            }
+            for i, (drug, truth, matched, extra) in enumerate(tests)
         ],
         **changes,
     }
@@ -158,7 +183,7 @@ def train(ts, name="Nuclei", weights=b"weights", day=21, **changes) -> ModelInfo
         file_id=None,
         created=f"2026-12-{day}T10:00:00+00:00",
         trained_on=2,
-        score={"images": 1, "truth": 9, "matched": 8, "extra": 1},
+        score=counts or score(9, 8, 1),
         score_half=None,
         digest=file_sha256(trained),
         record=record,
@@ -597,7 +622,7 @@ class TestRunPage:
         page = ready(qtbot, window, lab.ts)
         assert page.summary.text() == "7 images to outline with this model"
         assert "3 images outlined by a person are copied" in page.news.text()
-        assert "On 1 test image: 8 of 9 objects found, 1 found" in page.score.text()
+        assert "On 1 test image: 8 of 9 objects found; 1 drawn" in page.score.text()
         assert table(page.conditions)[1:] == [
             ["DMSO", "5", "2", "3", "2", "1"],
             ["Nutlin", "5", "5", "none", "none", "none"],
@@ -614,7 +639,9 @@ class TestRunPage:
         assert window.job is not None and window.job_line.isHidden()
         wait_end(qtbot, window)
         qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
-        assert page.summary.text() == "10 of 10 images done"
+        assert page.summary.text() == "10 of 10 images outlined"
+        # headed by the plate's own word
+        assert (page.by.text(), page.key.currentText()) == ("By", "drug")
         assert page.check.text() == "Check at a glance (7)"
         assert len(calls(lab)) == 7  # the images tried are not outlined again
         assert table(page.groups)[0][:3] == [
@@ -700,7 +727,7 @@ class TestRunPage:
         page.run.click()
         wait_end(qtbot, window)
         qtbot.waitUntil(
-            lambda: page.summary.text() == "10 of 10 images done", timeout=10_000
+            lambda: page.summary.text() == "10 of 10 images outlined", timeout=10_000
         )
         assert len(calls(lab)) == 7
 
@@ -736,7 +763,7 @@ class TestRunPage:
         qtbot.waitUntil(
             lambda: (
                 hasattr(second.page, "check")
-                and second.page.summary.text() == "10 of 10 images done"
+                and second.page.summary.text() == "10 of 10 images outlined"
             ),
             timeout=30_000,
         )
@@ -773,9 +800,53 @@ class TestRunPage:
         assert page.summary.text() == "7 images to outline with this model"
         page.model.setCurrentIndex(1)  # the earlier model has its set already
         qtbot.waitUntil(
-            lambda: page.summary.text() == "10 of 10 images done", timeout=20_000
+            lambda: page.summary.text() == "10 of 10 images outlined", timeout=20_000
         )
         assert page.plan.target.name == "fake_set, all images"
+
+    def test_the_model_asked_for_not_the_newest(self, qtbot, window, lab):
+        lab = lab()
+        train(lab.ts, name="Newer", weights=b"newer", day=22, counts=score(91, 83))
+        window.run_model(lab.ts, model=lab.info.digest)
+        page = window.page
+        qtbot.waitUntil(lambda: page.plan is not None, timeout=20_000)
+        assert page.plan.info == lab.info
+        assert page.model.currentText().startswith("Nuclei, 8 of 9 found, ")
+        assert page.model.itemText(0).startswith("Newer, 83 of 91 found, ")
+        window.run_model(lab.ts)  # none asked for: the newest
+        qtbot.waitUntil(lambda: window.page.plan is not None, timeout=20_000)
+        assert window.page.plan.info.name == "Newer"
+
+    @pytest.mark.parametrize(
+        ("scoring", "words"),
+        [
+            ({"learned": score(88, 0, images=5)}, "This model is broken"),
+            ({"untrained": score(160, 90)}, "worse than before training"),
+        ],
+    )
+    def test_a_model_not_to_be_used_is_not_offered(
+        self, qtbot, window, lab, scoring, words
+    ):
+        lab = lab()
+        bad = train(
+            lab.ts,
+            name="Bad",
+            weights=b"bad",
+            day=22,
+            counts=score(160, 0 if "learned" in scoring else 20),
+            scoring={"params": {"diameter": 31.0}, **scoring},
+        )
+        page = ready(qtbot, window, lab.ts)
+        assert page.plan.info == lab.info  # the newest one that can be used
+        assert page.run.property("primary") == "true" and page.train.isHidden()
+        page.model.setCurrentIndex(0)
+        qtbot.waitUntil(
+            lambda: page.plan is not None and not page.plan.trying, timeout=20_000
+        )
+        assert page.plan.info == bad
+        assert words in page.warning.text() and page.warning.isVisible()
+        assert page.run.property("primary") == "false" and page.train.hasFocus()
+        assert page.train.isVisible() and page.train.property("primary") == "true"
 
     def test_without_a_model_it_says_what_to_do(self, qtbot, window, lab):
         lab = lab()
@@ -808,6 +879,79 @@ class TestRunPage:
         )
         window.job.stop()
         wait_end(qtbot, window)
+
+
+MISSES_NUTLIN = [("DMSO", 20, 20, 0)] * 2 + [("Nutlin", 20, 8, 0)] * 2
+CHANCE = [("DMSO", 20, 19, 0)] * 2 + [("Nutlin", 20, 17, 1)] * 2
+
+
+class TestWorseInOneCondition:
+    """A model that misses more in treated wells can pass for an effect."""
+
+    def run_it(self, qtbot, window, lab, tests, name="Weak"):
+        lab.info = train(
+            lab.ts,
+            name=name,
+            weights=b"weak",
+            day=22,
+            tests=tests,
+            counts=score(80, 56),
+        )
+        page = ready(qtbot, window, lab.ts)
+        before = page.warning.text()
+        page.run.click()
+        wait_end(qtbot, window)
+        qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
+        return page, before
+
+    def saved(self, qtbot, window, page, tmp_path, monkeypatch):
+        """The message and methods.txt."""
+        monkeypatch.setattr(
+            QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "out")
+        )
+        window.save_for_cellprofiler(page.plan.target)
+        wait_end(qtbot, window)
+        (methods,) = (tmp_path / "out").glob("*/methods.txt")
+        return window.message.text.text(), methods.read_text(encoding="utf-8")
+
+    def test_it_is_said_wherever_the_numbers_are_read(
+        self, qtbot, window, lab, tmp_path, monkeypatch
+    ):
+        lab = lab()
+        page, before = self.run_it(qtbot, window, lab, MISSES_NUTLIN)
+        words = page.weak.text()
+        assert "misses most where drug is Nutlin: it found 16 of 40" in words
+        assert "counts come out too low there" in words
+        assert words in before and words not in page.warning.text()
+        # between the heading of the table and the table
+        layout = page.split.layout()
+        assert layout.indexOf(page.weak) == layout.indexOf(page.conditions) - 1
+        for text in self.saved(qtbot, window, page, tmp_path, monkeypatch):
+            assert words in text
+
+        # it stays known when the model is deleted, until a person checked them
+        target = page.plan.target
+        model_path(lab).unlink()
+        window.run_model(target)
+        page = window.page
+        qtbot.waitUntil(lambda: page.check.isVisible(), timeout=10_000)
+        assert page.weak.text() == words
+        nutlin = [r for r in target.rows if r.well_metadata["drug"] == "Nutlin"]
+        page.plan.target.mark_checked([r.annotation_id for r in nutlin])
+        page._show()
+        assert page.weak.isHidden()
+        for text in self.saved(qtbot, window, page, tmp_path, monkeypatch):
+            assert words not in text
+
+    def test_a_difference_by_chance_is_said_nowhere(
+        self, qtbot, window, lab, tmp_path, monkeypatch
+    ):
+        page, before = self.run_it(qtbot, window, lab(), CHANCE)
+        message, methods = self.saved(qtbot, window, page, tmp_path, monkeypatch)
+        assert "run" in page.plan.target.config.own_extension()
+        assert page.weak.isHidden()
+        for text in (before, page.warning.text(), message, methods):
+            assert "Nutlin" not in text and "counts" not in text
 
 
 class TestOpening:
@@ -914,11 +1058,11 @@ class TestGlance:
     def test_the_others_are_recorded_one_sheet_later(self, qtbot, window, glance):
         page = glance()
         assert page.heading.text().endswith("1 to 8 of 27")
-        assert page.good.text() == "All 8 are good"
+        assert page.good.text() == "Save all 8 as checked"
         qtbot.keyClick(page.tiles[0], Qt.Key.Key_Right)
         assert page.tiles[1].hasFocus()
         qtbot.keyClick(page.tiles[1], Qt.Key.Key_Return)
-        assert page.good.text() == "The other 7 are good"
+        assert page.good.text() == "Save the other 7 as checked"
         marked = page.ids[1]
         page.good.click()
         assert self.recorded(window, page) == 0
@@ -954,7 +1098,54 @@ class TestGlance:
         asked["back"]()
         assert self.left == [True]
 
-    def test_an_image_that_cannot_be_shown_is_not_good(self, qtbot, window, glance):
+    def test_marks_stay_and_the_run_page_leads_to_them(
+        self, qtbot, window, glance, monkeypatch
+    ):
+        page = glance()
+        ids = [page.ids[1], page.ids[4]]
+        page.tiles[1].click()
+        page.tiles[4].click()
+        window.go_home()
+        target = run_model.open_like(page.ts, page.ts.bundle_dir)  # another day
+        window.run_model(target)
+        page = window.page
+        qtbot.waitUntil(lambda: page.correct.isVisible(), timeout=10_000)
+        assert "2 images you marked still to correct." in page.news.text()
+        assert page.correct.text() == "Correct 2 marked images"
+        page.check.click()
+        assert window.page.marked == ids
+        window.run_model(target)
+        page = window.page
+        qtbot.waitUntil(lambda: page.correct.isVisible(), timeout=10_000)
+        asked = {}
+        monkeypatch.setattr(window, "annotate", lambda ts, **kw: asked.update(kw))
+        page.correct.click()
+        assert asked["ids"] == ids and asked["review"]
+
+        # corrected, or found to be right after all: no longer marked
+        target = page.plan.target
+        target.review(
+            ScriptedAnnotator(
+                np.zeros_like, review_fn=lambda p, m: np.eye(*m.shape, dtype=m.dtype)
+            ),
+            ids=ids[:1],
+        )
+        assert run_model.marked(target) == ids[1:]
+        target.mark_checked(ids[1:])
+        assert run_model.marked(target) == []
+
+    def test_a_marked_image_needs_correcting(self, qtbot, window, glance, monkeypatch):
+        """Not "Correct: DMSO, img2", which reads as "is correct"."""
+        page, drawn = glance(n=8), []
+        monkeypatch.setattr(
+            "omero_annotate_ai.app.glance.QPainter.drawText",
+            lambda self, *a: drawn.append(a[-1]),
+        )
+        page.tiles[0].click()
+        page.tiles[0].grab()
+        assert drawn[-1].startswith("Needs correcting: ")
+
+    def test_an_image_that_cannot_be_shown_is_not_checked(self, qtbot, window, glance):
         def lose_one(target):
             row = unchecked(target.rows, target.config)[0]
             run_model.picture_path(target, row).unlink()
@@ -963,7 +1154,7 @@ class TestGlance:
             ).unlink()
 
         page = glance(n=8, before=lose_one)
-        assert page.good.text() == "All 4 are good"
+        assert page.good.text() == "Save all 4 as checked"
         page.good.click()
         assert self.left == [True]
         window.go_home()
@@ -978,7 +1169,7 @@ class TestGlance:
                 path.unlink()
 
         page = glance("omero", n=8, before=other_computer)
-        assert page.good.text() == "All 5 are good"
+        assert page.good.text() == "Save all 5 as checked"
         page.good.click()
         window.go_home()
         assert self.recorded(window, page) == 5
@@ -1075,6 +1266,10 @@ class TestSaveForCellprofiler:
             f"Saved 3 images for CellProfiler in {folder}."
             in window.message.text.text()
         )
+        # a set of hand outlines is not the plate
+        assert "need not be all of the plate" in window.message.text.text()
+        assert "Run on all images outlines the others" in window.message.text.text()
+        assert "need not be all of the plate" in (folder / "methods.txt").read_text()
         window.message.action.click()
         assert opened == [folder]
         (csv,) = folder.glob("*.csv")
@@ -1094,6 +1289,21 @@ class TestSaveForCellprofiler:
         assert "checked the outlines of 7 of them" in window.message.text.text()
         (csv,) = (tmp_path / "out").glob("*/*.csv")
         assert pd.read_csv(csv)["Metadata_Checked"].tolist().count("yes") == 3
+        assert "all of the plate" not in window.message.text.text()
+
+    def test_says_what_is_missing(
+        self, qtbot, window, lab, tmp_path, monkeypatch, workers
+    ):
+        run = make_run(lab(), workers)
+        run_all(run, limit=2)
+        monkeypatch.setattr(
+            QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "out")
+        )
+        window.save_for_cellprofiler(run.target)
+        wait_end(qtbot, window)
+        said = window.message.text.text()
+        assert said.startswith("Saved 5 of 10 images for CellProfiler in ")
+        assert "5 are not outlined and not in the table." in said
 
     def test_stopping_and_a_full_disk(self, qtbot, window, lab, tmp_path, monkeypatch):
         lab = lab(outlined=6)

@@ -354,9 +354,10 @@ class MainWindow(QMainWindow):
         self.show_page(page)
         page.refresh()
 
-    def run_model(self, ts: Any, *, go_on: bool = False) -> None:
+    def run_model(self, ts: Any, *, go_on: bool = False, model: str = "") -> None:
         """The page that runs a trained model on all images; ``ts`` is the set it was
-        trained on or the one over all images. ``go_on`` continues without asking."""
+        trained on or the one over all images. ``go_on`` continues without asking;
+        ``model`` is the digest of the one to start with."""
         from .run_page import RunPage
 
         if (running := self._running(_ref(ts))) is not None:
@@ -366,12 +367,12 @@ class MainWindow(QMainWindow):
                 ts.config,
                 lambda: self._open(
                     _ref(ts),
-                    lambda t: self.run_model(t, go_on=go_on),
+                    lambda t: self.run_model(t, go_on=go_on, model=model),
                     "Opening the set",
                 ),
             )
             return
-        page = RunPage(self, ts, go_on=go_on)
+        page = RunPage(self, ts, go_on=go_on, model=model)
         self.show_page(page)
         page.refresh()
 

@@ -20,6 +20,7 @@ import re
 import shutil
 import sys
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -178,7 +179,7 @@ def _refusal(
         return "", ()
     text = (
         f"Training needs at least {LEAST_TRAINING} outlined images to learn from and "
-        f"1 to check itself with. This set has {learn} and {check}."
+        f"1 to steer. This set has {learn} and {check}."
     )
     ids = (
         *_open(rows, "training")[: more[0]],
@@ -235,6 +236,8 @@ class Run:
 
     name: str
     args: tuple[str, ...]
+    images: int
+    """How many it learns from."""
 
 
 def folder_here(ts: Any) -> Path:
@@ -326,6 +329,9 @@ def runs(folder: Path) -> list[Run]:
                 *("--set", f"pretrained_model={SETTINGS['variant']}"),
                 *("--set", f"images_per_epoch={manifest['images_per_epoch']}"),
             ),
+            manifest["images_per_epoch"]
+            if name == "all"
+            else len(list((folder / "half" / "train_input").glob("*.tif"))),
         )
         for name in manifest["runs"]
     ]
@@ -383,7 +389,7 @@ if [ "${{1:-}}" = install ]; then
 fi
 [ -f "$env/ready" ] || {{ echo "First run: bash train.sh install"; exit 1; }}
 "$env/bin/python" -c 'import sys, torch; sys.exit(not torch.cuda.is_available())' || {{
-  echo "PyTorch finds no NVIDIA GPU on this computer."
+  echo "PyTorch finds no NVIDIA graphics card on this computer."
   exit 1
 }}
 {commands}
@@ -446,7 +452,11 @@ def steps(folder: Path) -> list[tuple[str, str]]:
             f"cd {folder.name}\nbash {SCRIPT} install",
         ),
         ("Then train:", f"bash {SCRIPT}"),
-        ("Instead of step 3 on a cluster with Slurm:", f"sbatch {SCRIPT}"),
+        (
+            "On a computing cluster, instead of step 3. This is for clusters where "
+            "Slurm hands out the computers; whoever runs yours can tell:",
+            f"sbatch {SCRIPT}",
+        ),
         (
             "When it has finished, copy the result back into the folder on this "
             "computer.",
@@ -580,9 +590,9 @@ class Mistakes:
     def words(self) -> str:
         parts = (
             f"{len(self.missed)} missed" if self.missed else "",
-            f"{len(self.not_there)} not there" if self.not_there else "",
+            f"{len(self.not_there)} drawn, but not there" if self.not_there else "",
         )
-        return ", ".join(part for part in parts if part)
+        return "; ".join(part for part in parts if part)
 
 
 def mistakes_of(info: ModelInfo) -> list[Mistakes]:
@@ -677,8 +687,47 @@ def sentence(info: ModelInfo) -> str:
         return "No test images were outlined, so nobody knows how well this model does."
     return (
         f"On {_images(counts['images'], 'test image')}: {counts['matched']} of "
-        f"{counts['truth']} objects found, {counts['extra']} found that are not there."
+        f"{counts['truth']} objects found; {counts['extra']} drawn, but not there."
     )
+
+
+def learned_from(info: ModelInfo) -> str:
+    """Which images made and tested a model, in the words used before a training."""
+    images = info.record["images"]
+    splits = Counter(i["split"] for i in images)
+    empty = splits["training"] - info.trained_on
+    return (
+        f"It learned from {_images(info.trained_on)}"
+        + (f" ({empty} more had no objects in them)" if empty > 0 else "")
+        + f". {set_aside(splits['validation'], splits['test'])}"
+    )
+
+
+def set_aside(steer: int, test: int) -> str:
+    """What the images are for that a model does not learn from. Cellpose only writes
+    down how it does on those to steer: they do not choose the model."""
+    return (
+        f"Set aside, and never learned from: {test} to test the model and {steer} to "
+        "steer."
+    )
+
+
+def verdict(info: ModelInfo) -> tuple[str, bool]:
+    """What training did to a model, and whether it can be used at all. The pages that
+    show a model and that run it both say this."""
+    if nothing := _finds_nothing(info)[0]:
+        return nothing, False
+    before = untrained(info)
+    if before is None or not info.score["images"]:
+        return "", True
+    change = compare(as_score(info.score), as_score(before))
+    return {
+        1: "Training helped.",
+        0: "Training made no clear difference: the scores before and after are too "
+        "close to tell apart.",
+        -1: "The model does worse than before training, so do not use it. Check the "
+        "outlines it learned from.",
+    }[change], change >= 0
 
 
 @dataclass(frozen=True)
@@ -686,6 +735,8 @@ class Advice:
     """What the score means, and which step to offer first."""
 
     words: tuple[str, ...]
+    usable: bool
+    """See :func:`verdict`; running a model that is not can only mislead."""
     run: bool
     """Running it on all images is the first step to offer, not outlining more."""
     outline: tuple[str, ...]
@@ -701,30 +752,20 @@ def advice(info: ModelInfo, rows: Sequence[Row]) -> Advice:
     """
     waiting = [r for r in rows if not r.processed]
     more = tuple(r.annotation_id for r in waiting)
-    ours, words, run = as_score(info.score), [], True
+    said, usable = verdict(info)
     nothing, broken = _finds_nothing(info)
     if broken:
-        return Advice((nothing,), False, (), "")
+        return Advice((said,), False, False, (), "")
+    if nothing:
+        return Advice((said,), False, False, more, "Outline more images")
     if not info.score["images"]:
         tests = tuple(_open(rows, "test"))
         label = "Outline test images" if tests else "Outline more images"
-        return Advice((), not tests, tests or more, label)
-    if nothing:
-        return Advice((nothing,), False, more, "Outline more images")
-    before, half = untrained(info), info.score_half
-    if before is not None:
-        change = compare(ours, as_score(before))
-        run = change >= 0
-        words.append(
-            {
-                1: "Training helped.",
-                0: "Training made no clear difference: the scores before and after "
-                "are too close to tell apart.",
-                -1: "The model does worse than before training, so do not use it. "
-                "Check the outlines it learned from.",
-            }[change]
-        )
-    words.append(_expect(ours))
+        return Advice((), True, not tests, tests or more, label)
+    ours, words, run, half = as_score(info.score), [said], usable, info.score_half
+    weakest = weakest_condition(info)
+    # A range over all images would hide that one condition falls outside it.
+    words.append(weakest.words if weakest.condition else _expect(ours))
     if half is not None:
         change = compare(ours, as_score(half))
         run = run and change <= 0
@@ -738,10 +779,9 @@ def advice(info: ModelInfo, rows: Sequence[Row]) -> Advice:
             )
         )
     label = "Outline more images"
-    weakest = weakest_condition(info)
-    if weakest.words:
+    if weakest.condition is None:
         words.append(weakest.words)
-    if weakest.condition is not None:
+    else:
         key, value = weakest.condition
         same = [r for r in waiting if r.well_metadata.get(key) == value]
         if same:
@@ -752,7 +792,7 @@ def advice(info: ModelInfo, rows: Sequence[Row]) -> Advice:
                 "All images of that condition in this set are outlined. To teach the "
                 "model more about it, make a set with more of them."
             )
-    return Advice(tuple(words), run, more, label)
+    return Advice(tuple(w for w in words if w), usable, run, more, label)
 
 
 def _finds_nothing(info: ModelInfo) -> tuple[str, bool]:
@@ -812,31 +852,37 @@ def lasting(seconds: float) -> str:
 class Reading:
     """How far a training is, from the lines Cellpose prints.
 
-    It reports a round over the images only now and then, so this says when the last
-    ones were and never how long it will still take.
+    It goes over the images many times and reports only now and then. The first report
+    counts what it took to start, so the time left is known from the second one on.
+    ``after`` is how many trainings of as many steps follow this one.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, after: int = 0) -> None:
         self.done = 0
         self.rounds = 0
         self.words = "Cellpose is starting"
         self.slow = False
         """It runs on the processor, not on the graphics card."""
-        self._at = 0.0
+        self.left: float | None = None
+        """Seconds until the last training is done, counted from the last report."""
+        self._after = after
+        self._first: tuple[int, float] | None = None
 
     def line(self, text: str) -> None:
         if found := re.search(r"(\d+)%\|.*B/s", text):
             self.words = f"Downloading the model to start from: {found[1]}%"
         elif found := re.search(r"n_epochs=(\d+)", text):
             self.rounds = int(found[1])
-            self.words = "The first round over the images"
+            self.words = "0% done"
         elif found := re.search(r"\b(\d+), train_loss=.* time ([\d.]+)s", text):
             done, at = int(found[1]) + 1, float(found[2])
-            last = f"the last {done - self.done} took" if self.done else "it took"
-            self.words = (
-                f"{done} of {self.rounds} rounds over the images, {last} "
-                f"{lasting(at - self._at)}"
-            )
-            self.done, self._at = done, at
+            self.done = done
+            self.words = f"{100 * done // max(self.rounds, 1)}% done"
+            if self._first is None:
+                self._first = done, at
+            elif done > self._first[0]:
+                pace = (at - self._first[1]) / (done - self._first[0])
+                rounds = self.rounds - done + self._after * self.rounds
+                self.left = pace * rounds
         elif re.search(r"Cellpose training .* on cpu,", text):
             self.slow = True

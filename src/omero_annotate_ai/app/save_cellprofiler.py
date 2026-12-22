@@ -14,7 +14,8 @@ from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import QFileDialog
 
 from ..bundle import slug
-from ..processing.cellprofiler import saving
+from ..processing.cellprofiler import PART_OF_ALL, saving
+from ..processing.model_record import weakest_kept
 from ..rows import unchecked
 from . import theme
 from .background import Background
@@ -67,15 +68,8 @@ class SaveJob(Background):
     def _stepped(self, result: tuple[int, int] | Path) -> None:
         window = self.window_
         if isinstance(result, Path):
-            left = len(unchecked(self.ts.units(), self.ts.config))
             window.say(
-                f"Saved {self.total} images for CellProfiler in {self.folder}."
-                + (
-                    f" Nobody has checked the outlines of {left} of them: there "
-                    "Metadata_Checked is no."
-                    if left
-                    else ""
-                ),
+                saved_words(self.ts, self.total, self.folder),
                 action=("Open folder", lambda: open_folder(self.folder)),
             )
             self.finish()
@@ -112,6 +106,35 @@ class SaveJob(Background):
 
     def show_page(self) -> None:
         self.window_.overview(self.ts)
+
+
+def saved_words(ts: Any, saved: int, folder: Path) -> str:
+    """What is in the folder, and first of all what is not: a table that lacks half of
+    a plate looks like any other."""
+    config, rows = ts.config, ts.units()
+    out = sum(r.excluded for r in rows)
+    missing = len(rows) - saved - out
+    of = f" of {len(rows)}" if saved < len(rows) else ""
+    said = [f"Saved {saved}{of} images for CellProfiler in {folder}."]
+    if missing:
+        are = "is" if missing == 1 else "are"
+        said.append(f"{missing} {are} not outlined and not in the table.")
+    if out:
+        said.append(
+            f"{out} left out by a person {'is' if out == 1 else 'are'} not in it."
+        )
+    if not config.training.segment_all:
+        said.append(f"{PART_OF_ALL} Run on all images outlines the others.")
+    open_ = unchecked(rows, config)
+    if open_:
+        said.append(
+            f"Nobody has checked the outlines of {len(open_)} of them: there "
+            "Metadata_Checked is no."
+        )
+    weakest = weakest_kept(config)
+    if weakest.concerns(open_):
+        said.append(weakest.words)
+    return " ".join(said)
 
 
 def gigabytes(size: float) -> str:

@@ -32,12 +32,17 @@ from ..sources import read_unit
 from ..sources.zarr_discovery import discover_zarr_images
 from ..trainingset import _software_version
 from .bia_data import changed_input
+from .model_record import weakest_kept
 
 if TYPE_CHECKING:
     from ..rows import Row
     from ..trainingset import TrainingSet
 
 CSV_NAME = "load_data.csv"
+PART_OF_ALL = (
+    "This set holds only the images chosen to train and test on, which need not be "
+    "all of the plate or dataset."
+)
 _MAX_OBJECTS = int(np.iinfo(np.uint16).max)
 
 _TILE, _CAPTION, _COLUMNS, _PER_PAGE = 320, 22, 5, 30
@@ -365,6 +370,13 @@ def _methods(
         sentences.append(f"Images left out on purpose: {excluded}.")
     if pending := sum(not r.processed for r in units):
         sentences.append(f"Images not outlined, so not included: {pending}.")
+    if not config.training.segment_all:
+        sentences.append(PART_OF_ALL)
+    weakest = weakest_kept(config)
+    if weakest.concerns(
+        r for r, checked in zip(rows, seen, strict=True) if not checked
+    ):
+        sentences.append(f"{weakest.words} Not all outlines there were checked.")
     if projections := sorted({r.projection for r in rows if r.projection}):
         sentences.append(
             f"Z-stacks were projected ({', '.join(projections)}) for the outlined "

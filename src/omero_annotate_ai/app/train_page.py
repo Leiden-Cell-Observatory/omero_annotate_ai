@@ -3,7 +3,7 @@
 
 One page with three faces: what a training needs, a training that runs, and the model
 it made with what to do next. The steps themselves are in
-:mod:`omero_annotate_ai.app.training`. Without an NVIDIA GPU the page makes a folder to
+:mod:`omero_annotate_ai.app.training`. Without an NVIDIA graphics card the page makes a folder to
 train with on another computer, and takes the model back from it.
 """
 
@@ -35,10 +35,11 @@ from qtpy.QtWidgets import (
 
 from ..trainingset import needs_omero
 from . import envs, theme, training
-from .background import Awake
+from .background import Awake, duration, ready_at
 from .jobs import Job
 from .labels import NameLabel, plain, tip, wrapped
 from .mistakes import Gallery
+from .models_dialog import show_models
 from .overview import _bar, _button, count, when
 from .training import Facts, Model
 
@@ -65,7 +66,7 @@ class TrainPage(QWidget):
         self._ours = False  # the folder was made for this training only
         self._stop = threading.Event()
         self._closed = False
-        self._since = 0.0
+        self._since = self._read_at = 0.0
         self.awake, self._awake_works = Awake(), False
         self._message, self._details = "", ""  # why the last training failed
         self._away_open = False
@@ -137,21 +138,26 @@ class TrainPage(QWidget):
         self.train_button = _button("Train", self.train)
         self.elsewhere = _button("Train on another computer", self._open_away)
         self.make = _button("Make a training folder", self.make_folder)
+        self.add = _button(f"Add {envs.NAMES[training.MODEL]}", self._add_cellpose)
         return _box(
             self.about,
             self.warning,
             _row(self.outline_tests),
             _row(_text("Name", "muted", wrap=False), self.name),
             _row(self.halve, self.halve_words),
-            _row(self.make, self.train_button, self.elsewhere),
+            _row(self.add, self.make, self.train_button, self.elsewhere),
         )
 
     def _make_running(self) -> QWidget:
         self.stage = _text("", "strong")
         self.bar = _bar()
+        self.bar.setAccessibleName("How far the training is")
+        # Has the focus while it trains: the button that started it is gone, and Space
+        # or Enter pressed once more must not stop it.
+        self.bar.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.how_far = _text()
         self.clock_words = _text("", "muted")
-        self.stop = _button("Stop", self.cancel)
+        self.stop = _button("Stop", self._ask_to_stop)
         return _box(
             self.stage, self.bar, self.how_far, self.clock_words, _row(self.stop)
         )
@@ -161,8 +167,8 @@ class TrainPage(QWidget):
         self.words = _text()
         self.gallery = Gallery(self._look_closer)
         self.gallery_words = _text(
-            "Filled pink: the model missed it. Thin pink: found. Dashes: the model "
-            "drew it, and no person did. Click an image to look closer.",
+            "Filled pink: the model missed it. Thin pink: found. Dashes: drawn, but "
+            "not there. Click an image to check it.",
             "muted",
         )
         self.run_all = _button("Run on all images", self._run_all)
@@ -259,18 +265,15 @@ class TrainPage(QWidget):
 
     def _show_form(self, facts: Facts) -> None:
         text = (
-            f"Cellpose 4 learns from {count(facts.learn, 'outlined image')} and checks "
-            f"itself on {facts.check} more while it does. "
+            f"Cellpose 4 learns from {count(facts.learn, 'outlined image')}. "
+            f"{training.set_aside(facts.check, facts.test)}"
         )
-        if facts.test:
-            text += (
-                f"Then it is tested on {count(facts.test, 'image')} it has never seen."
-            )
         here = facts.installed
         if not here:
             text += (
-                "\n\nCellpose 4 is not installed on this computer. Add it under Models "
-                "in the menu."
+                "\n\nCellpose 4 is not installed on this computer. Add it to train and "
+                "to test a model here. To train on a Linux computer or a cluster, make "
+                "a training folder; the model is still tested here."
             )
         elif facts.no_gpu:
             text += f"\n\n{facts.no_gpu} "
@@ -295,7 +298,9 @@ class TrainPage(QWidget):
         self.train_button.setVisible(here)
         _fill(self.train_button, direct)
         self.make.setVisible(not direct or self._away_open)
-        _fill(self.make, not direct)
+        self.add.setVisible(not here)
+        _fill(self.add, not here)
+        _fill(self.make, here and not direct)
         self.elsewhere.setVisible(direct and not self._away_open)
 
     def _show_away(self, folder: Path) -> None:
@@ -333,8 +338,7 @@ class TrainPage(QWidget):
         lost = not model.on_omero and not self.ts.is_local
         self.only_here.setVisible(lost)
         self.attach.setVisible(lost and self.ts.may_write)
-        can_run = hasattr(self.window_, "run_model")
-        self.run_all.setVisible(can_run)
+        self.run_all.setVisible(advice.usable)
         self.more.setText(advice.outline_words)
         self.more.setVisible(bool(advice.outline) and self.ts.may_write)
         self.again.setVisible(
@@ -342,9 +346,9 @@ class TrainPage(QWidget):
         )
         filled = not self._again and self._waiting() is None
         _fill(self.run_all, filled and advice.run)
-        outline = not self.more.isHidden() and not (advice.run and can_run)
+        outline = not self.more.isHidden() and not advice.run
         _fill(self.more, filled and outline)
-        _fill(self.again, filled and not outline and not (advice.run and can_run))
+        _fill(self.again, filled and not outline and not advice.run)
 
     # --- training here ------------------------------------------------------------------
 
@@ -382,11 +386,10 @@ class TrainPage(QWidget):
             return
         run = self._runs.pop(0)
         self.stage.setText(
-            "Training on half of the images, to compare"
-            if run.name == "half"
-            else "Training on all outlined images"
+            f"Training on {count(run.images, 'image')}"
+            + (", half of them, to compare" if run.name == "half" else "")
         )
-        self.reading = training.Reading()
+        self.reading = training.Reading(after=len(self._runs))
         self._line("")  # nothing left of the training before
         self.job = Job(
             training.MODEL,
@@ -405,10 +408,26 @@ class TrainPage(QWidget):
         self.reading.line(text)
         self.bar.setMaximum(self.reading.rounds or 1)
         self.bar.setValue(self.reading.done)
-        slow = " It runs on the processor, which is slow." if self.reading.slow else ""
-        self.how_far.setText(f"{self.reading.words}.{slow}")
+        if text:
+            self._read_at = time.monotonic()
+        self._show_how_far()
+
+    def _show_how_far(self) -> None:
+        words = [self.reading.words]
+        if self.reading.left is not None:
+            left = max(self.reading.left - (time.monotonic() - self._read_at), 0)
+            words.append(
+                f"{duration(left).capitalize()} left, ready {ready_at(left)}. The test "
+                "comes after that"
+            )
+        elif self.reading.rounds:
+            words.append("The time left shows in a moment")
+        if self.reading.slow:
+            words.append("It runs on the processor, which is slow")
+        self.how_far.setText(". ".join(words) + ".")
 
     def _test(self) -> None:
+        self.job = None
         self._step(
             "Testing",
             lambda: training.score(
@@ -467,7 +486,7 @@ class TrainPage(QWidget):
         self.clock.start()
         self._tick()
         self._show()
-        self.stop.setFocus()
+        self.bar.setFocus()
 
     def _step(
         self,
@@ -528,6 +547,31 @@ class TrainPage(QWidget):
             f"{training.lasting(time.monotonic() - self._since)} so far. Keep the app "
             f"{open_}."
         )
+        if self.job is not None:
+            self._show_how_far()
+
+    def _loss(self) -> str:
+        """What stopping now throws away. Only the training itself: what comes before
+        takes seconds, and a trained model that is not tested yet stays."""
+        if self.job is None:
+            return ""
+        spent = training.lasting(time.monotonic() - self._since)
+        return f"The {spent} of training so far are lost, and no model is kept."
+
+    def _ask_to_stop(self) -> None:
+        loss = self._loss()
+        if loss:
+            answer = QMessageBox.question(
+                self,
+                "Stop the training",
+                f"{loss} Stop anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            # It may have ended while the question was open.
+            if answer != QMessageBox.StandardButton.Yes or not self.busy:
+                return
+        self.cancel()
 
     def cancel(self) -> None:
         """Stop: no model is kept with the set."""
@@ -699,7 +743,11 @@ class TrainPage(QWidget):
             self._publish(model.info)
 
     def _run_all(self) -> None:
-        self.window_.run_model(self.ts)
+        self.window_.run_model(self.ts, model=self.shown)
+
+    def _add_cellpose(self) -> None:
+        dialog = show_models(self.window_)
+        dialog.finished.connect(self.refresh)  # it may be there now
 
     def _train_again(self) -> None:
         self._again = True
@@ -740,18 +788,20 @@ class TrainPage(QWidget):
 
     def leave(self) -> None:
         if self.busy:
+            busy = self.busy.replace("closing", "leaving this page")
             answer = QMessageBox.question(
                 self,
                 "Leave this page",
-                f"{self.busy.replace('closing', 'leaving this page')} Leave anyway?",
+                " ".join(filter(None, (busy, self._loss(), "Leave anyway?"))),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.window_.overview(self.ts)
 
     def busy_reason(self) -> str:
-        return self.busy
+        return " ".join(filter(None, (self.busy, self._loss())))
 
     def connection_changed(self) -> None:
         """Another user may not see this set, and its images are read with the old
@@ -879,15 +929,16 @@ class _Scores(QWidget):
                     _text(
                         f"{counts['matched']} of {counts['truth']} found", wrap=False
                     ),
-                    _text(f"{counts['extra']} not there", wrap=False),
+                    _text(f"{counts['extra']} drawn, but not there", wrap=False),
                 )
             ):
                 self.grid.addWidget(widget, row, column)
         if lines:
             self.grid.addWidget(
                 _text(
-                    "Found: the outline overlaps the one a person drew by at least "
-                    "half. Every model ran with the same settings.",
+                    f"{training.learned_from(info)} Found: the outline overlaps the "
+                    "one a person drew by at least half. Every model ran with the same "
+                    "settings.",
                     "muted",
                 ),
                 len(lines),
