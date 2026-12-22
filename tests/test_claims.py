@@ -4,6 +4,8 @@ Both "computers" are the same OMERO user; they differ in their host ID, which
 the tests switch with :func:`on`.
 """
 
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -49,6 +51,11 @@ def two_computers(tmp_path, on, n_images=3, events_b=None):
     b = reopen(a, source, omero, events_b)
     b.home = tmp_path / "b"
     return a, b, source, omero
+
+
+def make_one(tmp_path):
+    config, source, omero = omero_set(tmp_path, n_images=1)
+    return create_set(config, source, omero, tmp_path / "home"), source, omero
 
 
 def table(omero, ts):
@@ -345,6 +352,38 @@ class TestConcurrentWrites:
         assert sorted((s.id, s.host) for s in on_omero.sessions) == sorted(
             [(started["a"].session, "a"), (session_b.session, "b")]
         )
+
+    def test_a_number_published_over_ours_is_seen(self, tmp_path):
+        """anna reads the sessions, ben publishes his, anna's copy goes over it: he must
+        not take the number for his own because it was there a moment before."""
+        ts, source, omero = make_one(tmp_path)
+        anna = reopen(ts, source, omero, user="anna", home=tmp_path / "a")
+        ben = reopen(ts, source, omero, user="ben", home=tmp_path / "b")
+        real = omero.replace_config
+
+        def slow(*args):
+            time.sleep(0.3)
+            return real(*args)
+
+        omero.replace_config = slow
+        sessions = {}
+
+        def start(ts, after):
+            time.sleep(after)
+            sessions[ts.user] = ts.start_session().session
+
+        threads = [
+            threading.Thread(target=start, args=args)
+            for args in ((anna, 0.15), (ben, 0.0))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert sessions["anna"] != sessions["ben"]
+        published = omero.read_config(None, ts.table_id).sessions
+        assert {s.user: s.id for s in published if s.user in sessions} == sessions
 
     def test_counts_raised_elsewhere_are_not_reverted(self, tmp_path, on):
         config, source, omero = omero_set(tmp_path, n_images=6)

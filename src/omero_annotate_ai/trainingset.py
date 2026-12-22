@@ -13,6 +13,7 @@ import getpass
 import importlib.metadata
 import logging
 import secrets
+import time
 import warnings
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -2213,14 +2214,22 @@ class TrainingSet:
         merged = {s.id: s for s in self._config.sessions}
         for theirs in remote.sessions:
             mine = merged.get(theirs.id)
-            if mine is not None and mine is self._starting and theirs.host != host:
+            if (
+                mine is not None
+                and mine is self._starting
+                and (theirs.host, theirs.started) != (mine.host, mine.started)
+            ):
                 merged[theirs.id] = theirs
                 taken = [*merged, *(t.id for t in remote.sessions)]
                 taken += [r.session for r in self.rows]
                 mine.id = 1 + max(taken)
                 merged[mine.id] = mine
-            elif mine is None or mine.host not in (None, host):
-                merged[theirs.id] = theirs  # another computer's session: theirs wins
+            elif (
+                mine is None
+                or mine.host not in (None, host)
+                or (mine.status == "open" and theirs.status != "open")
+            ):  # another computer's session, or one that ended since
+                merged[theirs.id] = theirs
         for session_id, note in self._note_edits.items():
             if session_id in merged:
                 merged[session_id].note = note
@@ -2251,9 +2260,8 @@ class TrainingSet:
 
         For OMERO sets the number follows the sessions on OMERO and is published at
         once, then checked: if another computer published the same number at the
-        same time, this session takes the next free one. (Two computers publishing
-        within the same instant can still overwrite each other's new record; see
-        :mod:`omero_annotate_ai.claims`.)
+        same time, this session takes the next free one. The check comes as long
+        after as publishing took: by then the other computer has published too.
         """
         self._merge_remote_config()
         known = [s.id for s in self._config.sessions] + [r.session for r in self.rows]
@@ -2276,17 +2284,14 @@ class TrainingSet:
         self._starting = record
         try:
             for _ in range(5):
+                began = time.monotonic()
                 self.publish_config()
+                time.sleep(time.monotonic() - began)
                 remote = self.omero_writes.read_config(self.conn, self.table_id)
-                owner = next(
-                    (
-                        s.host
-                        for s in (remote.sessions if remote else [])
-                        if s.id == record.id
-                    ),
-                    record.host,
-                )
-                if owner == record.host:
+                mine = (record.id, record.host, record.started)
+                if remote is None or mine in [
+                    (s.id, s.host, s.started) for s in remote.sessions
+                ]:
                     break
         finally:
             self._starting = None
