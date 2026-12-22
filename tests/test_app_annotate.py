@@ -819,6 +819,24 @@ class TestSuggestions:
 
 @on_canvas
 class TestGoingOn:
+    def test_accept_does_not_ask_again_for_every_new_suggestion(self, start):
+        """They come in for half a minute: each press asked again about one more."""
+        me = start()
+        me.wait_ready()
+        me.outline(1, 2, 3)
+        me.until(lambda: len(me.page._waiting) == 9)
+        suggested = me.page.suggest.on(me.page.image.annotation_id)
+        last = suggested.found.pop()
+        me.page._refresh()
+        me.key(KEY.Key_N)
+        assert me.says.startswith("8 suggested objects are not kept")
+        suggested.found.append(last)
+        me.page._refresh()
+        assert me.says.startswith("9 suggested objects are not kept")
+        me.rest()
+        me.key(KEY.Key_N)
+        me.wait_image(2)
+
     def test_accept_without_objects_asks_once(self, start, tmp_path):
         ts, _, _ = make_set(tmp_path)
         me = start(ts=ts)

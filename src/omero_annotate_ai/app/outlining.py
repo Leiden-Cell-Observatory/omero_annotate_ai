@@ -61,7 +61,7 @@ class Outlining(AnnotateView):
         self._outline: np.ndarray | None = None  # what a click would keep
         self._waiting: list[Suggestion] = []  # suggested, and shown now
         self._proposing = self._accept_waits = False
-        self._asked = ""  # what Accept asked before it saves this
+        self._asked = ""  # what kind of question Accept asked before it saves this
         self._note = ""  # about what the user did last
 
         self._models = [m for m in PARAMS if window.models.available(m)]
@@ -177,14 +177,15 @@ class Outlining(AnnotateView):
         """The number of objects, and what goes on in this image."""
         if self.image is None:
             return
-        if self._asked != self._question():
+        kind, question = self._question()
+        if self._asked != kind:
             self._asked = ""  # answered in another way
         owed = self.asking.owed
         if self._accept_waits:
             clicks = "your click is" if owed == 1 else f"your {owed} clicks are"
             text = f"Accepted as soon as {clicks} answered"
         elif self._asked:
-            text = self._asked
+            text = question
         elif self._note and not self.asking.starts_again:
             text = self._note
         elif self._proposing and self.choice is not None:
@@ -210,14 +211,15 @@ class Outlining(AnnotateView):
             else "Outlines follow the mouse again"
         )
 
-    def _question(self) -> str:
-        """What Accept asks before it saves the image as it is."""
+    def _question(self) -> tuple[str, str]:
+        """What Accept asks before it saves the image as it is: its kind, and the words.
+        One more suggestion makes other words, not another question."""
         if n := len(self._waiting):
             what = "1 suggested object is" if n == 1 else f"{n} suggested objects are"
-            return f"{what} not kept. Accept again to go on without"
+            return "suggested", f"{what} not kept. Accept again to go on without"
         if not self.objects.count:
-            return "No objects here. Accept again to save the image as empty"
-        return ""
+            return "empty", "No objects here. Accept again to save the image as empty"
+        return "", ""
 
     # --- objects --------------------------------------------------------------------
 
