@@ -53,7 +53,7 @@ from .bundle import (
     pixel_digest,
     read_made_with,
 )
-from .claims import is_live
+from .claims import held_by_other, owner
 from .events import Progress, ReconcileAction, RepairKind
 from .provenance import describe_change, file_code, image_code
 from .rows import EXCLUDED, keep_local_values
@@ -401,10 +401,13 @@ def reconcile(
 
     fixer = _Reconciler(training_set, prune_duplicates)
     hours = training_set.config.workflow.claim_hours
+    me = f"@{owner(training_set.user)}"
     units = list(rows)
     for done, unit in enumerate(units, start=1):
         check_cancel(training_set, cancel, "reconcile")
-        if not unit.processed and is_live(unit.claimed_by, unit.claimed_at, hours):
+        if not unit.processed and held_by_other(
+            unit.claimed_by, unit.claimed_at, me, hours
+        ):
             continue  # another session is annotating it right now
         local = local_rows.get(unit.annotation_id)
         keep_local_values(unit, local)

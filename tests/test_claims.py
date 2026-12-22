@@ -281,6 +281,41 @@ class TestConcurrentWrites:
         assert session_a.next_batch() is None
         assert table(omero, a).loc[unit, "claimed_by"] == "9@tester/b"
 
+    def test_another_image_when_a_colleague_was_a_moment_earlier(self, tmp_path, on):
+        a, b, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_claims():
+            on("b")
+            claims.claim(b, "9@tester/b", [first], 1)
+            on("a")
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        omero.hooks["slice"] = b_claims
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+
+    def test_of_two_claiming_at_once_one_gets_the_image(
+        self, tmp_path, on, monkeypatch
+    ):
+        a, _, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_writes_too(_seconds):  # it saw the image free before a wrote
+            frame = omero.tables[a.table_id]
+            frame.loc[frame["annotation_id"] == first, "claimed_by"] = "9@tester/b"
+            frame.loc[frame["annotation_id"] == first, "claimed_at"] = claims.now()
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        monkeypatch.setattr(claims.time, "sleep", b_writes_too)
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+        assert table(omero, a).loc[first, "claimed_by"] == "9@tester/b"
+
     def test_a_note_on_another_computers_session_is_kept(self, tmp_path, on):
         a, b, source, omero = two_computers(tmp_path, on)
         on("a")
@@ -439,6 +474,30 @@ class TestOwnClaimsNeverBlock:
         rows = table(omero, a)
         assert rows["processed"].all() and (rows["claimed_by"] == "").all()
         assert all(n == (1, 1) for n in omero.uploads_per_tag().values())
+
+    def test_nobody_gets_an_image_while_the_restart_uploads_it(self, tmp_path, on):
+        a, b, source, omero = two_computers(tmp_path, on, n_images=2)
+        on("a")
+        session = a.start_session()
+        batch = session.next_batch()
+        omero.crash = {"label": 1}  # accepted, and saved on computer a only
+        with pytest.raises(Crash):
+            session.commit(batch, masks_for(batch))
+        omero.crash = {}
+        upload, handed_out = omero.upload_label, []
+
+        def meanwhile(*args, **kwargs):
+            on("b")
+            handed_out.append(b.start_session(batch_size=1).next_batch())
+            on("a")
+            return upload(*args, **kwargs)
+
+        omero.upload_label = meanwhile
+        reopen(a, source, omero)
+
+        assert handed_out == [None]
+        rows = table(omero, a)
+        assert rows["processed"].sum() == 1 and (rows["claimed_by"] == "").all()
 
     def test_restart_releases_and_takes_own_claims(self, tmp_path, on):
         a, source, omero = self._dropped(tmp_path, on)

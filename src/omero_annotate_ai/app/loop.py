@@ -22,6 +22,7 @@ named ``_io_*`` run on the IO worker.
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import shutil
 import time
@@ -63,6 +64,9 @@ ones are handed back at once: a colleague can take them."""
 
 KEEP_BYTES = 512 * 2**20
 """Saved images kept in memory to go back to; older ones are read from the folder."""
+
+_NOT_WRITTEN = (errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM)
+_DISK = "the disk is not full and that the folder of the set can be changed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,8 +268,7 @@ class AnnotateLoop(QObject):
             logger.exception("Could not write %s", path)
             self.problem.emit(
                 f"The outlines of {image.name} could not be written to this computer "
-                "and are not saved. Check that the disk is not full, then press "
-                "Accept again.",
+                f"and are not saved. Check that {_DISK}, then press Accept again.",
                 "".join(traceback.format_exception(exc)),
             )
             return
@@ -592,9 +595,11 @@ class AnnotateLoop(QObject):
     def _tell_not_loaded(self, exc: BaseException) -> None:
         text, details = sentence(exc, "load the next image")
         if not isinstance(exc, ConnectionFailed):  # which says what to do itself
+            here = isinstance(exc, OSError) and exc.errno in _NOT_WRITTEN
+            check = f"that {_DISK}" if here else "the connection to OMERO"
             text = (
                 "The next image could not be loaded. This is tried again by itself; if "
-                "it keeps failing, check the connection to OMERO."
+                f"it keeps failing, check {check}."
             )
         self.problem.emit(text, details)
 

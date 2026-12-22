@@ -5,6 +5,7 @@ belong to and how often it accepted, so every test can check them against the im
 """
 
 import contextlib
+import errno
 import threading
 import time
 
@@ -790,6 +791,23 @@ class TestFailures:
         reopen(user.ts, user.ts.image_source, net)
         assert np.array_equal(net.saved(user.ts, unit), labels)
         assert net.uploads_per_tag() == {user.ts.upload_tag(unit): (1, 1)}
+
+    def test_a_full_disk_is_not_called_the_connection(
+        self, qtbot, net, io, user, monkeypatch
+    ):
+        user.wait_until(lambda: not user.loop._busy)
+
+        def full(*_args, **_kwargs):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(user.ts, "prepare_item", full)
+        for _ in range(2):  # the next one is here already
+            if user.loop._at is not None:
+                user.accept()
+        user.wait_until(lambda: bool(user.problems))
+        assert "could not be loaded" in user.problems[0]
+        assert "disk is not full" in user.problems[0]
+        assert "OMERO" not in user.problems[0]
 
     def test_an_image_that_cannot_be_read_does_not_stop_the_others(
         self, qtbot, tmp_path, net, io

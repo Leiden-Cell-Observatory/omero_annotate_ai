@@ -175,6 +175,23 @@ class TestOpen:
         record = again.config.sessions[-1]
         assert (record.status, record.n_annotated) == ("interrupted", 1)
 
+    def test_embeddings_a_crash_left_are_removed_and_masks_are_not(self, tmp_path):
+        config, source, omero = omero_set(tmp_path, n_images=2)
+        ts = create_set(config, source, omero, tmp_path / "home")
+        session = ts.start_session(batch_size=1)
+        batch = session.next_batch()
+        embeddings = [session.scratch / "a.zarr", batch.embedding_dir]
+        for folder in embeddings:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "0").write_bytes(b"features")
+        mask = batch.mask_dir / "seg_00000.tif"
+        mask.write_bytes(b"outlines")
+
+        reopen(ts, source, omero)
+
+        assert not any(folder.exists() for folder in embeddings)
+        assert not embeddings[0].parent.exists() and mask.exists()
+
 
 class TestOpenOnTheRightServer:
     """An image or table ID means something else on another OMERO server."""

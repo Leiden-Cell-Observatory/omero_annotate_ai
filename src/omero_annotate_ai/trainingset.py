@@ -31,6 +31,7 @@ from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
     atomic_write,
+    drop_old_embeddings,
     home_dir,
     input_path,
     local_bundle,
@@ -1685,7 +1686,7 @@ class TrainingSet:
                 ts._check_images_are_here()
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
-            local_rows = ts.read_local_table()  # before releasing claims rewrites it
+            local_rows = ts.read_local_table()  # before anything rewrites it
             if ts.read_only:  # nothing here may be written: no repair, no claims
                 for row in ts.rows:
                     local = (local_rows or {}).get(row.annotation_id)
@@ -1694,8 +1695,8 @@ class TrainingSet:
                         row.error = local.error  # an upload that failed here
                 ts._catch_up_history()
                 return ts
-            ts._release_own_claims()
             reconcile(ts, local_rows, prune_duplicates=prune_duplicates, cancel=cancel)
+            ts._release_own_claims()  # after it: nobody draws what it uploads
             ts._report_claims()
         if ts._config.omero_server is None:  # a set made before it was recorded
             ts._config.omero_server = ts._connected_server()
@@ -2420,6 +2421,7 @@ class TrainingSet:
                 changed = True
         if changed:
             self.save_config()
+            drop_old_embeddings(self.bundle_dir)
 
     def _release_own_claims(self) -> None:
         """Release the claims an earlier run of this user on this computer left."""

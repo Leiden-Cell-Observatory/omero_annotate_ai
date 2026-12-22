@@ -585,11 +585,12 @@ class ModelWorkers:
         tile: int = 0,
     ) -> None:
         """Have micro-SAM read one tile of 2D image ``key`` for clicks: compute its
-        embedding, or load it from the folder ``path``. A key stands for one image."""
+        embedding, or load it from the folder ``path``. A key stands for one image; its
+        folder is another one in another session, and that of an ended one is gone."""
         if pixels.ndim != 2:
             raise ModelError(f"micro-SAM needs one plane here, not {pixels.ndim}D data")
-        if key not in self._embedded or self._embedded[key][2] != model:
-            self._embedded[key] = (np.array(pixels), Path(path), model)
+        if key not in self._embedded or self._embedded[key][1:] != (path, model):
+            self._embedded[key] = (np.array(pixels), path, model)
         self._embedded.move_to_end(key)
         while (
             len(self._embedded) > 1
