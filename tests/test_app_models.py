@@ -217,6 +217,24 @@ task.outputs["weights"] = own_model
         assert workers.propose("echo", ones, {}).sum() == 16
         assert workers._services["echo"] is not dead
 
+    def test_a_process_that_stopped_listening_is_replaced(
+        self, workers, tmp_path, monkeypatch
+    ):
+        image = discs()
+        workers.embed("a", image, tmp_path / "a.zarr")
+        deaf = workers._services["microsam"]
+        out_of_memory = """
+import threading
+def no_memory(thread):
+    raise RuntimeError("can't start new thread")
+threading.Thread.start = no_memory
+"""
+        deaf.run(out_of_memory, {})
+        monkeypatch.setattr(models_module, "DEAF_SECONDS", 1)
+        mask = workers.outline("a", Prompt(points=((8, 8, True),)))
+        assert np.array_equal(mask, image == 3)
+        deaf.service._process.wait(timeout=10)
+
     def test_a_process_that_keeps_dying_idle_is_an_error(self, workers, monkeypatch):
         def broken(self, script, inputs):
             raise models_module._Lost("BrokenPipeError(32, 'Broken pipe')")
