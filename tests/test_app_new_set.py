@@ -8,6 +8,7 @@ import pytest
 
 pytest.importorskip("qtpy")
 
+from qtpy.compat import isalive  # noqa: E402
 from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtGui import QColor  # noqa: E402
 
@@ -249,6 +250,19 @@ class TestCounts:
         dialog, _ = make(*mixed([(2, 1, 1), (2, 1, 5), (2, 1, 5)]))
         dialog.timepoints.mode.setCurrentIndex(1)  # all
         assert "11 parts in all" in dialog.count.text()
+
+
+class TestClosing:
+    def test_right_after_opening_the_options(self, qtbot, window, make):
+        """The scrolling to them was still to come."""
+        make(dataset(3))
+        dialog = NewSetDialog(window)
+        dialog.more.click()
+        dialog.deleteLater()
+        with qtbot.capture_exceptions() as errors:
+            qtbot.waitUntil(lambda: not isalive(dialog), timeout=5000)
+            qtbot.wait(100)
+        assert errors == []
 
 
 class TestWells:
