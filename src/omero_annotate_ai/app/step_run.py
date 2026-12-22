@@ -20,7 +20,7 @@ from . import envs, parts
 from .image_list import ImageList
 from .labels import wrapped
 from .models_dialog import show_models
-from .run_job import RunJob
+from .run_job import RunJob, run_of
 from .run_model import Found, Plan, Run, fetch_model, find, forget_plan, make_plan
 from .step import Step
 
@@ -70,10 +70,8 @@ class RunStep(Step):
 
     def _bind(self) -> None:
         """Follow a run of this training set that goes on already."""
-        job = self.panel.job
-        if not isinstance(job, RunJob) or job.run.source is None:
-            return
-        if job.run.source.config.identity != self.ts.config.identity:
+        job = run_of(self.panel, self.ts)
+        if job is None:
             return
         self.job = job
         job.changed.connect(self._show)
@@ -83,6 +81,10 @@ class RunStep(Step):
 
     def refresh(self) -> None:
         """Find the newest model and what it has labelled already."""
+        if self.job is not None:
+            self.panel.all_images = self.job.target
+            self._show()
+            return
 
         def read() -> tuple[Found, Plan | None]:
             found = find(self.ts)

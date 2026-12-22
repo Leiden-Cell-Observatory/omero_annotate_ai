@@ -38,6 +38,7 @@ class SaveJob(Background):
     def __init__(self, panel: Panel, ts: Any, folder: Path) -> None:
         super().__init__(panel, ts.conn)
         self.ts, self.folder = ts, folder
+        self._of = panel.ts  # the training set, also when ``ts`` is all images
         self._steps: Generator[tuple[int, int], None, Path] | None = None
         self._free = 0
 
@@ -109,7 +110,7 @@ class SaveJob(Background):
         )
 
     def show_page(self) -> None:
-        self.panel.go_to("export")
+        self.show_step(self._of, "export")
 
 
 def saved_words(ts: Any, saved: int, folder: Path) -> str:

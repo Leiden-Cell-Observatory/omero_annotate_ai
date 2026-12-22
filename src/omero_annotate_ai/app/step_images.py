@@ -40,7 +40,6 @@ class ImagesStep(Step):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.list.itemActivated.connect(lambda _: self.open_chosen())
-        self.list.itemDoubleClicked.connect(lambda _: self.open_chosen())
         self.list.itemSelectionChanged.connect(self._chosen_changed)
         self.open_button = parts.button("Open", self.open_chosen)
         self.open_button.setEnabled(False)
@@ -138,6 +137,8 @@ class ImagesStep(Step):
         self.panel.io.run(read, done, lambda _: done(""))
 
     def _show(self, entries: list[SetEntry]) -> None:
+        items = self.list.selectedItems()
+        chosen = self._entry_of(items[0]) if items else None
         self.entries = entries
         self.list.clear()
         for number, entry in enumerate(entries):
@@ -145,10 +146,12 @@ class ImagesStep(Step):
             item.setData(0, Qt.ItemDataRole.UserRole, number)
             item.setToolTip(0, f"{entry.name}, {entry.place}")
             self.list.addTopLevelItem(item)
-            if self.panel.ts is not None and entry.ref in (
-                self.panel.ts.table_id,
-                self.panel.ts.bundle_dir,
-            ):
+            if chosen is not None:
+                opened = entry is chosen
+            else:
+                ts = self.panel.ts
+                opened = ts is not None and entry.ref in (ts.table_id, ts.bundle_dir)
+            if opened:
                 self.list.setCurrentItem(item)
         self._fill_button()
 
@@ -232,6 +235,7 @@ class ImagesStep(Step):
         if self.form is not None:  # its images are of another user
             self._back_to_list()
         else:
+            self._show([])  # not those of the login before
             self.refresh()
 
     def close_step(self) -> None:

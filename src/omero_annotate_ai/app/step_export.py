@@ -10,7 +10,8 @@ from ..words import count
 from . import parts
 from .labels import wrapped
 from .publish import PublishDialog
-from .run_model import find, make_plan
+from .run_job import run_of
+from .run_model import find, forget_plan, make_plan
 from .save_cellprofiler import save_for_cellprofiler
 from .step import Step
 
@@ -49,6 +50,9 @@ class ExportStep(Step):
         self._enable(False)
 
     def refresh(self) -> None:
+        run = run_of(self.panel, self.ts)
+        if run is not None:
+            self.panel.all_images = run.target
         if self.panel.all_images is not None:
             self._show(None)
             return
@@ -58,7 +62,10 @@ class ExportStep(Step):
             if not found.models:
                 return None
             plan = make_plan(self.ts, found, found.models[0])
-            return None if plan.planned else plan.target
+            if plan.planned:
+                forget_plan(plan.target)
+                return None
+            return plan.target
 
         self.panel.run_io(
             read, self._show, "look for labels", lambda _: self._show(None)

@@ -266,7 +266,16 @@ class RunJob(Background):
         )
 
     def show_page(self) -> None:
-        self.panel.open_set(self.target.table_id or self.target.bundle_dir)
+        self.show_step(self.run.source, "run")
+
+
+def run_of(panel: Panel, ts: Any) -> RunJob | None:
+    """The run of the training set ``ts`` that goes on now. What it labels must not be
+    opened a second time: that ends the sessions an earlier run left open."""
+    job = panel.job
+    if not isinstance(job, RunJob) or job.run.source is None:
+        return None
+    return job if job.run.source.config.identity == ts.config.identity else None
 
 
 def sentence(text: str) -> str:

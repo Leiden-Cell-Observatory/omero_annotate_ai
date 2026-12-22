@@ -56,6 +56,7 @@ class LabelStep(Step):
         self._ids, self._review, self._back = ids, review, back
         self._finding = False
         self._warned = ""  # what Save asked about, before it does it anyway
+        self._told = ""  # what was said last about what micro-SAM is doing
         self._start = np.zeros((1, 1), np.uint32)  # the labels as they were shown
         self._made: dict[
             str, dict[int, str]
@@ -78,8 +79,6 @@ class LabelStep(Step):
         self.asking.problem.connect(panel.problem)
         self._build(models)
         self.viewer.napari.mouse_drag_callbacks.append(self._on_press)
-        for key, do in ((SAVE, self.save), (REMOVE, self.remove_selected)):
-            self.viewer.napari.bind_key(key, lambda _, do=do: do(), overwrite=True)
 
     def _build(self, models: list[str]) -> None:
         self.hint = wrapped()
@@ -151,6 +150,9 @@ class LabelStep(Step):
     # --- going through the images ----------------------------------------------------
 
     def refresh(self) -> None:
+        # Not before: the step that was open gives the keys back when it closes.
+        for key, do in ((SAVE, self.save), (REMOVE, self.remove_selected)):
+            self.viewer.napari.bind_key(key, lambda _, do=do: do(), overwrite=True)
         self._show_list()
         if self.ts.read_only:
             self.hint.setText(
@@ -359,11 +361,12 @@ class LabelStep(Step):
         """What micro-SAM is doing, when that is worth knowing."""
         if self.image is None or self._warned:
             return
+        words = self.asking.words()
         if self._finding and self.choice is not None:
-            self.note.setText(f"{self._model_name()} is looking for objects.")
-        else:
-            words = self.asking.words()
-            self.note.setText(f"{words}." if words else "")
+            words = f"{self._model_name()} is looking for objects"
+        if words or self.note.text() == self._told:  # an answer stays to be read
+            self._told = f"{words}." if words else ""
+            self.note.setText(self._told)
 
     # --- labelling -------------------------------------------------------------------
 
@@ -407,6 +410,7 @@ class LabelStep(Step):
         if layer is None or image is None:
             return
         self._warned = ""
+        self.note.setText("")
         if number := int(np.asarray(layer.data)[at]):
             layer.selected_label = number
             return
@@ -513,6 +517,7 @@ class LabelStep(Step):
             self.image is image and loop is self.loop
         ):  # it was not saved, which was said
             self._saved.discard(key)
+            self._show_progress()
             return
         self.list.set_labels(key, number)
         self._show_progress()
