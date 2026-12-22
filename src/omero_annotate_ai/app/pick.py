@@ -2,18 +2,19 @@
 """Which images a new set will hold, before it is made.
 
 The set is planned here exactly as ``TrainingSet.create`` does it: the same images, the
-same :func:`~omero_annotate_ai.planning.plan_split`, and the seed goes into the config.
-So the plate map and the conditions on screen are the set, not an impression of it.
+same :func:`~omero_annotate_ai.planning.plan_usable_split`, and the seed goes into the
+config. So the plate map and the conditions on screen are the set, not an impression.
 
 Images of one well look alike. A model tested on a well it learned from looks better
-than it is, so of several draws the one that shares the fewest wells is kept.
+than it is. Planning avoids that where it can; where some conditions have too few wells,
+the draw that shares the fewest is kept.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,11 +22,12 @@ from qtpy.QtCore import QEvent, QPointF, QRectF, Qt
 from qtpy.QtGui import QColor, QFontMetrics, QPainter, QPen
 from qtpy.QtWidgets import QToolTip, QWidget
 
-from ..planning import ImageInfo, SplitPlan, SplitSpec, plan_split, rng_for
+from ..planning import ImageInfo, SplitPlan, SplitSpec, plan_usable_split
 from . import theme
 
 DRAWS = 40
 SEEDS = 2**31
+"""Seeds picked for the user are below this; larger ones may be typed."""
 WELL = "well"
 """``split.stratify_by`` value that spreads images over the wells themselves."""
 _WELL_NAME = re.compile(r"([A-Z]+)(\d+)")
@@ -64,18 +66,23 @@ class Tally:
 
 
 def pick_images(
-    images: Sequence[ImageInfo], spec: SplitSpec, seed: int, draws: int = DRAWS
+    images: Sequence[ImageInfo],
+    spec: SplitSpec,
+    seed: int,
+    draws: int = DRAWS,
+    unusable: Collection[str] = (),
 ) -> Pick:
     """The draw that shares the fewest wells between learning and testing, of the
-    seeds from ``seed`` on.
+    seeds from ``seed`` on. ``unusable``: the URIs of images the set would leave out.
 
     Raises:
         SelectionError: There are fewer images than asked for.
     """
     best: Pick | None = None
-    for i in range(draws):
-        draw = (seed + i) % SEEDS
-        plan = plan_split(images, spec, rng_for(draw, "split"))
+    for draw in range(seed, seed + draws):
+        plan = plan_usable_split(
+            images, spec, draw, lambda uris: [uri for uri in uris if uri in unusable]
+        )
         learned = {
             (image.plate, image.well)
             for image in images
@@ -136,9 +143,12 @@ def _some(names: Sequence[str]) -> str:
 
 
 def remarks(
-    images: Sequence[ImageInfo], pick: Pick, conditions: dict[str, Tally]
+    images: Sequence[ImageInfo],
+    pick: Pick,
+    conditions: dict[str, Tally],
+    keys: Sequence[str] = (),
 ) -> list[str]:
-    """What the user should know about the pick, in sentences."""
+    """What the user should know about the pick, spread over ``keys``, in sentences."""
     said: list[str] = []
     counted = Tally()
     for category in pick.plan.assignment.values():
@@ -152,10 +162,16 @@ def remarks(
     wells = {(image.plate, image.well) for image in images if image.well}
     if pick.shared:
         verb = "comes" if pick.shared == 1 else "come"
+        why = (
+            "Spreading over the wells puts a well on both sides."
+            if WELL in keys
+            else "There are too few wells to keep the two apart."
+        )
+        which = f"{pick.shared} of the {counted.test} test images"
         said.append(
-            f"{pick.shared} of the {counted.test} test images {verb} from a well that "
-            "is also learned from, so the test will look better than it is. Fewer "
-            "images avoid this."
+            f"{'The test image' if counted.test == 1 else which} {verb} from a well "
+            "that is also learned from, so the test will look better than it is. "
+            f"{why}"
         )
     elif counted.test and wells and len(wells) < len(images):
         said.append("No well is used both to learn from and to test.")

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from qtpy.QtCore import QSize, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QIcon, QPixmap
@@ -43,17 +44,23 @@ from ..forms import (
     channel_rows,
     default_counts,
     move_label,
+    seed_number,
     well_condition_keys,
 )
 from ..napari_plugin._wizard import ContainerBrowser, PlanesPicker, WellFilterBox, combo
 from ..omero._untyped import ezomero, omero_rtypes, omero_sys
-from ..omero.omero_utils import get_container_info, plate_well_metadata
+from ..omero.omero_utils import (
+    _channel_labels,
+    get_container_info,
+    plate_well_metadata,
+)
 from ..planning import ImageInfo, SplitSpec, parse_indices
 from ..sources.omero import OmeroImageSource
 from ..sources.uri import omero_uri, parse_omero_uri
 from ..sources.wells import match_well_filter
 from ..trainingset import TrainingSet, _well_name
 from . import theme
+from .account import switch_group
 from .pick import (
     SEEDS,
     WELL,
@@ -91,9 +98,19 @@ _TREATMENT = re.compile(
 )
 
 
+class Sizes(NamedTuple):
+    """How many channels, slices and timepoints an image has."""
+
+    c: int
+    z: int
+    t: int
+
+
 @dataclass
 class Found:
-    """What the dialog needs to know of the picked containers."""
+    """What the dialog needs to know of the picked containers. Images can differ in
+    size: ``channels`` are those of one that has the most, ``size_z`` and ``size_t``
+    the largest there are, and ``sizes`` has every image by its URI."""
 
     name: str
     images: list[ImageInfo]  # by image ID, as TrainingSet orders them
@@ -102,6 +119,13 @@ class Found:
     size_t: int = 1
     wells: dict[int, dict[str, str]] = field(default_factory=dict)
     mihcsme: set[str] = field(default_factory=set)
+    sizes: dict[str, Sizes] = field(default_factory=dict)
+    channels_vary: bool = False
+    """Some images name their channels differently, or in another order."""
+
+    def size(self, image: ImageInfo) -> Sizes:
+        largest = Sizes(len(self.channels), self.size_z, self.size_t)
+        return self.sizes.get(image.uri, largest)
 
 
 def read_containers(conn: Any, kind: str, ids: list[int]) -> Found:
@@ -114,22 +138,50 @@ def read_containers(conn: Any, kind: str, ids: list[int]) -> Found:
     else:
         found = {i for c in ids for i in ezomero.get_image_ids(conn, **{kind: c})}
         images = [ImageInfo(omero_uri(i)) for i in sorted(found)]
-    info = get_container_info(conn, kind, ids[0])
-    if info is None:
-        raise SelectionError(f"Could not read {kind} {ids[0]}. Pick it again to retry.")
-    sizes = info["dimensions"] or {}
-    names = info["channel_names"] or [
-        f"Channel {i + 1}" for i in range(int(sizes.get("C") or 1))
-    ]
+    infos: list[dict[str, Any]] = []
+    for i in ids:
+        info = get_container_info(conn, kind, i)
+        if info is None:
+            raise SelectionError(f"Could not read {kind} {i}. Pick it again to retry.")
+        infos.append(info)
+    sizes = _image_sizes(conn, images)
+    # A single small image, such as an overview, must not stand for all of them.
+    largest = Sizes(*(max(n, default=1) for n in zip(*sizes.values(), strict=True)))
+    all_names = [info["channel_names"] for info in infos if info["channel_names"]]
+    names = next((n for n in all_names if len(n) == largest.c), None)
+    if names is None and sizes:
+        uri = next(uri for uri, size in sizes.items() if size.c == largest.c)
+        names = _channel_labels(conn.getObject("Image", parse_omero_uri(uri)))
     return Found(
-        str(info["container_name"] or ""),
+        str(infos[0]["container_name"] or ""),
         images,
-        [str(n) for n in names],
-        int(sizes.get("Z") or 1),
-        int(sizes.get("T") or 1),
+        names or [f"Channel {i + 1}" for i in range(largest.c)],
+        largest.z,
+        largest.t,
         wells,
         mihcsme,
+        sizes,
+        any(info["channel_names_vary"] for info in infos)
+        or any(n != all_names[0] for n in all_names),
     )
+
+
+def _image_sizes(conn: Any, images: list[ImageInfo]) -> dict[str, Sizes]:
+    """The sizes of all images, by URI, in a query per 10,000 images."""
+    found: dict[str, Sizes] = {}
+    for start in range(0, len(images), 10_000):
+        params = omero_sys.ParametersI()
+        ids = [parse_omero_uri(i.uri) for i in images[start : start + 10_000]]
+        params.add("ids", omero_rtypes.rlist([omero_rtypes.rlong(i) for i in ids]))
+        rows = conn.getQueryService().projection(
+            "select p.image.id, p.sizeC, p.sizeZ, p.sizeT from Pixels p "
+            "where p.image.id in (:ids)",
+            params,
+            conn.SERVICE_OPTS,
+        )
+        for image, *size in rows:
+            found[omero_uri(image.val)] = Sizes(*(n.val for n in size))
+    return found
 
 
 def _plate_images(
@@ -246,6 +298,7 @@ class NewSetDialog(QDialog):
         self._is_stack = False
         self.pick: Pick | None = None
         self._sample_at = 0
+        self._sample_uri = ""
         self._first_seed = secrets.randbelow(SEEDS)
         self._given_name = ""  # the name filled in here, replaced with the next pick
 
@@ -379,6 +432,8 @@ class NewSetDialog(QDialog):
         column.addWidget(_heading("What you draw on"))
         self.channel_row = _row("Channel", self.draw_on)
         column.addWidget(self.channel_row)
+        self.channel_note = _muted()
+        column.addWidget(self.channel_note)
         tops = QHBoxLayout()
         tops.setSpacing(12)
         tops.addWidget(self.on_top_label, alignment=Qt.AlignmentFlag.AlignTop)
@@ -424,11 +479,13 @@ class NewSetDialog(QDialog):
         self.learn_from_grid.setContentsMargins(0, 0, 0, 0)
         self.timepoints = PlanesPicker()
         self.timepoints.setToolTip("The first timepoint is 0")
-        self.timepoints.mode.currentIndexChanged.connect(lambda _: self._update())
-        self.timepoints.listed.textChanged.connect(lambda _: self._update())
-        self.timepoints.n.valueChanged.connect(lambda _: self._update())
+        self.timepoints.mode.currentIndexChanged.connect(
+            lambda _: self._images_changed()
+        )
+        self.timepoints.listed.textChanged.connect(lambda _: self._images_changed())
+        self.timepoints.n.valueChanged.connect(lambda _: self._images_changed())
         self.wells = WellFilterBox()
-        self.wells.changed.connect(self._wells_changed)
+        self.wells.changed.connect(self._images_changed)
         self.patches = QCheckBox("Outline square parts instead of whole images")
         self.patch_size = _number(32, 8192, 512)
         self.patch_size.setSuffix(" pixels")
@@ -546,6 +603,7 @@ class NewSetDialog(QDialog):
         self._show_option("timepoints", found is not None and found.size_t > 1)
         self._fill_spread(found)
         self._fill_channels(found.channels if found is not None else [])
+        self.channel_note.setVisible(found is not None and found.channels_vary)
         self.found = found
         if found is None:
             self.sample.clear("Pick images to see one of them here.")
@@ -556,7 +614,7 @@ class NewSetDialog(QDialog):
         if self.name.text() in ("", self._given_name):
             self._given_name = found.name
             self.name.setText(found.name)
-        self._wells_changed()
+        self._images_changed()
         self._set_stack(found.size_z)
         self._suggest_projection()
         self._sample_at = -1
@@ -570,7 +628,9 @@ class NewSetDialog(QDialog):
         for key in keys:
             self.spread.addItem(key, [key])
         self.spread.addItem("the wells", [WELL])
-        self.spread.addItem("nothing, pick at random", [])
+        self.spread.addItem("nothing", [])
+        if not keys:  # over the wells, every well would be learned from and tested on
+            self.spread.setCurrentIndex(1)
         self.spread_too.addItem("nothing else", [])
         for key in keys:
             self.spread_too.addItem(key, [key])
@@ -585,8 +645,8 @@ class NewSetDialog(QDialog):
         first, second = self.spread.currentData(), self.spread_too.currentData()
         return list(dict.fromkeys([*first, *second]))
 
-    def images(self) -> list[ImageInfo]:
-        """The images to pick from: all, or those of the wells the filter keeps."""
+    def _candidates(self) -> list[ImageInfo]:
+        """All images, or those of the wells the filter keeps."""
         if self.found is None:
             return []
         filters = self.wells.filters() if self.found.wells else None
@@ -599,7 +659,42 @@ class NewSetDialog(QDialog):
             if match_well_filter(dict(image.well_metadata), filters) == keep
         ]
 
-    def _wells_changed(self) -> None:
+    def _left_out(self) -> dict[str, str]:
+        """What images lack that the set needs, by URI: ``TrainingSet`` leaves out
+        those without a channel it reads or without any of its timepoints."""
+        if self.found is None:
+            return {}
+        highest = max([self._label, *(r.index for r in self.rows if r.train or r.show)])
+        planes = self._planes()
+        first = self._listed(planes)[0] if planes.mode == "specific" else 0
+        lacking: dict[str, str] = {}
+        for image in self._candidates():
+            size = self.found.size(image)
+            if size.c <= highest:
+                lacking[image.uri] = f"channel {self.rows[highest].name}"
+            elif size.t <= first:
+                lacking[image.uri] = f"timepoint {planes.listed.strip()}"
+        return lacking
+
+    def images(self) -> list[ImageInfo]:
+        """The images to pick from."""
+        left_out = self._left_out()
+        return [image for image in self._candidates() if image.uri not in left_out]
+
+    @staticmethod
+    def _listed(planes: Planes) -> list[int]:
+        try:
+            return parse_indices(planes.listed, "Timepoints")
+        except ValueError:  # still being typed; named when the set is made
+            return [0]
+
+    def _planes(self) -> Planes:
+        """The timepoints asked for; the first one where the field is hidden."""
+        many = self.found is not None and self.found.size_t > 1
+        return self.timepoints.planes() if many else Planes()
+
+    def _images_changed(self) -> None:
+        """Other images can be picked: the counts follow until they were edited."""
         if self.found is not None and not self._counts_changed:
             counts = default_counts(len(self.images()))
             for box, value in (
@@ -610,6 +705,8 @@ class NewSetDialog(QDialog):
                 box.setValue(value)
                 box.blockSignals(False)
         self._update()
+        if self._sample_uri in self._left_out():
+            self._open_sample()
 
     def _count_edited(self) -> None:
         self._counts_changed = True
@@ -636,6 +733,7 @@ class NewSetDialog(QDialog):
         self._sync_channels()
         self._suggest_projection()
         self._show_projections()
+        self._images_changed()
 
     def _sync_channels(self) -> None:
         """The check boxes and the sample for the channel that is drawn on."""
@@ -663,12 +761,19 @@ class NewSetDialog(QDialog):
         self.on_top.setVisible(bool(others))
         self.on_top_label.setVisible(bool(others))
         self._show_option("learn_from", bool(others))
+        if self.rows:
+            self.channel_note.setText(
+                "Some images name their channels differently or in another order. The "
+                f"set reads channel {self._label + 1} of every image, which is "
+                f"{self.rows[self._label].name} here."
+            )
         self._show_channels()
 
     def _channel_toggled(self, row: ChannelRow, what: str, on: bool) -> None:
         setattr(row, what, on)
         if what == "show":
             self._show_channels()
+        self._images_changed()
 
     def _show_channels(self) -> None:
         self.sample.set_channels(
@@ -678,8 +783,11 @@ class NewSetDialog(QDialog):
     def _set_stack(self, size_z: int) -> None:
         self._is_stack = size_z > 1
         self.projection_box.setVisible(self._is_stack)
+        sizes = {s.z for s in self.found.sizes.values()} if self.found else set()
         self.projection_label.setText(
-            f"A stack of {size_z} slices becomes one image to draw on"
+            f"Stacks of up to {size_z} slices become one image to draw on"
+            if len(sizes) > 1
+            else f"A stack of {size_z} slices becomes one image to draw on"
         )
 
     def _choose_projection(self, how: str) -> None:
@@ -713,6 +821,8 @@ class NewSetDialog(QDialog):
         images = self.images()
         if self.pick is not None:
             images = one_of_each(images, self.pick, keys)
+        if (found := self.found) is not None:  # stacks show what a projection does
+            images = sorted(images, key=lambda i: found.size(i).z == 1)
         self.another.setVisible(len(images) > 1)
         if not images:
             return
@@ -720,6 +830,7 @@ class NewSetDialog(QDialog):
         image_id = parse_omero_uri(image.uri)
         if image_id is None:
             return
+        self._sample_uri = image.uri
         place = f"Well {image.well}" if image.well else ""  # else the image's name
         label = ", ".join(filter(None, (place, condition_of(image, keys))))
         self.sample.open(OmeroImageSource(self.window_.conn), image_id, label)
@@ -737,9 +848,12 @@ class NewSetDialog(QDialog):
         for how, button in self.projection.items():
             picture = QPixmap(PICTURE)
             picture.fill(QColor(theme.STAGE))
-            if stack is not None and how in stack.planes:
+            # An image with one slice is the same in every projection.
+            if stack is not None:
+                plane = stack.planes.get(how, stack.planes.get(""))
+                assert plane is not None
                 x, y, width, height = stack.detail
-                part = stack.planes[how][y : y + height, x : x + width]
+                part = plane[y : y + height, x : x + width]
                 picture = QPixmap.fromImage(to_qimage(blend(part, []))).scaled(
                     PICTURE,
                     Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -754,57 +868,80 @@ class NewSetDialog(QDialog):
         be made."""
         self.pick = None
         self.make.setEnabled(self.found is not None and not self._making)
-        self._pick()
+        images, refusal = self.images(), self._refusal()
+        if self.found is not None and not refusal:
+            self._pick()
         on_plate = self.found is not None and bool(self.found.wells)
-        some = self.pick is not None and len(self.pick.plan.assignment) < len(
-            self.images()
-        )
+        some = self.pick is not None and len(self.pick.plan.assignment) < len(images)
         self.others.setVisible(some)
         self.pick_view.setVisible(self.pick is not None and on_plate)
-        if self.found is None:
-            self.count.setText("")
+        if self.found is None or refusal:
+            self.count.setText(refusal)
             return
-        available, wanted = len(self.images()), self.learn.value() + self.test.value()
-        if wanted > available:
-            self.count.setText(self._too_many(available))
-            return
+        available, wanted = len(images), self.learn.value() + self.test.value()
         if wanted < available:
             text = f"{wanted} of {available} images, picked at random"
+        elif available == 1:
+            text = "The only image"
         else:
             text = f"All {available} images, divided at random"
         if keys := ["the wells" if k == WELL else k for k in self.stratify_by()]:
             text += f" and spread over {' and '.join(keys)}"
         text += "."
-        pieces = self._pieces_per_image()
-        if pieces > 1:
-            text += f" {pieces} parts of each, {wanted * pieces} in all."
+        for lacking, n in Counter(self._left_out().values()).items():
+            noun, verb = ("image", "is") if n == 1 else ("images", "are")
+            text += f" {n} {noun} without {lacking} {verb} left out."
+        if self.pick is not None:
+            text += self._pieces_in_words(images, self.pick)
         if not self.test.value():
             text += " Without images to test on, nobody can tell how good a model is."
         if self.pick is not None:
-            images = self.images()
-            conditions = per_condition(images, self.pick, self.stratify_by())
-            self.pick_view.show_pick(images, self.pick, self.stratify_by(), conditions)
-            text = " ".join([text, *remarks(images, self.pick, conditions)])
+            keys = self.stratify_by()
+            conditions = per_condition(images, self.pick, keys)
+            self.pick_view.show_pick(images, self.pick, keys, conditions)
+            text = " ".join([text, *remarks(images, self.pick, conditions, keys)])
         self.count.setText(text)
+
+    def _refusal(self) -> str:
+        """Why no set can be made of these images; empty when one can."""
+        if self.found is None:
+            return ""
+        images, left_out = self.images(), self._left_out()
+        if left_out and not images:
+            lacking = next(iter(left_out.values()))
+            last = self.found.size_t - 1
+            timepoints = f" The first is 0, the last {last}."
+            return f"None of these images has {lacking}." + (
+                timepoints if lacking.startswith("timepoint") else ""
+            )
+        for key in self.stratify_by() if images else []:
+            if key != WELL and not any(key in i.well_metadata for i in images):
+                return (
+                    f"None of these wells has a value for {key}: spread over "
+                    "something else."
+                )
+        if self.learn.value() + self.test.value() > len(images):
+            return self._too_many(len(images))
+        return ""
 
     def _pick(self) -> None:
         """Draw the images, exactly as the set will."""
-        images, counts = self.images(), self._counts()
-        typed = self.seed.text().strip()
-        if not images or sum(counts.values()) > len(images):
-            return
-        if typed and not typed.isdigit():
+        try:
+            typed = seed_number(self.seed.text())
+        except ValueError:
             return  # named when the set is made
+        counts = self._counts()
         spec = SplitSpec(
             stratify_by=tuple(self.stratify_by()),
             train_n=counts["training"],
             validate_n=counts["validation"],
             test_n=counts["test"],
         )
+        images, left_out = self._candidates(), self._left_out()
         self.pick = (
-            pick_images(images, spec, int(typed), draws=1)
-            if typed
-            else pick_images(images, spec, self._first_seed)
+            pick_images(images, spec, self._first_seed, unusable=left_out)
+            if typed is None
+            else pick_images(images, spec, typed, draws=1, unusable=left_out)
         )
         self.seed.setPlaceholderText(f"{self.pick.seed}, picked for you")
 
@@ -830,20 +967,27 @@ class NewSetDialog(QDialog):
             "lower the number to learn from or to test."
         )
 
-    def _pieces_per_image(self) -> int:
-        """Planes and parts to outline per image, as far as the first image tells."""
-        size_t = self.found.size_t if self.found is not None else 1
-        planes = self.timepoints.planes()
-        try:
-            listed = parse_indices(planes.listed, "Timepoints")
-        except ValueError:  # still being typed; named when the set is made
-            listed = [0]
-        times = {
-            "all": size_t,
-            "random": min(planes.n, size_t),
-            "specific": sum(t < size_t for t in listed),
-        }[planes.mode]
-        return times * (self.per_image.value() if self.patches.isChecked() else 1)
+    def _pieces_in_words(self, images: list[ImageInfo], pick: Pick) -> str:
+        """The timepoints and parts to outline, where that is more than the images."""
+        planes = self._planes()
+        listed = self._listed(planes)
+        pieces: list[int] = []
+        for image in images:
+            if self.found is None or image.uri not in pick.plan.assignment:
+                continue
+            size_t = self.found.size(image).t
+            times = {
+                "all": size_t,
+                "random": min(planes.n, size_t),
+                "specific": sum(t < size_t for t in listed),
+            }[planes.mode]
+            parts = self.per_image.value() if self.patches.isChecked() else 1
+            pieces.append(times * parts)
+        if max(pieces) == 1:
+            return ""
+        if min(pieces) == max(pieces):
+            return f" {pieces[0]} parts of each, {sum(pieces)} in all."
+        return f" {sum(pieces)} parts in all: some images have fewer timepoints."
 
     # --- making the set --------------------------------------------------------------------
 
@@ -857,9 +1001,8 @@ class NewSetDialog(QDialog):
             raise ValueError("Pick the images first.")
         if not self.name.text().strip():
             raise ValueError("Give the set a name.")
-        available = len(self.images())
-        if self.learn.value() + self.test.value() > available:
-            raise ValueError(self._too_many(available))
+        if refusal := self._refusal():
+            raise ValueError(refusal)
         on_plate = bool(self.found.wells)
         return NewSetForm(
             name=self.name.text(),
@@ -867,7 +1010,7 @@ class NewSetDialog(QDialog):
             container_ids=self.browser.selected,
             label_channel=self._label,
             channels=self.rows,
-            timepoints=self.timepoints.planes() if self.found.size_t > 1 else Planes(),
+            timepoints=self._planes(),
             patch_size=self.patch_size.value() if self.patches.isChecked() else None,
             patches_per_image=self.per_image.value(),
             counts=self._counts(),
@@ -938,4 +1081,16 @@ class NewSetDialog(QDialog):
             return
         self._closed = True
         self.sample.clear()
+        group, conn = self.browser.first_group, self.window_.conn
+        cancelled = result != QDialog.DialogCode.Accepted
+        if cancelled and group is not None and not self.window_._closing:
+            # Looking around in another group moved the whole connection there.
+            self.window_.run_io(
+                lambda: (
+                    conn.getEventContext().groupId != group
+                    and switch_group(conn, group)
+                ),
+                lambda _: None,
+                "go back to your OMERO group",
+            )
         super().done(result)

@@ -66,10 +66,19 @@ class TestPickImages:
         assert again.assignment == pick.plan.assignment
 
     def test_too_few_wells_keeps_the_best_draw_and_counts(self):
-        images = plate(n_wells=4)
-        spec = SplitSpec(train_n=8, validate_n=2, test_n=2)
+        # Two drugs have one well, which is learned from and tested on.
+        images = plate(n_wells=6)
+        spec = SplitSpec(stratify_by=("Drug",), train_n=9, validate_n=3, test_n=3)
         draws = [pick_images(images, spec, seed, draws=1).shared for seed in range(40)]
         assert pick_images(images, spec, 0).shared == min(draws) > 0
+        assert max(draws) > min(draws)
+
+    def test_a_large_seed_is_the_seed_of_the_set(self):
+        images = plate()
+        pick = pick_images(images, self.SPEC, 3_000_000_000, draws=1)
+        assert pick.seed == 3_000_000_000
+        again = plan_split(images, self.SPEC, rng_for(3_000_000_000, "split"))
+        assert again.assignment == pick.plan.assignment
 
     def test_equal_well_names_on_two_plates_are_two_wells(self):
         images = [*plate(1, 1, "7"), *plate(1, 1, "8")]
@@ -106,6 +115,13 @@ class TestWords:
         pick = pick_images(images, SplitSpec(train_n=1, validate_n=1, test_n=1), 0)
         (said,) = remarks(images, pick, {})
         assert said.startswith("2 of the 2 test images come from a well")
+        assert "Fewer images" not in said  # there is one well: that changes nothing
+
+    def test_a_single_test_image(self):
+        images = plate(n_wells=1, fields=3)
+        pick = pick_images(images, SplitSpec(train_n=1, test_n=1), 0)
+        (said,) = remarks(images, pick, {})
+        assert said.startswith("The test image comes from a well")
 
     def test_missing_values_and_many_conditions(self):
         images = [ImageInfo(f"omero:image:{i}", "7", f"A{i + 1}") for i in range(5)]
