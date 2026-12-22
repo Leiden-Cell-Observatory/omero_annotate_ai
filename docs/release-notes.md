@@ -26,6 +26,8 @@ Newest first. The full list of pull requests per version is on
   server logged in to. The same server under two names is recognised by its database.
 - **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
   claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
+- **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
+  the list of known servers; they overwrote each other.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
