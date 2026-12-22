@@ -26,6 +26,17 @@ Check the server address in OMERO.insight or with your OMERO admin. Websocket ad
 (`ws://…/omero-ws` or `wss://…`) work through most firewalls; the classic port 4064 is
 often blocked outside the institute network.
 
+**The app says "nobody can check who this server is".**
+The server shows a certificate that no authority signed (OMERO makes its own by default), or
+none. The app remembers the certificate at your first login and sends nothing when another one
+shows up later, so only that first login has to be on a network you trust. An administrator can
+make the line go away with a signed certificate.
+
+**The app says the server "does not show the certificate it had before".**
+Nothing was sent. Ask the administrator whether the certificate was replaced, and compare the
+SHA-256 in the message (`openssl x509 -noout -fingerprint -sha256` on the server). Then click
+*Accept the new certificate* and log in.
+
 **My password is not remembered.**
 By design: omero-annotate-ai never stores passwords. Tick *Stay logged in on this
 computer* when you log in: a token is saved instead, and next time you pick the server
@@ -35,7 +46,7 @@ without asking again. You can also log in with a *session key* (e.g. from OMERO.
 **My saved login stopped working.**
 A token ends after 7 days without use, or when the server ends it (an administrator,
 or a server restart on some setups). Log in with your password once more (with *Stay
-logged in*) to save a new one. *Forget* removes a token and ends it on the server.
+logged in*) to save a new one. *Forget*, and *Log out* in the desktop app, remove a token and end it on the server.
 
 **"The connection to OMERO was lost and its session has ended".**
 The connection dropped and could not be restored: usually a session-key login whose
@@ -84,6 +95,11 @@ yours is better, use `ts.review()` on that unit.
 (after well filtering). Lower the counts or use `segment_all: true`.
 
 ## Config files
+
+**A set is "not opened: its table names an image ...".**
+An `annotation_id` in the set's OMERO table is not one omero-annotate-ai makes and could be a
+path to other files on your computer. Everybody in a read-write group can change the table: ask
+the owner of the set what happened.
 
 **Loading my YAML fails with "unknown key" or `RemovedConfigKey`.**
 Unknown keys are refused, so a typo never goes unnoticed; check the name against the

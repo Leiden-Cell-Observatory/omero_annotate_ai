@@ -16,9 +16,10 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import dotenv_values
-from omero.gateway import BlitzGateway
 
 from ..errors import ConnectionFailed
+from .certificates import CertificateChanged, CheckedGateway
+from .private_files import private_folder
 from .tokens import (
     DEFAULT_IDLE_DAYS,
     SavedLogin,
@@ -96,7 +97,7 @@ def ensure_connected(conn: Any) -> None:
     )
 
 
-class JoinedGateway(BlitzGateway):
+class JoinedGateway(CheckedGateway):
     """A gateway on a session someone else started (OMERO.web, a script, the CLI).
 
     Closing it detaches: the session stays usable where it came from. (A plain
@@ -349,7 +350,7 @@ class SimpleOMEROConnection:
             if port is not None:
                 bg_kwargs["port"] = port
 
-            conn = BlitzGateway(**bg_kwargs)
+            conn = CheckedGateway(**bg_kwargs)
 
             # Test connection
             if conn.connect():
@@ -365,6 +366,9 @@ class SimpleOMEROConnection:
 
                 self.last_connection = conn
                 return conn
+        except CertificateChanged:
+            self._close_quietly(conn)
+            raise
         except Exception as e:  # noqa: BLE001 - any gateway/Ice failure is a failed connection
             self._close_quietly(conn)
             raise ConnectionFailed(f"Could not connect to OMERO: {e}") from e
@@ -398,6 +402,9 @@ class SimpleOMEROConnection:
                     conn.c.enableKeepAlive(KEEPALIVE_SECONDS)
                 self.last_connection = conn
                 return conn
+        except CertificateChanged:
+            self._close_quietly(conn)
+            raise
         except Exception as e:  # noqa: BLE001 - any gateway/Ice failure is a failed join
             self._close_quietly(conn)
             raise ConnectionFailed(f"Could not join the OMERO session: {e}") from e
@@ -498,13 +505,15 @@ class SimpleOMEROConnection:
             login = logins[0]
         try:
             return self.join_session(login.host, login.key, login.port, login.secure)
+        except CertificateChanged:
+            raise
         except ConnectionFailed as e:
             raise ConnectionFailed(
                 f"The saved login for {login.label} no longer works (expired or "
                 "ended): log in with your password to make a new one"
             ) from e
 
-    def get_last_connection(self) -> BlitzGateway | None:
+    def get_last_connection(self) -> CheckedGateway | None:
         """Get the last successful connection.
 
         Returns:
@@ -518,9 +527,7 @@ class SimpleOMEROConnection:
         Returns:
             Path to configuration directory
         """
-        config_dir = Path.home() / ".omero-annotate-ai"
-        config_dir.mkdir(exist_ok=True)
-        return config_dir
+        return private_folder(Path.home() / ".omero-annotate-ai")
 
     def _get_connections_file(self) -> Path:
         """Get the path to the connections history file.

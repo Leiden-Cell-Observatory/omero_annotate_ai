@@ -307,7 +307,7 @@ class FakeOmero(OmeroWrites):
 
         return ids(self.labels), ids(self.rois)
 
-    def download_label(self, conn, label_id):
+    def download_label(self, conn, label_id, most):
         upload = self.labels.get(int(label_id))
         return None if upload is None else upload.pixels
 

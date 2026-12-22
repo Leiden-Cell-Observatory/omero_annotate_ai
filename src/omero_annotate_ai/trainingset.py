@@ -30,13 +30,14 @@ from . import claims
 from .annotators import Annotator, Batch, BatchItem, MicroSamAnnotator
 from .bundle import (
     atomic_write,
-    file_digest,
     home_dir,
+    input_path,
     local_bundle,
     mask_path,
     new_local_id,
     omero_bundle,
     pixel_digest,
+    read_tiff,
     server_slug,
 )
 from .core.annotation_config import AnnotationConfig, SessionRecord
@@ -93,6 +94,7 @@ from .sources import (
     ImageSource,
     focus_slice,
     make_image_source,
+    most_pixels,
     project,
 )
 from .sources.uri import omero_uri, parse_omero_uri
@@ -212,9 +214,10 @@ class OmeroWrites:
         """``(label_ids, roi_ids)`` on the image carrying exactly ``tag``."""
         return omero_functions.find_tagged(conn, image_id, tag)
 
-    def download_label(self, conn: Any, label_id: int) -> np.ndarray | None:
-        """An uploaded label file's pixels, or None if it is gone."""
-        return omero_functions.download_label(conn, label_id)
+    def download_label(self, conn: Any, label_id: int, most: int) -> np.ndarray | None:
+        """An uploaded label file's pixels, or None if it is gone; one with more than
+        ``most`` pixels is refused."""
+        return omero_functions.download_label(conn, label_id, most)
 
     def object_exists(self, conn: Any, kind: str, object_id: int) -> bool:
         """Whether an OMERO object (e.g. ``"Roi"``) still exists."""
@@ -652,15 +655,34 @@ class TrainingSet:
         """The unit's mask: the folder's copy if it matches the recorded digest,
         else the label file on OMERO (saved into the folder if it has none)."""
         path = mask_path(self.bundle_dir, annotation.annotation_id)
-        if path.exists() and file_digest(path) == annotation.mask_digest:
-            return np.asarray(tifffile.imread(path))
+        here = read_tiff(path, self.most_pixels(annotation)) if path.exists() else None
+        if here is not None and pixel_digest(here) == annotation.mask_digest:
+            return here
         if not self.is_local and annotation.label_id is not None:
-            pixels = self.omero_writes.download_label(self.conn, annotation.label_id)
+            pixels = self.download_mask(annotation, annotation.label_id)
             if pixels is not None:
-                if not path.exists():
+                if here is None:
                     atomic_write(path, lambda tmp: tifffile.imwrite(tmp, pixels))
                 return pixels
-        return np.asarray(tifffile.imread(path)) if path.exists() else None
+        return here
+
+    def download_mask(self, annotation: Row, label_id: int) -> np.ndarray | None:
+        """The pixels of a label file of this unit on OMERO, or None if it is gone.
+
+        Raises:
+            IntegrityError: It holds more pixels than the unit's image.
+        """
+        most = self.most_pixels(annotation)
+        return self.omero_writes.download_label(self.conn, label_id, most)
+
+    def most_pixels(self, annotation: Row) -> int:
+        """How many pixels a mask of this unit can have: those of the image in the
+        set's folder, else of the image where it comes from."""
+        path = input_path(self.bundle_dir, annotation.annotation_id)
+        if path.exists():
+            with tifffile.TiffFile(path) as tif:
+                return tif.series[0].size
+        return most_pixels(self.image_source, annotation)
 
     def make_batch(
         self, index: int, items: Sequence[BatchItem], scratch: Path
@@ -1442,6 +1464,14 @@ class TrainingSet:
                 found = writes.read_config(conn, ref)
                 if found is None:
                     raise ConfigError(f"Training set {ref} has no config on OMERO")
+                if found.storage != "omero" or found.identity.table_id not in (
+                    None,
+                    ref,
+                ):  # anybody in the group can write it: it must not name a folder here
+                    raise ConfigError(
+                        f"The config of training set {ref} on OMERO belongs to another "
+                        "set. Ask the owner of the set who changed it."
+                    )
                 config = found
         else:
             bundle = Path(ref).expanduser()

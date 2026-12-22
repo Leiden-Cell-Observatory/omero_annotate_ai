@@ -6,6 +6,10 @@ LoadData module (``Image_FileName_<name>``, ``Image_ObjectsFileName_<name>``,
 ``Metadata_<key>``). ``outlines_<page>.png`` shows every image with its outlines, to
 look through before measuring, and ``methods.txt`` says in a few sentences who or what
 made the outlines.
+
+Names of images and conditions are written as they are, as LoadData needs them. A
+spreadsheet program takes one that starts with ``=``, ``+``, ``-`` or ``@`` for a formula:
+do not open the CSV of somebody you do not trust in one.
 """
 
 from __future__ import annotations

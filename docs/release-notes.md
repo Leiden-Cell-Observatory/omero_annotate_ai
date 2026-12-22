@@ -32,6 +32,12 @@ Newest first. The full list of pull requests per version is on
 - **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
   the list of known servers; they overwrote each other.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
+- **Safer with shared sets and computers.** A set is refused when its OMERO table names
+  files outside its folder; a config with YAML aliases (`*name`) is refused; a mask on
+  OMERO with more pixels than its image is not read. The desktop app checks the server's
+  certificate before it sends a password ([how](troubleshooting.md)), *Stay logged in* is
+  no longer ticked there, and *Log out* also ends the saved login. On Linux and
+  macOS only you can open the folder with saved logins.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on
   first use.

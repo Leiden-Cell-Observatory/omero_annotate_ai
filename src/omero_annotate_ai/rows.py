@@ -20,6 +20,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
 from . import claims
+from .errors import UnsupportedTableError
 from .planning import ImageIdentity, Unit
 from .sources.uri import omero_uri
 
@@ -274,7 +275,7 @@ def _int(row: Any, key: str, default: int) -> int:
         return default
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: infinity
         return default
 
 
@@ -299,7 +300,7 @@ def _id(value: Any) -> int | None:
         return None
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return None if parsed in (OMERO_ID_UNSET, -1) else parsed
 
@@ -378,12 +379,26 @@ def new_table_frame(rows: Sequence[Row]) -> pd.DataFrame:
     return frame.drop(columns=["projection", "n_objects"])
 
 
+def _checked_id(row: Any) -> str:
+    """The unit's id: it becomes a file name, and everybody in an OMERO group can
+    write the table, so it must not lead out of the set's folder."""
+    found = _str(row, "annotation_id")
+    if not re.fullmatch("[A-Za-z0-9_-]+", found):
+        raise UnsupportedTableError(
+            f"This training set is not opened: its table names an image {found[:60]!r}, "
+            "which could write files outside the set's folder. Ask the owner of the "
+            "set who changed its table."
+        )
+    return found
+
+
 def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
     """The rows of a tracking table (OMERO or CSV).
 
     Raises:
         ValueError: The table has no ``annotation_id`` column (tables written before
             0.5.0 are not supported).
+        UnsupportedTableError: An ``annotation_id`` cannot be a file name.
     """
     if frame is None or len(frame) == 0:
         return []
@@ -400,7 +415,7 @@ def rows_from_frame(frame: pd.DataFrame | None) -> list[Row]:
                 image_id=_id(row.get("image_id")),
                 image_uri=_str(row, "image_uri"),
                 image_name=_str(row, "image_name"),
-                annotation_id=_str(row, "annotation_id"),
+                annotation_id=_checked_id(row),
                 level=_int(row, "level", 0),
                 well=_str(row, "well"),
                 field=_str(row, "field"),

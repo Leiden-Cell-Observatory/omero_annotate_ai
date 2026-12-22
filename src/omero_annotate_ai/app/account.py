@@ -2,8 +2,9 @@
 """The account menu: who is logged in, switching logins and OMERO groups.
 
 OMERO owns the accounts and what they may do; the app only shows it and changes
-which login and group it works with. *Forget* also ends the saved login's session on
-the server, so a copy of its token is worth nothing afterwards.
+which login and group it works with. *Log out* also ends the saved login's session on
+the server, so nobody at this computer can use it with one click, and a copy of its
+token is worth nothing; *forget* takes the server off the list as well.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from ..omero.omero_utils import (
     group_sharing,
 )
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
+from ..omero.tokens import forget_login
 from ..trainingset import on_server, read_set_config
 from .labels import on_button
 from .login import server_label
@@ -248,14 +250,27 @@ class AccountButton(QPushButton):
         )
 
     def log_out(self) -> None:
-        self.window_.set_connection(None, "")
+        window, known = self.window_, SimpleOMEROConnection().known_servers()
+        login = next((k.login for k in known if self._is_current(k)), None)
+        window.set_connection(None, "")
+        if login is None or login.source == "omero-user-token":
+            return
+
+        def done(ended: bool) -> None:
+            if not ended:
+                window.say(
+                    "Logged out here, but the server did not confirm it. Your saved "
+                    "login is removed; its session ends after a week without use."
+                )
+
+        window.run_io(lambda: forget_login(login), done, "end the saved login")
 
     def forget(self, server: KnownServer) -> None:
         """Remove a saved login here and end its session on the server."""
         window = self.window_
         label = server_label(server.host, server.port, server.username or "token")
         if window.conn is not None and self._is_current(server):
-            self.log_out()
+            window.set_connection(None, "")
 
         def done(ended: bool) -> None:
             text = f"{label} is no longer saved on this computer."

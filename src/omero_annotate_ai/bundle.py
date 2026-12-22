@@ -18,6 +18,7 @@ never leaves half a file.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -27,6 +28,8 @@ from pathlib import Path
 
 import numpy as np
 import tifffile
+
+from .errors import IntegrityError
 
 HOME_ENV = "OMERO_ANNOTATE_AI_HOME"
 
@@ -143,6 +146,36 @@ def pixel_digest(pixels: np.ndarray) -> str:
     digest = hashlib.sha256(f"{array.dtype.str}|{array.shape}|".encode())
     digest.update(array.tobytes())
     return digest.hexdigest()
+
+
+_ALWAYS_FINE = 2**24
+
+
+def check_tiff(path: Path, most: int) -> None:
+    """Refuse a TIFF whose header announces more than ``most`` pixels.
+
+    A mask on OMERO can be from anybody in the group, and a few MB of one can unfold
+    to more than the memory holds. Small ones pass whatever the image is.
+
+    Raises:
+        IntegrityError: The file holds more pixels than its image.
+    """
+    with tifffile.TiffFile(path) as tif:
+        # A tile is unfolded whole, also where it sticks out of the image.
+        size = max(
+            math.prod(n) for s in tif.series for n in (s.shape, s.keyframe.chunks)
+        )
+    if size > max(most, _ALWAYS_FINE):
+        raise IntegrityError(
+            f"The file {path.name} holds {size} pixels and its image only {most}, so it "
+            "is not read. Ask the owner of the set who put it there."
+        )
+
+
+def read_tiff(path: Path, most: int) -> np.ndarray:
+    """The pixels of a TIFF somebody else may have made, after :func:`check_tiff`."""
+    check_tiff(path, most)
+    return np.asarray(tifffile.imread(path))
 
 
 def file_digest(path: Path) -> str:

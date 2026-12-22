@@ -28,10 +28,13 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
     )
+    # At INFO the gateway logs its session key, which is as good as a password.
+    logging.getLogger("omero.gateway").setLevel(logging.WARNING)
 
     from qtpy.QtGui import QIcon
     from qtpy.QtWidgets import QApplication
 
+    from ..omero import certificates
     from . import theme
     from .window import APP_NAME, MainWindow
 
@@ -40,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(QIcon(str(theme.ASSETS / "icon.png")))
     app.setDesktopFileName("omero-annotate")  # Wayland takes the icon from there
     theme.apply(app, args.theme)
+    certificates.require()
     window = MainWindow()
     sys.excepthook = window.unexpected
     window.go_home()

@@ -18,13 +18,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import stat
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from omero.gateway import BlitzGateway
+from .certificates import CheckedGateway
+from .private_files import write_private
 
 DEFAULT_IDLE_DAYS = 7
 _DAY_MS = 24 * 3600 * 1000
@@ -72,16 +72,7 @@ def _read_ours() -> list[SavedLogin]:
 
 
 def _write_ours(logins: list[SavedLogin]) -> None:
-    path = tokens_file()
-    path.parent.mkdir(exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    # Created readable by the user only, before the token is written into it.
-    fd = os.open(
-        tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR
-    )
-    with os.fdopen(fd, "w") as handle:
-        json.dump([asdict(login) for login in logins], handle, indent=2)
-    tmp.replace(path)
+    write_private(tokens_file(), [asdict(login) for login in logins])
 
 
 def _omero_user_token() -> SavedLogin | None:
@@ -171,7 +162,7 @@ def _end_session(login: SavedLogin) -> bool:
     kwargs: dict[str, Any] = {"host": login.host, "secure": login.secure}
     if login.port is not None:
         kwargs["port"] = login.port
-    conn = BlitzGateway(**kwargs)
+    conn = CheckedGateway(**kwargs)
     with contextlib.suppress(Exception):  # expired, or server unreachable
         if conn.connect(sUuid=login.key):
             conn.close(hard=True)

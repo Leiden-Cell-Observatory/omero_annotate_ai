@@ -577,6 +577,7 @@ class TestPrepareFromTableRecords:
             return path
 
         with (
+            patch.object(tf, "most_pixels", return_value=16),
             patch.object(tf, "read_unit", return_value=plane),
             patch.object(tf, "_download_label", side_effect=fake_download),
             patch.object(tf, "_load_table", return_value=table),
@@ -677,6 +678,7 @@ class TestPrepareFromTableRecords:
             return np.full((4, 4), value, dtype=np.uint8)
 
         with (
+            patch.object(tf, "most_pixels", return_value=16),
             patch.object(tf, "read_unit", side_effect=read),
             patch.object(tf, "_download_label", side_effect=self._label),
             patch.object(tf, "_load_table", return_value=table),
