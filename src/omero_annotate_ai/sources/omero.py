@@ -13,6 +13,16 @@ from .uri import omero_uri, parse_omero_uri
 _OMERO_TO_NUMPY_DTYPE = {"float": "float32", "double": "float64", "bit": "bool"}
 
 
+def _micrometres(get_size: Any) -> float | None:
+    """A pixel size in micrometres. OMERO stores a value and its unit; one that is no
+    length (``PIXEL``, ``REFERENCEFRAME``) or not positive says nothing."""
+    try:
+        length = get_size(units="MICROMETER")
+        return length.getValue() if length and length.getValue() > 0 else None
+    except Exception:  # noqa: BLE001 - omero-py raises a bare Exception for those units
+        return None
+
+
 class OmeroImageSource:
     """Read images from OMERO. Handles are BlitzGateway ``ImageWrapper`` objects."""
 
@@ -43,7 +53,15 @@ class OmeroImageSource:
             dtype=_OMERO_TO_NUMPY_DTYPE.get(
                 image.getPixelsType(), str(image.getPixelsType())
             ),
+            pixel_size=(
+                _micrometres(image.getPixelSizeZ),
+                _micrometres(image.getPixelSizeY),
+                _micrometres(image.getPixelSizeX),
+            ),
         )
+
+    def channel_names(self, image: Any) -> list[str]:
+        return [str(label) for label in image.getChannelLabels()]
 
     def read_plane(
         self, image: Any, *, t: int, c: int, z: int, region: Region | None = None

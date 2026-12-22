@@ -25,9 +25,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from tifffile import imread, imwrite
+from tifffile import imread
 
-from ..bundle import check_tiff, file_digest, pixel_digest
+from ..bundle import check_tiff, file_digest, pixel_digest, write_tiff
 from ..errors import IntegrityError
 from ..omero._untyped import ezomero
 from ..provenance import describe_change
@@ -58,9 +58,8 @@ def _write_image(source: ImageSource, annotation: Row, dest: Path) -> np.ndarray
     Returns the pixels written (the channel that was annotated).
     """
     pixels = read_unit(source, annotation, max(annotation.channel, 0))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    # photometric="minisblack": a (z, y, x) stack is grayscale pages, never RGB planes.
-    imwrite(str(dest), pixels, photometric="minisblack")
+    image = source.get_image(annotation.image_uri)
+    write_tiff(dest, pixels, source.metadata(image).pixel_size)
     return pixels
 
 

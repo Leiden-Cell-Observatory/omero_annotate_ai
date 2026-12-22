@@ -9,6 +9,16 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 from scipy.stats import fisher_exact
 
+IOU = 0.5
+"""The part of two objects together that both cover, from which they are the same."""
+
+RULE = {
+    "version": 1,  # raise it when the same outlines would get another score
+    "same_object_iou": IOU,
+    "pairs": "one to one, as many as possible",
+}
+"""How objects are compared, as a model's record tells it."""
+
 
 @dataclass(frozen=True, slots=True)
 class Score:
@@ -47,7 +57,7 @@ def compare(ours: Score, theirs: Score) -> int:
     return 1 if a[0] * sum(b) > b[0] * sum(a) else -1
 
 
-def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> Score:
+def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = IOU) -> Score:
     """Count the objects of two label images that are the same (see
     :func:`unmatched`)."""
     missed, extra = unmatched(truth, found, iou)
@@ -56,7 +66,7 @@ def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> Sco
 
 
 def unmatched(
-    truth: np.ndarray, found: np.ndarray, iou: float = 0.5
+    truth: np.ndarray, found: np.ndarray, iou: float = IOU
 ) -> tuple[list[int], list[int]]:
     """The labels in ``truth`` that ``found`` misses, and those in ``found`` that are
     not in ``truth``, when the objects are paired one to one.

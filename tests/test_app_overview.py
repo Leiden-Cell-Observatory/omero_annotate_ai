@@ -413,7 +413,7 @@ class TestNextStep:
     def test_what_somebody_checked_is_not_asked_again(self, qtbot, window, shared):
         page = shown(qtbot, window, shared.ben)
         first, *others = page.others_images()
-        shared.ben.mark_checked([first])
+        shared.ben.save_checked([first])
         page.refresh()
         qtbot.waitUntil(lambda: page.others_images() == others, timeout=5000)
 

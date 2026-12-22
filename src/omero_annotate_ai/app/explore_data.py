@@ -14,6 +14,7 @@ import numpy as np
 
 from .. import claims
 from ..core.annotation_config import SessionRecord
+from ..history import Event, in_words
 from ..rows import Row, condition, drawn_by, natural
 
 if TYPE_CHECKING:
@@ -52,6 +53,10 @@ class Entry:
     made: str
     note: str = ""
     """The note of the session that outlined it."""
+    story: str = ""
+    """Who drew, changed and checked it, in a sentence."""
+    seen_by: str = ""
+    """Who looked at its outlines last and left them as they are."""
 
     @property
     def id(self) -> str:
@@ -122,7 +127,16 @@ def shown_names(facts: Facts) -> dict[str, str]:
 
 def entries_of(facts: Facts) -> list[Entry]:
     names = shown_names(facts)
-    return [entry_of(r, facts.sessions, facts.claim_hours, names) for r in facts.rows]
+    return [
+        entry_of(
+            r,
+            facts.sessions,
+            facts.claim_hours,
+            names,
+            facts.history.get(r.annotation_id, ()),
+        )
+        for r in facts.rows
+    ]
 
 
 def entry_of(
@@ -130,6 +144,7 @@ def entry_of(
     sessions: Sequence[SessionRecord],
     claim_hours: float,
     names: dict[str, str] | None = None,
+    history: Sequence[Event] = (),
 ) -> Entry:
     session = next((s for s in sessions if s.id == row.session), None)
     person, note, made = "", "", NOT_OUTLINED
@@ -143,7 +158,18 @@ def entry_of(
     if state == DONE:
         by_tool = session is not None and session.tool
         made = MODEL_THEN_PERSON if row.segmented_with else MODEL if by_tool else HAND
-    return Entry(row, (names or {}).get(person, person), state, made, note)
+    names = names or {}
+    last = history[-1] if history else None
+    seen_by = names.get(last.who, last.who) if last and last.action == "checked" else ""
+    return Entry(
+        row,
+        names.get(person, person),
+        state,
+        made,
+        note,
+        in_words(history, names),
+        seen_by,
+    )
 
 
 def facet_label(name: str) -> str:

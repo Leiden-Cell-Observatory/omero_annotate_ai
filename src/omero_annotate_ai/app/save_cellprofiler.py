@@ -67,7 +67,9 @@ class SaveJob(Background):
     def _stepped(self, result: tuple[int, int] | Path) -> None:
         window = self.window_
         if isinstance(result, Path):
-            left = len(unchecked(self.ts.units(), self.ts.config))
+            left = len(
+                unchecked(self.ts.units(), self.ts.config, self.ts.history.checked())
+            )
             window.say(
                 f"Saved {self.total} images for CellProfiler in {self.folder}."
                 + (

@@ -132,7 +132,8 @@ jobs:
   publish:
     needs: [test, build]
     runs-on: ubuntu-latest
-    if: github.event_name == 'release'
+    # The desktop app is released under app-v* tags; those stay off PyPI.
+    if: github.event_name == 'release' && startsWith(github.ref_name, 'v')
     environment: release
     timeout-minutes: 15
     permissions:

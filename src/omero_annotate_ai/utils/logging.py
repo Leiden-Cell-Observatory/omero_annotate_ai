@@ -5,6 +5,16 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from ..sharing import without_paths
+
+
+class _FileFormatter(logging.Formatter):
+    """The log file lies in a folder that is given to others, so it names no folders of
+    this computer."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return without_paths(super().format(record))
+
 
 def setup_logger(
     name: str = "omero_annotate_ai",
@@ -41,7 +51,7 @@ def setup_logger(
         jupyter_mode = "ipykernel" in sys.modules
 
     # Create formatter
-    formatter = logging.Formatter(
+    formatter = _FileFormatter(
         "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

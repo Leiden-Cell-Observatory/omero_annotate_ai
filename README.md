@@ -187,7 +187,7 @@ pixi run -e dev test-unit            # tests without OMERO and without napari (a
 pixi run -e dev test-gui             # napari dock tests, headless (CI: Linux only)
 ```
 
-Issues and pull requests are welcome on [GitHub](https://github.com/Leiden-Cell-Observatory/omero_annotate_ai/issues).
+Issues and pull requests are welcome; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Contact and acknowledgements
 

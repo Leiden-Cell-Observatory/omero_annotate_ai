@@ -2933,7 +2933,7 @@ wheels = [
 
 [[package]]
 name = "omero-annotate-ai"
-version = "0.6.1"
+version = "0.7.0.dev0"
 source = { directory = "../" }
 dependencies = [
     { name = "bioimage-annotation-schema" },

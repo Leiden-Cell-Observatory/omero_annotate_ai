@@ -47,7 +47,7 @@ from ..processing.trainers import load_training_data
 from ..processing.training_functions import default_export_dir, export_training_set
 from ..rows import Row
 from . import envs
-from .models import defaults
+from .models import ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
@@ -522,13 +522,24 @@ def results(folder: Path) -> dict[str, dict[str, Any]]:
 
 Wrong = dict[str, dict[str, Any]]
 """What the new model got wrong on each test image (:func:`mistakes_on`)."""
-Propose = Callable[[str, np.ndarray, Mapping[str, Any]], np.ndarray]
 Scores = dict[str, dict[str, Score]]
 """Per model (``untrained``, ``half``, ``all``): the score of each test image; under
 ``learned`` that of the model ``all`` on some of the images it learned from."""
 
 
-def score(folder: Path, propose: Propose, told: Told) -> tuple[Scores, Wrong]:
+@dataclass(frozen=True)
+class Tested:
+    """What :func:`score` found out."""
+
+    scores: Scores
+    wrong: Wrong
+    found: dict[str, np.ndarray]
+    """What the new model outlined on each test image."""
+    made_with: str
+    """Exactly which model that was, and how it was run."""
+
+
+def score(folder: Path, workers: ModelWorkers, told: Told) -> Tested:
     """Run every model on the test images, with the same settings, and count."""
     data = load_training_data(folder / "images")
     tests = data.pairs("test")
@@ -540,18 +551,25 @@ def score(folder: Path, propose: Propose, told: Told) -> tuple[Scores, Wrong]:
         ("learned", paths["all"], learned[:LEARNED]),
     ]
     total = sum(len(pairs) for _, _, pairs in todo)
-    done, scores, wrong = 0, {}, {}
+    done, made_with = 0, ""
+    scores: Scores = {}
+    wrong: Wrong = {}
+    kept: dict[str, np.ndarray] = {}
     for name, path, pairs in todo:
+        settings = {**SETTINGS, "own_model": path}
         scores[name] = {}
         for image, mask in pairs:
             told("Testing", done, total)
-            found = propose(MODEL, imread(image), {**SETTINGS, "own_model": path})
+            found = workers.propose(MODEL, imread(image), settings)
             truth = imread(mask)
             scores[name][image.stem] = match_objects(truth, found)
             if name == "all":
                 wrong[image.stem] = mistakes_on(truth, found)
+                kept[image.stem] = found
             done += 1
-    return scores, wrong
+        if name == "all":
+            made_with = workers.made_with(MODEL, settings)
+    return Tested(scores, wrong, kept, made_with)
 
 
 def mistakes_on(truth: np.ndarray, found: np.ndarray) -> dict[str, Any]:
@@ -605,10 +623,10 @@ def mistakes_of(info: ModelInfo) -> list[Mistakes]:
     return sorted(wrong, key=lambda m: -len(m.missed) - len(m.not_there))
 
 
-def keep(ts: Any, folder: Path, scores: Scores, wrong: Wrong) -> ModelInfo:
+def keep(ts: Any, folder: Path, tested: Tested) -> ModelInfo:
     """Save the model with its record in the set's folder on this computer. First of
     all here: a lost connection then costs an upload, not a training."""
-    result = results(folder)["all"]
+    result, scores = results(folder)["all"], tested.scores
     info = describe_model(
         _manifest(folder)["name"],
         ts.config,
@@ -619,9 +637,12 @@ def keep(ts: Any, folder: Path, scores: Scores, wrong: Wrong) -> ModelInfo:
         scores_untrained=scores["untrained"],
         scores_learned=scores["learned"],
         scored_with=SETTINGS,
-        mistakes=wrong,
+        scored_by=tested.made_with,
+        found=tested.found,
+        mistakes=tested.wrong,
     )
-    model_files.save_model(folder_of_models(ts), Path(result["model_path"]), info)
+    path = Path(result["model_path"])
+    model_files.save_model(folder_of_models(ts), path, info, tested.found)
     return info
 
 

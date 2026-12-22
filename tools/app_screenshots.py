@@ -177,6 +177,24 @@ def overview(window: MainWindow, **how: bool) -> QWidget:
     return window
 
 
+def publish(window: MainWindow) -> QWidget:
+    from bioimage_annotation_schema import datamodel as bas
+
+    from omero_annotate_ai.app.publish import PublishDialog
+
+    ts = _made_up_set(window)
+    ts.describe(
+        description="Nuclei of HeLa cells after 24 hours of treatment.",
+        authors=[
+            bas.Person(first_name="Maria", last_name="de Boer"),
+            bas.Person(first_name="Ben", last_name="Visser"),
+        ],
+    )
+    dialog = PublishDialog(window, ts)
+    dialog.fit()
+    return dialog
+
+
 class MadeUpStacks:
     """An image source with organoids in brightfield (sharp in slice 9) and GFP."""
 
@@ -853,6 +871,7 @@ SHOTS: dict[str, Shot] = {
     "account": account,
     "models": models,
     "overview": overview,
+    "publish": publish,
     "overview-look-only": lambda window: overview(window, look_only=True),
     "overview-outlined": lambda window: overview(window, outlined=True),
     "train-refused": train_refused,

@@ -22,13 +22,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-import tifffile
 from PIL import Image, ImageDraw, ImageFont
 
-from ..bundle import atomic_write, pixel_digest
+from ..bundle import atomic_write, pixel_digest, write_tiff
 from ..errors import IntegrityError
 from ..rows import EXTERNAL_TOOL, checked_by_person
-from ..sources import read_unit
+from ..sharing import without_paths
+from ..sources import PixelSize, read_unit
 from ..sources.zarr_discovery import discover_zarr_images
 from ..trainingset import _software_version
 from .bia_data import changed_input
@@ -101,12 +101,12 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
 
     source = ts.image_source
     images = {r.image_uri: source.get_image(r.image_uri) for r in rows}
-    sizes = {uri: source.metadata(image).size_c for uri, image in images.items()}
-    n_channels = max(sizes.values())
+    metas = {uri: source.metadata(image) for uri, image in images.items()}
+    n_channels = max(meta.size_c for meta in metas.values())
     for row in rows:
-        if sizes[row.image_uri] != n_channels:
+        if metas[row.image_uri].size_c != n_channels:
             raise ValueError(
-                f"{row.image_name} has {sizes[row.image_uri]} channel(s) and other "
+                f"{row.image_name} has {metas[row.image_uri].size_c} channel(s) and other "
                 f"images have {n_channels}; CellProfiler needs the same channels in "
                 "every image."
             )
@@ -126,7 +126,7 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     places = _places(rows)
     used = {"image", "plate", "well", "checked", *(name.lower() for name in places)}
     key_columns = {key: "Metadata_" + _name(key, "key", used) for key in keys}
-    checked = checked_by_person(config)
+    checked = checked_by_person(config, ts.history.checked())
     drawn = {config.label_channel(), *config.training_channels()}
 
     folder = Path(folder).expanduser().resolve()
@@ -141,6 +141,7 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
     for done, row in enumerate(rows, start=1):
         record: dict[str, str] = {}
         annotated = _drawn_channel(ts, row)
+        pixel_size = metas[row.image_uri].pixel_size
         drawn_on = read_unit(source, row, annotated)
         change = changed_input(row, drawn_on)
         if change is not None:
@@ -158,13 +159,13 @@ def saving(ts: TrainingSet, folder: Path) -> Generator[tuple[int, int], None, Pa
                 else read_unit(source, unit, channel)
             )
             record[f"Image_FileName_{name}"] = _write(
-                folder, f"{row.annotation_id}_{name}.tif", pixels
+                folder, f"{row.annotation_id}_{name}.tif", pixels, pixel_size
             )
             record[f"Image_PathName_{name}"] = str(folder)
         labels = _labels(ts, row, drawn_on.shape)
         n_objects += int(labels.max())
         record[f"Image_ObjectsFileName_{objects}"] = _write(
-            folder, f"{row.annotation_id}_objects.tif", labels
+            folder, f"{row.annotation_id}_objects.tif", labels, pixel_size
         )
         record[f"Image_ObjectsPathName_{objects}"] = str(folder)
         record["Metadata_Image"] = row.image_name
@@ -207,11 +208,8 @@ def _write_csv(path: Path, records: list[dict[str, str]]) -> None:
         writer.writerows(records)
 
 
-def _write(folder: Path, name: str, pixels: np.ndarray) -> str:
-    atomic_write(
-        folder / name,
-        lambda tmp: tifffile.imwrite(tmp, pixels, photometric="minisblack"),
-    )
+def _write(folder: Path, name: str, pixels: np.ndarray, pixel_size: PixelSize) -> str:
+    write_tiff(folder / name, pixels, pixel_size)
     return name
 
 
@@ -231,10 +229,9 @@ def _name(text: str, fallback: str, taken: set[str]) -> str:
 
 
 def _channel_labels(ts: TrainingSet, image: object) -> list[str]:
-    """OMERO's channel names; else the names the set gives its channels."""
-    labels = getattr(image, "getChannelLabels", None)
-    if labels is not None:
-        return [str(label) for label in labels()]
+    """The image's channel names; else the names the set gives its channels."""
+    if names := ts.image_source.channel_names(image):
+        return list(names)
     shown = {c: name for c, name, _ in ts.config.display.specs()}
     size_c = ts.image_source.metadata(image).size_c
     return [shown.get(c, f"ch{c}") for c in range(size_c)]
@@ -371,7 +368,7 @@ def _methods(
             "channel; other fluorescence channels by their maximum."
         )
     sentences.append(f"Saved with omero-annotate-ai {_software_version()}.")
-    return "\n".join(sentences) + "\n"
+    return without_paths("\n".join(sentences)) + "\n"
 
 
 def _count(n: int, noun: str) -> str:

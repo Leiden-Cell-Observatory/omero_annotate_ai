@@ -12,6 +12,7 @@ __pycache__/
 .Python
 build/
 installer/stage/
+src/omero_annotate_ai/COMMIT
 develop-eggs/
 dist/
 downloads/

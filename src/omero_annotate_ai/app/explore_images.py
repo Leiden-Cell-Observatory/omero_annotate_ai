@@ -331,6 +331,8 @@ def second_line(entry: Entry) -> str:
     if entry.state == OPEN:
         return "Open"
     who = ", ".join(t for t in (entry.person, entry.date) if t)
+    if entry.seen_by and entry.state != OUT:
+        return f"{who}, checked by {entry.seen_by}"
     return f"Left out, {who}" if entry.state == OUT and who else who or entry.state
 
 

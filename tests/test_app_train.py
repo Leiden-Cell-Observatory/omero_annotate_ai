@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -79,6 +80,9 @@ class Models:
             if int(Path(own).read_text().split()[-1]) < 6:
                 found[:, 12:] = 2
         return found
+
+    def made_with(self, model, params):
+        return f"{model}:{Path(params['own_model']).name} version=4.2.1.1 device=cpu"
 
     def release(self):
         self.released += 1
@@ -290,6 +294,15 @@ class TestTraining:
         assert info.score_half["extra"] == 2 and info.score["extra"] == 0
         assert info.record["scoring"]["params"] == training.SETTINGS
         assert info.record["scoring"]["learned"]["images"] == 5
+        assert info.record["scoring"]["model"] == (
+            "cellpose4:model version=4.2.1.1 device=cpu"
+        )
+        kept = training.folder_of_models(page.ts) / f"{info.file_name}.found.zip"
+        tested = {
+            f"{i['annotation_id']}.tif" for i in info.record["images"] if "score" in i
+        }
+        with zipfile.ZipFile(kept) as found:
+            assert set(found.namelist()) == tested and len(tested) == 2
         # what "before training" means: the model the training started from
         params = info.record["training"]["params"]
         assert params["pretrained_model"] == training.SETTINGS["variant"]
@@ -769,6 +782,8 @@ class TestModels:
     def test_delete_and_run(self, qtbot, window, tmp_path, monkeypatch):
         ts = make_set(tmp_path)
         self.save(ts)
+        (model,) = training.model_files.local_models(training.folder_of_models(ts))
+        (training.folder_of_models(ts) / f"{model.file_name}.found.zip").touch()
         with monkeypatch.context() as without:
             without.delattr(MainWindow, "run_model")
             page = shown(qtbot, window, ts)
