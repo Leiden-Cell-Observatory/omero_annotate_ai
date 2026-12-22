@@ -33,8 +33,10 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ..trainingset import needs_omero
 from . import envs, theme, training
 from .jobs import Job
+from .labels import NameLabel
 from .mistakes import Gallery
 from .overview import _bar, _button, count, when
 from .training import Facts, Model
@@ -74,7 +76,7 @@ class TrainPage(QWidget):
         bar.setContentsMargins(8, 8, 12, 8)
         self.back = _button("Overview", self.leave, link=True)
         bar.addWidget(self.back)
-        bar.addWidget(_text(ts.name, "strong", wrap=False))
+        bar.addWidget(NameLabel(ts.name))
         bar.addStretch(1)
 
         self.title = _text("Train a model", "title")
@@ -741,9 +743,10 @@ class TrainPage(QWidget):
         return self.busy
 
     def connection_changed(self) -> None:
-        """Another user may not see this set. A training goes on: its model is kept on
-        this computer, and can be saved on OMERO later."""
-        if not self.ts.is_local and not self.busy:
+        """Another user may not see this set, and its images are read with the old
+        connection. A training goes on: its model is kept on this computer, and can be
+        saved on OMERO later."""
+        if needs_omero(self.ts.config) and not self.busy:
             self.window_.go_home()
 
     def close_page(self) -> None:

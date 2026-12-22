@@ -166,6 +166,21 @@ class TestConnectionHistory:
         assert manager.load_connection_history() == []
         assert manager.delete_connection("omero.example.org", "alice") is False
 
+    def test_two_servers_on_one_machine_are_two_entries(self, manager):
+        """They overwrote each other: the list offered only the last one."""
+
+        def ports():
+            return [s.port for s in manager.known_servers()]
+
+        for port in (6064, 4064, None):  # 4064 is the default
+            manager.save_connection_details("localhost", "alice", None, port)
+        assert ports() == [None, 6064]
+        first, second = manager.known_servers()
+        manager.forget_server(first)
+        assert ports() == [6064]
+        manager.forget_server(second)
+        assert ports() == []
+
     def test_history_round_trips_the_port(self, manager):
         manager.save_connection_details("omero.example.org", "alice", None, 6064)
 

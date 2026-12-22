@@ -9,18 +9,20 @@ window to go elsewhere (:meth:`MainWindow.open_set`, :meth:`MainWindow.go_home`,
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 from collections.abc import Callable
+from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
+import Ice
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QKeySequence, QShortcut
 from qtpy.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -30,15 +32,27 @@ from qtpy.QtWidgets import (
 )
 
 from ..bundle import home_dir
-from ..errors import ConnectionFailed, OmeroAnnotateAIError
-from ..napari_plugin._workers import Worker
+from ..core.annotation_config import AnnotationConfig
+from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
+from ..napari_plugin._workers import Worker, is_gone
 from . import theme
 from .explore_data import View
+from .labels import wrapped
 from .models import ModelError, ModelWorkers
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "OMERO Annotate"
+CLOSE_SECONDS = 15
+"""How long a closed (hidden) window waits for what OMERO is still saving. An upload
+takes a second or two; one cut off here is repaired when the set is opened again."""
+SLOW_SECONDS = 10
+"""When a call to OMERO that still runs is mentioned: one that hangs never fails."""
+LOOK_MS = 1000
+WAITING = (
+    f"Still waiting for OMERO, for more than {SLOW_SECONDS} seconds now. If this goes "
+    "on, check the network."
+)
 Ref = int | Path
 """A training set as the core opens it: a tracking-table ID or a set folder."""
 
@@ -50,6 +64,11 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     if isinstance(exc, ModelError):
         return str(exc), exc.details or details
     if isinstance(exc, ConnectionFailed):
+        if _no_answer(exc):
+            return (
+                "The OMERO server does not answer. Check its address and the network.",
+                details,
+            )
         return (
             str(exc).splitlines()[0]
             or "The connection to OMERO failed. Check the network and log in again.",
@@ -65,6 +84,15 @@ def sentence(exc: BaseException, doing: str) -> tuple[str, str]:
     )
 
 
+def _no_answer(exc: BaseException | None) -> bool:
+    """Whether the network is behind ``exc``: OMERO's own library names only that."""
+    while exc is not None:
+        if isinstance(exc, Ice.LocalException):
+            return True
+        exc = exc.__cause__
+    return False
+
+
 class MessageLine(QFrame):
     """One line at the bottom of the window; *Copy details* when there are any."""
 
@@ -73,8 +101,7 @@ class MessageLine(QFrame):
         self.setProperty("role", "bar-bottom")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 4, 8, 4)
-        self.text = QLabel()
-        self.text.setWordWrap(True)
+        self.text = wrapped()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.copy = QPushButton("Copy details")
         self.copy.setProperty("role", "link")
@@ -102,7 +129,10 @@ class MessageLine(QFrame):
         if clipboard is not None:
             clipboard.setText(self.details)
         self.copy.setText("Copied")
-        QTimer.singleShot(1500, lambda: self.copy.setText("Copy details"))
+        QTimer.singleShot(1500, self._copy_again)  # a method: not called once deleted
+
+    def _copy_again(self) -> None:
+        self.copy.setText("Copy details")
 
 
 class MainWindow(QMainWindow):
@@ -120,10 +150,13 @@ class MainWindow(QMainWindow):
         self.models = models if models is not None else ModelWorkers()
         self.conn: Any = None
         self.server = ""  # "user @ host" of the connection
+        self._opening = False
         self.explored: dict[Path, View] = {}
         """What was chosen on the explore page, per set folder."""
         self._closing = False
         self._closed = False
+        self.unfinished = False
+        """After closing: a call to OMERO or a model never ended (see ``__main__``)."""
 
         central = QWidget()
         layout = QVBoxLayout(central)
@@ -135,6 +168,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.message)
         self.setCentralWidget(central)
         self.resize(1240, 800)
+        self._look = QTimer(self)
+        self._look.setInterval(LOOK_MS)
+        self._look.timeout.connect(self._say_if_slow)
+        self._look.start()
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, activated=self.toggle_theme)
 
     # --- pages ------------------------------------------------------------------
@@ -198,22 +235,32 @@ class MainWindow(QMainWindow):
         if isinstance(ref, int) and self.conn is None:
             self.log_in(lambda: self._open(ref, then, words, read_only))
             return
-        from ..trainingset import TrainingSet
+        if self._opening:  # a double-click asks twice
+            return
+        from ..trainingset import TrainingSet, needs_omero
         from .account import enter_group_of
 
         conn, home = self.conn, self.home
+        self._opening = True
         self.say(words)
 
         def open_it() -> TrainingSet:
-            if isinstance(ref, int):
-                enter_group_of(conn, ref)
+            enter_group_of(conn, ref)
             return TrainingSet.open(ref, conn, home=home, read_only=read_only)
 
         def opened(ts: TrainingSet) -> None:
+            self._opening = False
             self.message.clear()
+            if self.conn is not conn and needs_omero(ts.config):
+                return  # logged out meanwhile: it could not read an image
             then(ts)
 
-        self.run_io(open_it, opened, "open the set")
+        def failed(exc: BaseException) -> None:
+            self._opening = False
+            if isinstance(exc, WrongServer):
+                self.log_in(lambda: self._open(ref, then, words, read_only), exc.host)
+
+        self.run_io(open_it, opened, "open the set", failed)
 
     def annotate(
         self,
@@ -231,7 +278,10 @@ class MainWindow(QMainWindow):
         """
         if ts.read_only:  # opened only to look at: open it again, for work
             ref = ts.bundle_dir if ts.is_local else ts.table_id
-            self.open_set(ref, review=review, ids=ids, at=at, back=back)
+            self.with_login(
+                ts.config,
+                lambda: self.open_set(ref, review=review, ids=ids, at=at, back=back),
+            )
             return
         from .annotate_page import AnnotatePage
 
@@ -286,10 +336,21 @@ class MainWindow(QMainWindow):
             dialog.connected.connect(lambda: then())
         dialog.open()
 
+    def with_login(self, config: AnnotationConfig, then: Callable[[], None]) -> None:
+        """Run ``then``, after a login if the set needs OMERO and there is none. (A
+        login to the wrong server is found, and told, when the set is opened.)"""
+        from ..trainingset import needs_omero
+
+        if self.conn is None and needs_omero(config):
+            server = config.omero_server
+            self.log_in(then, server.host if server else None)
+        else:
+            then()
+
     def set_connection(self, conn: Any, server: str) -> None:
         old, self.conn, self.server = self.conn, conn, server
         if old is not None and old is not conn:
-            self.io.run(lambda: _close_quietly(old), lambda _: None, lambda _: None)
+            self.io.run(lambda: close_quietly(old), lambda _: None, lambda _: None)
         self.account_changed()
 
     def account_changed(self) -> None:
@@ -311,7 +372,7 @@ class MainWindow(QMainWindow):
 
         def on_error(exc: BaseException) -> None:
             self.problem(exc, doing)
-            if failed is not None:
+            if failed is not None and not is_gone(failed):
                 failed(exc)
 
         self.io.run(fn, done, on_error)
@@ -321,10 +382,36 @@ class MainWindow(QMainWindow):
         if not self._closing:
             self.message.show_text(text, details)
 
+    def _say_if_slow(self) -> None:
+        since = self.io.busy_since
+        slow = since is not None and time.monotonic() - since > SLOW_SECONDS
+        told = self.message.text.text() == WAITING
+        if slow and self.conn is not None and not self.message.details:
+            if not told:
+                self.say(WAITING)
+        elif told:
+            self.message.clear()
+
     def problem(self, exc: BaseException, doing: str) -> None:
         text, details = sentence(exc, doing)
         logger.error("Could not %s", doing, exc_info=exc)
         self.say(text, details)
+
+    def unexpected(self, kind: type[BaseException], exc: BaseException, _: Any) -> None:
+        """``sys.excepthook`` of the app: an error nobody handled becomes a message.
+
+        Without it PyQt ends the process when a slot raises, with every outline that
+        is not saved yet. The details name code lines, not the values in them.
+        """
+        if issubclass(kind, KeyboardInterrupt):  # Ctrl+C in the terminal
+            self.close()
+            return
+        logger.error("Unexpected error", exc_info=exc)
+        self.say(
+            "Something went wrong, but the app is still running. Copy the details and "
+            "send them to whoever looks after the app.",
+            "".join(traceback.format_exception(exc)),
+        )
 
     def toggle_theme(self) -> None:
         app = QApplication.instance()
@@ -353,20 +440,22 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
         self._closing = True
+        self.hide()  # gone at once, whatever the network does
+        until = time.monotonic() + CLOSE_SECONDS
         if page is not None:
             self._close_page(page)
         # The IO worker runs jobs in order: once the connection is closed, whatever
         # the page queued (ending its session, releasing claims) has run too.
         last = self.io.run(
-            lambda: _close_quietly(self.conn), lambda _: None, lambda _: None
+            lambda: close_quietly(self.conn), lambda _: None, lambda _: None
         )
-        try:
-            last.result(timeout=30)
-        except Exception:  # noqa: BLE001 - quitting; the next open repairs the set
-            logger.warning("Closing: the last OMERO calls did not finish in time")
-        self.io.shutdown()
-        self.compute.shutdown()
-        self.models.close()
+        wait([last], CLOSE_SECONDS)
+        done = self.io.shutdown(timeout=0)
+        self.models.close()  # ends the call the compute worker may be waiting for
+        done &= self.compute.shutdown(timeout=max(0, until - time.monotonic()))
+        self.unfinished = not done
+        if not done:  # the next open repairs the set
+            logger.warning("Closing: the last calls did not finish in time")
         self._closed = True
         super().closeEvent(event)
 
@@ -379,7 +468,7 @@ class MainWindow(QMainWindow):
                 logger.exception("Closing %s", type(page).__name__)
 
 
-def _close_quietly(conn: Any) -> None:
+def close_quietly(conn: Any) -> None:
     if conn is None:
         return
     try:

@@ -103,17 +103,30 @@ def describe(model: str, params: Mapping[str, Any]) -> str:
 # (Apple) or "cpu". Loading gets `gpu`, False where a GPU gave wrong results when the
 # model was installed. Cellpose's `gpu=True` takes any of the three, best first.
 
-# On macOS 26 the GPU gives wrong numbers, without an error, for linear layers with a bias
-# of some sizes (PyTorch 2.8 to 2.14; not on macOS 15): Cellpose 4 finds nothing. In two
-# steps the numbers are right, and as fast.
+# From macOS 26 on, PyTorch (2.8 to 2.14) on the GPU gives wrong numbers, without an error,
+# for linear layers with a bias of some sizes: Cellpose 4 finds nothing and micro-SAM
+# outlines something else. In two steps the numbers are right. Its attention routine
+# failed to compile there in 16 bits, which micro-SAM uses; written out it works. Measured
+# on GitHub's Macs: the same outlines as on the processor. macOS 15 needs neither.
 TORCH = """
+import math, platform
 import torch
-if torch.backends.mps.is_available():
-    linear_with_bias = torch.nn.functional.linear
+if torch.backends.mps.is_available() and int(platform.mac_ver()[0].split(".")[0]) > 15:
+    functional = torch.nn.functional
+    whole_linear = functional.linear
+    whole_attention = functional.scaled_dot_product_attention
     def linear(x, weight, bias=None):
-        y = linear_with_bias(x, weight)
+        y = whole_linear(x, weight)
         return y if bias is None else y + bias
-    torch.nn.functional.linear = linear
+    def attention(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, **more):
+        if attn_mask is not None or dropout_p or is_causal or more:
+            return whole_attention(
+                q, k, v, attn_mask, dropout_p, is_causal, scale=scale, **more
+            )
+        scale = scale or 1 / math.sqrt(q.shape[-1])
+        return ((q * scale) @ k.transpose(-2, -1)).softmax(-1) @ v
+    functional.linear = linear
+    functional.scaled_dot_product_attention = attention
 """
 
 MICROSAM_LOAD = (

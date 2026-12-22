@@ -28,8 +28,13 @@ Newest first. The full list of pull requests per version is on
   OMERO next to the set's table, with a record of the images it learned from (and their
   digests), settings, seed, package versions and scores; `list_models` and `fetch` get
   it on another computer, and `delete_training_set` deletes it with the set.
+- **A set opened on the wrong OMERO server is refused** (`WrongServer`, which names the
+  right one). A set kept in a folder used to read whatever images had its IDs on the
+  server logged in to. The same server under two names is recognised by its database.
 - **Look at a set without changing it:** `TrainingSet.open(..., read_only=True)` repairs,
   claims and writes nothing. `ts.may_write` tells whether OMERO lets you change the set.
+- **Two OMERO servers on one machine** (`localhost` and `localhost:6064`) are two entries in
+  the list of known servers; they overwrote each other.
 - **New extras:** `omero-annotate-ai[cellpose]` and `omero-annotate-ai[biapy]`.
 - The package root, and so the `omero-annotate-ai train` command, imports without
   omero-py; the OMERO-backed names (`TrainingSet`, `export_training_set`, ...) load on

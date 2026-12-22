@@ -409,24 +409,27 @@ class TestMicroSamScript:
 
 @pytest.mark.unit
 class TestTorchScripts:
-    def test_a_linear_layer_on_a_mac_is_done_in_two_steps(self, monkeypatch):
+    @pytest.mark.parametrize(("system", "changed"), [("26.7.3", True), ("15.8", False)])
+    def test_on_a_new_macos_layers_are_done_in_steps(
+        self, monkeypatch, system, changed
+    ):
         torch = pytest.importorskip("torch")
-        asked = []
-        plain = torch.nn.functional.linear
-
-        def linear(x, weight, bias=None):
-            asked.append(bias)
-            return plain(x, weight, bias)
-
-        monkeypatch.setattr(torch.nn.functional, "linear", linear)
+        functional = torch.nn.functional
+        linear, attention = functional.linear, functional.scaled_dot_product_attention
+        monkeypatch.setattr(functional, "linear", linear)  # put back afterwards
+        monkeypatch.setattr(functional, "scaled_dot_product_attention", attention)
         monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
-        layer, x = torch.nn.Linear(5, 3), torch.ones(2, 5)
-        expected = layer(x)
+        monkeypatch.setattr("platform.mac_ver", lambda: (system, ("", "", ""), ""))
         exec(TORCH, {})
-        assert torch.allclose(layer(x), expected)
-        without = torch.nn.Linear(5, 3, bias=False)
-        assert torch.equal(without(x), plain(x, without.weight))
-        assert asked[1:] == [None, None]  # never with a bias
+        assert (functional.linear is not linear) is changed
+        x, weight, bias = torch.randn(2, 5), torch.randn(3, 5), torch.randn(3)
+        for b in (bias, None):
+            assert torch.allclose(functional.linear(x, weight, b), linear(x, weight, b))
+        q, k, v = torch.randn(3, 2, 4, 6, 8)
+        mask = torch.ones(6, 6, dtype=torch.bool).tril()
+        for how in ({}, {"dropout_p": 0.0}, {"scale": 0.3}, {"attn_mask": mask}):
+            ours = functional.scaled_dot_product_attention(q, k, v, **how)
+            assert torch.allclose(ours, attention(q, k, v, **how), atol=1e-6)
 
     @pytest.mark.parametrize(
         ("device", "slow", "half"),

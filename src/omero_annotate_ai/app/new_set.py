@@ -532,9 +532,13 @@ class NewSetDialog(QDialog):
         on = self.more_box.isHidden()
         self.more.setText("Fewer options" if on else "More options")
         self.more_box.setVisible(on)
+        if on:  # once the layout has made room for it
+            QTimer.singleShot(50, self._scroll_to_more)  # not called once deleted
+
+    def _scroll_to_more(self) -> None:
         bar = self.scroll.verticalScrollBar()
-        if on and bar is not None:  # once the layout has made room for it
-            QTimer.singleShot(50, lambda: bar.setValue(self.more.y() - 8))
+        if bar is not None:
+            bar.setValue(self.more.y() - 8)
 
     def _show_option(self, key: str, visible: bool) -> None:
         for widget in self._more_rows[key]:

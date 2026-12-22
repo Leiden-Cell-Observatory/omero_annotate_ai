@@ -849,6 +849,20 @@ class TestImages:
         monkeypatch.setitem(sys.modules, name, module)
         return annotated
 
+    @pytest.mark.parametrize("source", ["omero", "zarr"])
+    def test_another_login_leaves_the_page_if_it_reads_from_omero(
+        self, qtbot, window, tmp_path, source
+    ):
+        """Also a set kept on this computer: its images came by the old connection."""
+        config, images, omero = omero_set(tmp_path, n_images=2)
+        config.storage = "local"
+        ts = create_set(config, images, omero, tmp_path / "home")
+        ts._config.zarr.uris = ["https://example.org/a.zarr"]
+        ts._config.source = source
+        page = explore(qtbot, window, ts)
+        window.set_connection(None, "")
+        assert (window.page is page) == (source == "zarr")
+
     def test_who_may_only_look_cannot_check(
         self, qtbot, window, tmp_path, shared, monkeypatch, opened
     ):
