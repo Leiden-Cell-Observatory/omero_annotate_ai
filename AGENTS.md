@@ -65,6 +65,7 @@ a new file per feature.
 | `omero/model_files.py` | `test_model_files.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
+| `app/run_model.py`, `run_page.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
 | `installer/`, `install.sh` | `test_installer.py` (uv replaced by a recorder; `installer.yml` installs for real, on request) |
 | whole workflow on Docker OMERO | `test_functional_workflow.py` |

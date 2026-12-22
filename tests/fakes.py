@@ -358,6 +358,24 @@ def omero_set(tmp_path, n_images=3):
     return config, source, FakeOmero()
 
 
+def plate_uris(conditions):
+    """For ``TrainingSet.get_image_uris``: every image of the fake source, in a well of
+    its own with the metadata ``conditions[image_id]``."""
+
+    def get_image_uris(self):
+        self._omero_wells = {
+            omero_uri(i): {
+                "well": f"A{i}",
+                "field": "0",
+                "well_metadata": conditions[i],
+            }
+            for i in self.image_source.arrays
+        }
+        return sorted(self._omero_wells)
+
+    return get_image_uris
+
+
 def image_mask(pixels):
     """The scripted user's mask: the whole plane, labelled with the image's ID."""
     return np.full(np.asarray(pixels).shape, int(np.asarray(pixels).max()), np.uint16)

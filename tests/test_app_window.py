@@ -117,7 +117,9 @@ class TestSetsPage:
             "omero_sets",
             lambda conn, known: [SetEntry(42, "shared", "OMERO omero.example.org")],
         )
-        summary = Mock(progress={"training": (14, 50), "validation": (0, 10)})
+        summary = Mock(
+            progress={"training": (14, 50), "validation": (0, 10)}, unchecked=3
+        )
         real = sets_page.summarize
         monkeypatch.setattr(
             sets_page,
@@ -130,7 +132,7 @@ class TestSetsPage:
         qtbot.waitUntil(lambda: page.list.count() == 2, timeout=5000)
         qtbot.waitUntil(lambda: rows(page)[1].progress.text() != "", timeout=5000)
         assert [r.name.text() for r in rows(page)] == ["organoids", "shared"]
-        assert rows(page)[1].progress.text() == "14 of 60 images"
+        assert rows(page)[1].progress.text() == "14 of 60 images, 3 not checked"
 
     def test_no_sets_says_what_to_do(self, qtbot, window):
         window.go_home()

@@ -52,11 +52,12 @@ class SetEntry:
 
 
 def progress_words(summary: TrainingSetSummary) -> str:
-    """'14 of 60 images', over all splits."""
+    """'14 of 60 images', over all splits; and how many only a model has outlined."""
     done = sum(d for d, _ in summary.progress.values())
     total = sum(t for _, t in summary.progress.values())
     noun = "image" if total == 1 else "images"
-    return f"{done} of {total} {noun}"
+    left = f", {summary.unchecked} not checked" if summary.unchecked else ""
+    return f"{done} of {total} {noun}{left}"
 
 
 def local_sets(home: Path) -> list[SetEntry]:
@@ -226,7 +227,8 @@ class SetsPage(QWidget):
                 self._fill_progress(conn, entry, generation)
 
         def failed(_: BaseException) -> None:
-            self.status.setText("The sets on OMERO could not be listed.")
+            if generation == self._generation:
+                self.status.setText("The sets on OMERO could not be listed.")
 
         self.window_.run_io(
             lambda: omero_sets(conn, known), listed, "list the sets on OMERO", failed
@@ -309,3 +311,4 @@ class SetsPage(QWidget):
 
     def close_page(self) -> None:
         self._closed = True
+        self._generation += 1  # answers still on their way find no page

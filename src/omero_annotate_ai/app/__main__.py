@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     theme.apply(app, args.theme)
     window = MainWindow()
     window.go_home()
+    window.offer_interrupted()
     window.show()
     return app.exec()
 

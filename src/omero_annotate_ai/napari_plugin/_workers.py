@@ -18,6 +18,7 @@ back through a Qt signal, which Qt queues onto the thread of the receiving objec
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -56,14 +57,20 @@ class Worker:
     def __init__(self, name: str) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
         self._delivery = _Delivery()
+        self._wanted = 0.0
 
     def run(
         self,
         fn: Callable[[], T],
         on_done: Callable[[T], None],
         on_error: ErrorHandler,
+        *,
+        background: bool = False,
     ) -> Future[T]:
-        """Run ``fn`` on the worker thread; ``on_done``/``on_error`` run on the main thread."""
+        """Run ``fn`` on the worker thread; ``on_done``/``on_error`` run on the main
+        thread. ``background``: nobody waits for it (see :meth:`quiet_for`)."""
+        if not background:
+            self._wanted = time.monotonic()
 
         def job() -> T:
             try:
@@ -76,6 +83,10 @@ class Worker:
             return value
 
         return self._executor.submit(job)
+
+    def quiet_for(self) -> float:
+        """Seconds since somebody last asked for something, background jobs apart."""
+        return time.monotonic() - self._wanted
 
     def shutdown(self) -> None:
         """Stop: drop queued jobs, wait for the running one, ignore late results."""
