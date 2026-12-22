@@ -442,23 +442,28 @@ class AnnotationSession:
 
     def _choose(self, only: Collection[str] | None) -> list[Row]:
         """The next batch's units; on OMERO sets, claimed for this session."""
-        if not self._set.is_local:
-            self._set.refresh()
-        pending = self._pending(only)
-        pending.sort(key=lambda a: a.annotation_id in self._unreadable)
         if self._set.is_local:
+            pending = self._in_order(only)
             return pending[: self._batch_size or len(pending)]
-        size = self._batch_size or len(pending)
-        taken = set(
-            claims.claim(
-                self._set,
-                self.token,
-                [a.annotation_id for a in pending],
-                size,
-                annotated=self.review,
+        for _ in self._set.rows:  # a colleague may be a moment earlier: then others
+            self._set.refresh()
+            pending = self._in_order(only)
+            if not pending:
+                break
+            keys = [a.annotation_id for a in pending]
+            size = self._batch_size or len(keys)
+            taken = set(
+                claims.claim(self._set, self.token, keys, size, annotated=self.review)
             )
+            if taken:
+                return [a for a in pending if a.annotation_id in taken]
+        return []
+
+    def _in_order(self, only: Collection[str] | None) -> list[Row]:
+        """The pending units; those that could not be loaded come last."""
+        return sorted(
+            self._pending(only), key=lambda a: a.annotation_id in self._unreadable
         )
-        return [a for a in pending if a.annotation_id in taken]
 
     def next_batch(self, only: Collection[str] | None = None) -> Batch | None:
         """Load the next pending units (pixels, context channels, input images), or

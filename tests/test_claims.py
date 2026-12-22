@@ -281,6 +281,41 @@ class TestConcurrentWrites:
         assert session_a.next_batch() is None
         assert table(omero, a).loc[unit, "claimed_by"] == "9@tester/b"
 
+    def test_another_image_when_a_colleague_was_a_moment_earlier(self, tmp_path, on):
+        a, b, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_claims():
+            on("b")
+            claims.claim(b, "9@tester/b", [first], 1)
+            on("a")
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        omero.hooks["slice"] = b_claims
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+
+    def test_of_two_claiming_at_once_one_gets_the_image(
+        self, tmp_path, on, monkeypatch
+    ):
+        a, _, _, omero = two_computers(tmp_path, on, n_images=2)
+        first, second = [r.annotation_id for r in a.rows]
+
+        def b_writes_too(_seconds):  # it saw the image free before a wrote
+            frame = omero.tables[a.table_id]
+            frame.loc[frame["annotation_id"] == first, "claimed_by"] = "9@tester/b"
+            frame.loc[frame["annotation_id"] == first, "claimed_at"] = claims.now()
+
+        on("a")
+        session = a.start_session(batch_size=1)
+        monkeypatch.setattr(claims.time, "sleep", b_writes_too)
+        batch = session.next_batch()
+        assert batch is not None
+        assert [i.annotation_id for i in batch.items] == [second]
+        assert table(omero, a).loc[first, "claimed_by"] == "9@tester/b"
+
     def test_a_note_on_another_computers_session_is_kept(self, tmp_path, on):
         a, b, source, omero = two_computers(tmp_path, on)
         on("a")
