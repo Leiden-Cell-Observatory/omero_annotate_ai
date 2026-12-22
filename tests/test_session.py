@@ -77,6 +77,7 @@ class TestAnnotationSession:
         session = pipeline.start_session()
         pipeline.conn.keepAlive.return_value = False
         pipeline.conn.connect.return_value = False  # cannot be restored
+        pipeline.conn.getLastError.return_value = None
 
         session.finish("offline", status="interrupted")
 
