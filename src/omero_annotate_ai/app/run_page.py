@@ -24,10 +24,8 @@ from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import QPixmap
 from qtpy.QtWidgets import (
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QLabel,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -42,22 +40,15 @@ from ..processing.model_record import (
 )
 from ..rows import Row, checked_by_person, condition, unchecked
 from ..trainingset import TrainingSet, needs_omero
-from . import run_model, theme, training
+from ..words import count
+from . import parts, run_model, theme, training
 from .account import AccountButton
 from .background import Background, duration, ready_at
 from .explore_cache import count_objects
-from .labels import NameLabel
+from .labels import NameLabel, plain, wrapped
 from .overview import (
-    _bar,
-    _button,
-    _heading,
-    _muted,
-    _strong,
-    _Table,
-    _words,
     clock,
     condition_keys,
-    count,
 )
 from .run_model import TRY_FIRST, Cover, Item, Run, Sample
 from .save_cellprofiler import gigabytes
@@ -420,11 +411,8 @@ class RunPage(QWidget):
         self._closed = False
         self._asked = 0  # answers about a model chosen earlier are dropped
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(8, 8, 12, 8)
-        self.back = _button("Sets", window.go_home, link=True)
+        top, bar = parts.bar("bar-top", 8, 8, 12, 8)
+        self.back = parts.link("Sets", window.go_home)
         self.name = NameLabel(ts.name)
         bar.addWidget(self.back)
         bar.addWidget(self.name, 1)
@@ -433,31 +421,31 @@ class RunPage(QWidget):
 
         self.summary = QLabel("Reading the set")
         self.summary.setProperty("role", "title")
-        self.progress = _bar()
+        self.progress = parts.progress_bar()
         self.progress.setAccessibleName("How far the run is")
         self.progress.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.news = _words()
+        self.news = parts.Note()
         self.model = QComboBox()
         self.model.setAccessibleName("Model")
         self.model.currentIndexChanged.connect(self._model_chosen)
-        self.model_name = _strong("Model")
-        self.score = _muted("")
+        self.model_name = plain("Model", "strong")
+        self.score = wrapped(role="muted")
         model_line = QHBoxLayout()
         model_line.setSpacing(12)
         model_line.addWidget(self.model_name)
         model_line.addWidget(self.model)
         model_line.addWidget(self.score, 1)
-        self.warning = _words()
+        self.warning = parts.Note()
 
-        self.run = _button("", self.start_run)
-        self.stop = _button("Stop", self.stop_run)
-        self.check = _button("", self.check_all)
-        self.one = _button("One by one", self.check_one_by_one)
-        self.correct = _button("", self.correct_marked)
-        self.save = _button("Save for CellProfiler", self._save)
-        self.over = _button("Overview", self._overview)
-        self.again = _button("Try again", self._try)
-        self.train = _button("Train a model", lambda: window.train(self.ts))
+        self.run = parts.button("", self.start_run)
+        self.stop = parts.button("Stop", self.stop_run)
+        self.check = parts.button("", self.check_all)
+        self.one = parts.button("One by one", self.check_one_by_one)
+        self.correct = parts.button("", self.correct_marked)
+        self.save = parts.button("Save for CellProfiler", self._save)
+        self.over = parts.button("Overview", self._overview)
+        self.again = parts.button("Try again", self._try)
+        self.train = parts.button("Train a model", lambda: window.train(self.ts))
         actions = QHBoxLayout()
         actions.setSpacing(8)
         for button in (
@@ -473,7 +461,7 @@ class RunPage(QWidget):
         ):
             button.hide()
             actions.addWidget(button)
-        self.cost = _muted("")
+        self.cost = wrapped(role="muted")
         actions.addWidget(self.cost, 1)
 
         self.pictures = QWidget()
@@ -485,10 +473,10 @@ class RunPage(QWidget):
         first = QVBoxLayout(self.first)
         first.setContentsMargins(0, 8, 0, 0)
         first.setSpacing(12)
-        first.addLayout(_heading("Look at first"))
-        self.groups = _Table(stretch=(3, 1, 1, 0))
+        first.addLayout(parts.heading("Look at first"))
+        self.groups = parts.Table(stretch=(3, 1, 1, 0))
         first.addWidget(self.groups)
-        self.sampled = _words()
+        self.sampled = parts.Note()
 
         self.key = QComboBox()
         self.key.setAccessibleName("Compare the images by")
@@ -499,16 +487,16 @@ class RunPage(QWidget):
         split.setSpacing(12)
         head = QHBoxLayout()
         head.setSpacing(12)
-        self.by = _strong("")
+        self.by = plain(role="strong")
         head.addWidget(self.by)
         head.addWidget(self.key)
         head.addStretch(1)
-        self.conditions = _Table(stretch=(1, 1, 1, 1, 1, 1))
+        self.conditions = parts.Table(stretch=(1, 1, 1, 1, 1, 1))
         split.addLayout(head)
-        self.weak = _words()  # right above the counts it is about
+        self.weak = parts.Note()  # right above the counts it is about
         split.addWidget(self.weak)
         split.addWidget(self.conditions)
-        self.failures = _words()
+        self.failures = parts.Note()
 
         body = QWidget()
         column = QVBoxLayout(body)
@@ -527,16 +515,11 @@ class RunPage(QWidget):
         column.addWidget(self.sampled)
         column.addWidget(self.split)
         column.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(body)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(top)
-        layout.addWidget(scroll, 1)
+        layout.addWidget(parts.scrolling(body, sideways=False), 1)
         self.setFocusProxy(self.back)
         for widget in (
             self.progress,
@@ -928,9 +911,7 @@ class RunPage(QWidget):
 
     def _make_primary(self, chosen: QWidget | None) -> None:
         for button in (self.run, self.correct, self.check, self.train):
-            button.setProperty("primary", "true" if button is chosen else "false")
-            button.style().unpolish(button)
-            button.style().polish(button)
+            parts.fill(button, button is chosen)
 
     def _show_before(self, plan: Plan) -> None:
         cover = plan.cover
@@ -1065,7 +1046,7 @@ class RunPage(QWidget):
         table.clear()
         table.add(
             *(
-                _muted(text)
+                wrapped(text, "muted")
                 for text in (
                     "",
                     "Images",
@@ -1081,7 +1062,7 @@ class RunPage(QWidget):
             table.add(
                 NameLabel(name),
                 *(
-                    QLabel(str(number)) if number else _muted("none")
+                    QLabel(str(number)) if number else wrapped("none", "muted")
                     for number in (
                         len(ids),
                         len(ids.intersection(cover.for_model)),
@@ -1100,7 +1081,7 @@ class RunPage(QWidget):
         table.clear()
         table.add(
             *(
-                _muted(text)
+                wrapped(text, "muted")
                 for text in (
                     "",
                     "Outlined",
@@ -1149,7 +1130,7 @@ class RunPage(QWidget):
         }
         for group in groups:
             left = [i for i in group.ids if i in open_]
-            button = _button(
+            button = parts.button(
                 "Check", lambda ids=left, why=group.why: self._glance(ids, why)
             )
             button.setAccessibleName(f"Check: {group.why}")
@@ -1157,7 +1138,7 @@ class RunPage(QWidget):
             self.groups.add(
                 NameLabel(group.why),
                 QLabel(count(len(group.ids), "image")),
-                _muted(f"{len(left)} not checked" if left else "all checked"),
+                wrapped(f"{len(left)} not checked" if left else "all checked", "muted"),
                 button,
             )
         if sample is not None:
@@ -1166,13 +1147,13 @@ class RunPage(QWidget):
     def _show_sample(self, sample: Sample, *, may: bool) -> None:
         """How good the outlines are on the whole, from images drawn at random."""
         why, left = "Drawn at random, to judge the whole run by", sample.unchecked
-        button = _button("Check", lambda: self._glance(left, why))
+        button = parts.button("Check", lambda: self._glance(left, why))
         button.setAccessibleName(f"Check: {why}")
         button.setVisible(bool(left) and may)
         self.groups.add(
-            _strong(why),
+            plain(why, "strong"),
             QLabel(count(len(sample.ids), "image")),
-            _muted(f"{len(left)} not checked" if left else "all checked"),
+            wrapped(f"{len(left)} not checked" if left else "all checked", "muted"),
             button,
         )
 
@@ -1191,11 +1172,7 @@ class RunPage(QWidget):
         )
 
     def _show_pictures(self, items: Iterable[Item], target: TrainingSet) -> None:
-        while (old := self.shown.takeAt(0)) is not None:
-            widget = old.widget()
-            if widget is not None:
-                widget.hide()
-                widget.deleteLater()
+        parts.clear(self.shown)
         rows = {r.annotation_id: r for r in target.rows}
         for item in items:
             words = [item.name, count(item.n_objects, "object")]
@@ -1312,7 +1289,7 @@ def _found_words(info: ModelInfo) -> str:
     score = info.score
     if not score["images"]:
         return "not tested"
-    return f"{score['matched']} of {score['truth']} found"
+    return f"{score['matched']:,} of {score['truth']:,} found"
 
 
 def _by_condition(rows: Sequence[Row], key: str) -> list[tuple[str, list[Row]]]:

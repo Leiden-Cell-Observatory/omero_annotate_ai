@@ -23,11 +23,9 @@ from qtpy.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +33,7 @@ from qtpy.QtWidgets import (
 from ..schema_export import annotation_set, write_ro_crate
 from ..sharing import copying, public_names
 from ..words import count
-from . import theme
+from . import parts, theme
 from .labels import wrapped
 from .save_cellprofiler import SaveJob, open_folder
 
@@ -166,12 +164,11 @@ class PublishDialog(QDialog):
         self.setWindowTitle(f"For publication: {ts.name}")
         self.setModal(True)
 
-        intro = QLabel(
+        intro = wrapped(
             "What others need to use and cite this set. It goes into the copies made "
-            "for them, and can wait until then."
+            "for them, and can wait until then.",
+            "muted",
         )
-        intro.setProperty("role", "muted")
-        intro.setWordWrap(True)
         self.title = QLineEdit(config.study.title if config.study else "")
         self.title.setPlaceholderText(ts.name)
         self.description = _text(config.description, "What the images show, and why")
@@ -185,10 +182,8 @@ class PublishDialog(QDialog):
         self.authors: list[PersonFields] = []
         for person in config.authors or [None]:
             self.add_author(person)
-        more = QPushButton("Add an author")
-        more.setProperty("role", "link")
+        more = parts.link("Add an author", self.one_more_author)
         more.setAutoDefault(False)
-        more.clicked.connect(self.one_more_author)
         self.people.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
 
         self.licence = QComboBox()
@@ -200,12 +195,11 @@ class PublishDialog(QDialog):
         number = public_names(config.model_copy(update={"extensions": {}})).get(
             ts.user or "", "a number"
         )
-        named = QLabel(
+        named = wrapped(
             f"These copies call you {number}, not by your login name. Enter your name here "
-            "only if you want to be named."
+            "only if you want to be named.",
+            "muted",
         )
-        named.setProperty("role", "muted")
-        named.setWordWrap(True)
         self.notes = QCheckBox("Include the notes people left for each other")
         publish = config.own_extension().get("publish", {})
         self.notes.setChecked(bool(publish.get("notes")))
@@ -234,14 +228,9 @@ class PublishDialog(QDialog):
         )
         form.addRow("The copy for others", about)
 
-        self.scroll = QScrollArea()  # a paper can have many authors
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.scroll.setWidget(self.fields)
-        self.error = QLabel()
-        self.error.setProperty("role", "error")
-        self.error.setWordWrap(True)
+        # A paper can have many authors.
+        self.scroll = parts.scrolling(self.fields, sideways=False)
+        self.error = wrapped(role="error")
         self.error.hide()
         self.outlined = any(r.processed and not r.excluded for r in ts.units())
         self.missing = wrapped()

@@ -26,7 +26,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from . import envs, theme
+from . import envs, parts, theme
 from .models import PARAMS, defaults
 
 if TYPE_CHECKING:
@@ -114,9 +114,7 @@ class ModelPanel(QFrame):
             self.model.addItem(envs.NAMES[model], model)
         self.every = QCheckBox("Run on every new image")
         self.every.setChecked(choice.every)
-        defaults_button = QPushButton("Defaults")
-        defaults_button.setProperty("role", "link")
-        defaults_button.clicked.connect(lambda: self._fill({}))
+        defaults_button = parts.link("Defaults", lambda: self._fill({}))
         self._rows = QWidget()
         self._rows.setProperty("role", "panel")
         self._form = QFormLayout(self._rows)

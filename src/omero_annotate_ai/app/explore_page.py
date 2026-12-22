@@ -27,7 +27,6 @@ from qtpy.QtWidgets import (
     QLabel,
     QLineEdit,
     QMenu,
-    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -39,7 +38,7 @@ from qtpy.QtWidgets import (
 from ..rows import apart
 from ..trainingset import needs_omero
 from ..words import count
-from . import theme
+from . import parts, theme
 from .explore_cache import Thumb, count_objects, drop_outdated, name_of, objects_path
 from .explore_data import (
     DONE,
@@ -172,21 +171,6 @@ def _toggle(text: str) -> QToolButton:
     return button
 
 
-def _link(text: str, do: Callable[[], Any]) -> QPushButton:
-    button = QPushButton(text)
-    button.setProperty("role", "link")
-    button.clicked.connect(lambda _=False: do())
-    return button
-
-
-def _bar(role: str, *margins: int) -> tuple[QFrame, QHBoxLayout]:
-    frame = QFrame()
-    frame.setProperty("role", role)
-    bar = QHBoxLayout(frame)
-    bar.setContentsMargins(*margins)
-    return frame, bar
-
-
 def _wrapping_bar(*margins: int, spacing: int) -> tuple[QFrame, FlowLayout]:
     """A bar that goes on on a second line where the window is too narrow."""
     frame = QFrame()
@@ -280,7 +264,7 @@ class ExplorePage(QWidget):
 
     def _top_bar(self) -> QFrame:
         frame, bar = _wrapping_bar(8, 8, 12, 8, spacing=6)
-        self.back = _link("Sets", self.window_.go_home)
+        self.back = parts.link("Sets", self.window_.go_home)
         self.as_images, self.as_objects = _toggle("Images"), _toggle("Objects")
         self.as_images.setToolTip("1")
         self.as_objects.setToolTip("2")
@@ -288,13 +272,10 @@ class ExplorePage(QWidget):
         for button, shown in ((self.as_images, False), (self.as_objects, True)):
             views.addButton(button)
             button.clicked.connect(lambda _, o=shown: self.show_view(objects=o))
-        self.summary = QLabel()
-        self.summary.setProperty("role", "muted")
-        self.progress = QProgressBar()
-        self.progress.setFixedSize(90, 6)
-        self.progress.setTextVisible(False)
+        self.summary = plain(role="muted")
+        self.progress = parts.progress_bar(90)
         self.progress.hide()
-        self.retry = _link("Try again", self.refresh)
+        self.retry = parts.link("Try again", self.refresh)
         self.retry.hide()
         self.their_images = QPushButton("Show their images")
         self.their_images.clicked.connect(self.show_their_images)
@@ -344,7 +325,7 @@ class ExplorePage(QWidget):
         self.of_objects = _toggle("")
         self.of_objects.setToolTip("Click to show the other images too")
         self.of_objects.clicked.connect(self._drop_their_images)
-        self.everything = _link("Show all", self.show_all)
+        self.everything = parts.link("Show all", self.show_all)
         self.search = QLineEdit(self.view.filter.text)
         self.search.setPlaceholderText("Image or well")
         self.search.setClearButtonEnabled(True)
@@ -359,10 +340,9 @@ class ExplorePage(QWidget):
         return frame
 
     def _skyline_bar(self) -> QFrame:
-        self.skyline_bar, bar = _bar("bar-top", 16, 6, 16, 6)
+        self.skyline_bar, bar = parts.bar("bar-top", 16, 6, 16, 6)
         bar.setSpacing(16)
-        self.scale = QLabel()
-        self.scale.setProperty("role", "muted")
+        self.scale = plain(role="muted")
         self.scale.setMinimumWidth(theme.scaled(120))
         bar.addWidget(self.scale)
         bar.addWidget(self.skyline, 1)
@@ -399,7 +379,7 @@ class ExplorePage(QWidget):
         return self.preview_box
 
     def _bottom_bar(self) -> QFrame:
-        frame, bar = _bar("bar-bottom", 16, 5, 16, 5)
+        frame, bar = parts.bar("bar-bottom", 16, 5, 16, 5)
         words = QVBoxLayout()
         words.setSpacing(0)
         self.about, self.origin = plain(), plain(role="muted")
@@ -606,7 +586,7 @@ class ExplorePage(QWidget):
     def _show_images(self) -> None:
         self.groups = arrange(self.entries, self.by, self.view.order, self.counts)
         keeps = self.view.filter.keeps
-        parts = [
+        groups = [
             Group(g.name, tuple(e for e in g.entries if keeps(e))) for g in self.groups
         ]
         wall = self.image_wall
@@ -619,7 +599,7 @@ class ExplorePage(QWidget):
             else ""
         )
         back_to, self._to_image = self._to_image, ""
-        wall.show_groups([g for g in parts if g.entries])
+        wall.show_groups([g for g in groups if g.entries])
         if back_to:
             wall.go_to(back_to)
         self._show_skyline()

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import QSize, Qt, Signal
 from qtpy.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -32,9 +31,9 @@ from ..omero.omero_utils import set_access
 from ..omero.tracking_table import find_tables
 from ..trainingset import TrainingSetSummary, on_server, summarize
 from ..words import count
-from . import theme
+from . import parts, theme
 from .account import AccountButton
-from .labels import NameLabel, plain
+from .labels import NameLabel, plain, wrapped
 from .models_dialog import show_models
 
 if TYPE_CHECKING:
@@ -149,21 +148,13 @@ class SetsPage(QWidget):
         self._closed = False
         self._generation = 0
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(16, 8, 12, 8)
-        title = QLabel("OMERO Annotate")
-        title.setProperty("role", "strong")
+        top, bar = parts.bar("bar-top", 16, 8, 12, 8)
+        title = plain("OMERO Annotate", "strong")
         self.account = AccountButton(window)
-        self.theme = QPushButton()
-        self.theme.setProperty("role", "link")
-        self.theme.clicked.connect(window.toggle_theme)
+        self.theme = parts.link("", window.toggle_theme)
         bar.addWidget(title)
         bar.addStretch(1)
-        self.models = QPushButton("Models")
-        self.models.setProperty("role", "link")
-        self.models.clicked.connect(lambda: show_models(window))
+        self.models = parts.link("Models", lambda: show_models(window))
         bar.addWidget(self.models)
         bar.addWidget(self.theme)
         bar.addWidget(self.account)
@@ -173,8 +164,7 @@ class SetsPage(QWidget):
         column.setContentsMargins(48, 32, 48, 24)
         column.setSpacing(16)
         head = QHBoxLayout()
-        heading = QLabel("Sets")
-        heading.setProperty("role", "title")
+        heading = plain("Sets", "title")
         self.new_button = QPushButton("New set")
         self.new_button.setProperty("primary", "true")
         self.new_button.clicked.connect(self.new_set)
@@ -185,9 +175,7 @@ class SetsPage(QWidget):
         self.list.setProperty("role", "sets")
         self.list.itemActivated.connect(self._activated)
         self.list.itemClicked.connect(self._activated)
-        self.status = QLabel()
-        self.status.setProperty("role", "muted")
-        self.status.setWordWrap(True)
+        self.status = wrapped(role="muted")
         column.addLayout(head)
         column.addWidget(self.list, 1)
         column.addWidget(self.status)

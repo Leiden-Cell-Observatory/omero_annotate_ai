@@ -25,7 +25,6 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -35,7 +34,7 @@ from ..bundle import home_dir
 from ..core.annotation_config import AnnotationConfig
 from ..errors import ConnectionFailed, OmeroAnnotateAIError, WrongServer
 from ..napari_plugin._workers import Worker, is_gone
-from . import theme
+from . import parts, theme
 from .background import Background, JobLine
 from .explore_data import View
 from .labels import wrapped
@@ -105,20 +104,13 @@ class MessageLine(QFrame):
         layout.setContentsMargins(12, 4, 8, 4)
         self.text = wrapped()
         self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.copy = QPushButton("Copy details")
-        self.copy.setProperty("role", "link")
-        self.copy.clicked.connect(self._copy)
-        self.action = QPushButton()
-        self.action.setProperty("role", "link")
-        self.action.clicked.connect(lambda _=False: self._act())
+        self.copy = parts.link("Copy details", self._copy)
+        self.action = parts.link("", lambda: self._act())
         self._act: Callable[[], Any] = self.clear
-        hide = QPushButton("Close")
-        hide.setProperty("role", "link")
-        hide.clicked.connect(self.clear)
         layout.addWidget(self.text, 1)
         layout.addWidget(self.action)
         layout.addWidget(self.copy)
-        layout.addWidget(hide)
+        layout.addWidget(parts.link("Close", self.clear))
         self.details = ""
         self.clear()
 

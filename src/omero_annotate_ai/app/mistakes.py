@@ -22,7 +22,7 @@ from qtpy.QtWidgets import QHBoxLayout, QSizePolicy, QToolButton, QWidget
 from ..bundle import pixel_digest
 from ..processing.model_record import ModelInfo
 from ..rows import Row
-from . import theme
+from . import parts, theme
 from .explore_cache import read_mask, read_pixels
 from .sample import blend, for_screen, to_qimage
 from .training import Mistakes, mistakes_of
@@ -56,9 +56,11 @@ def draw(ts: Any, row: Row, mistakes: Mistakes) -> Drawing | None:
     missed: list[np.ndarray] = []
     for value in np.unique(mask[mask != 0]):
         shape = (mask == value).astype(np.uint8)
-        parts, _ = cv2.findContours(shape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        outlines, _ = cv2.findContours(
+            shape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
         (missed if int(value) in mistakes.missed else found).extend(
-            part[:, 0].astype(float) for part in parts
+            part[:, 0].astype(float) for part in outlines
         )
     not_there = [np.asarray(o, dtype=float)[:, ::-1] for o in mistakes.not_there]
     x, y = (missed or not_there)[0].mean(axis=0)
@@ -169,10 +171,7 @@ class Gallery(QWidget):
     ) -> bool:
         """Show those of a model; ``read`` runs a job on the IO worker and gives its
         result, or the exception. Whether there are any."""
-        while (item := self._layout.takeAt(0)) is not None:
-            if (widget := item.widget()) is not None:
-                widget.hide()
-                widget.deleteLater()
+        parts.clear(self._layout)
         self.pictures = {}
         by_id: Mapping[str, Row] = {r.annotation_id: r for r in rows}
         for mistakes in [m for m in mistakes_of(info) if m.annotation_id in by_id][

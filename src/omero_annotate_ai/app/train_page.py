@@ -24,23 +24,21 @@ from qtpy.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMessageBox,
-    QProgressBar,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from ..trainingset import needs_omero
-from . import envs, theme, training
+from ..words import count
+from . import envs, parts, theme, training
 from .background import Awake, duration, ready_at
 from .jobs import Job
 from .labels import NameLabel, plain, tip, wrapped
 from .mistakes import Gallery
 from .models_dialog import show_models
-from .overview import _bar, _button, count, when
+from .overview import when
 from .training import Facts, Model
 
 if TYPE_CHECKING:
@@ -73,19 +71,16 @@ class TrainPage(QWidget):
         self._again = False  # the form was asked for although there is a model
         self.told.connect(self._show_step)
 
-        top = QFrame()
-        top.setProperty("role", "bar-top")
-        bar = QHBoxLayout(top)
-        bar.setContentsMargins(8, 8, 12, 8)
-        self.back = _button("Overview", self.leave, link=True)
+        top, bar = parts.bar("bar-top", 8, 8, 12, 8)
+        self.back = parts.link("Overview", self.leave)
         bar.addWidget(self.back)
         bar.addWidget(NameLabel(ts.name))
         bar.addStretch(1)
 
-        self.title = _text("Train a model", "title")
-        self.said = _text()  # why it cannot be trained, or why it stopped
-        self.copy = _button("Copy details", self._copy_details, link=True)
-        self.outline = _button("", self._outline)
+        self.title = wrapped("Train a model", "title")
+        self.said = wrapped()  # why it cannot be trained, or why it stopped
+        self.copy = parts.link("Copy details", self._copy_details)
+        self.outline = parts.button("", self._outline)
         body = QWidget()
         body.setMaximumWidth(960)
         column = QVBoxLayout(body)
@@ -103,16 +98,11 @@ class TrainPage(QWidget):
             column.addWidget(widget)
         column.addStretch(1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        scroll.setWidget(body)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(top)
-        layout.addWidget(scroll, 1)
+        layout.addWidget(parts.scrolling(body, sideways=False), 1)
         self.setFocusProxy(self.back)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
@@ -122,63 +112,62 @@ class TrainPage(QWidget):
     # --- the parts of the page ------------------------------------------------------
 
     def _make_form(self) -> QWidget:
-        self.about = _text()
-        self.warning = _text()
-        self.outline_tests = _button("Outline test images", self._outline)
+        self.about = wrapped()
+        self.warning = wrapped()
+        self.outline_tests = parts.button("Outline test images", self._outline)
         self.name = QLineEdit()
         self.name.setMaxLength(60)
         self.name.setMinimumWidth(320)
         self.name.setAccessibleName("Name of the model")
         self.halve = QCheckBox("Would more images help?")
-        self.halve_words = _text(
+        self.halve_words = plain(
             "Also trains on half of the images, to compare. Takes twice as long.",
             "muted",
-            wrap=False,
         )
-        self.train_button = _button("Train", self.train)
-        self.elsewhere = _button("Train on another computer", self._open_away)
-        self.make = _button("Make a training folder", self.make_folder)
-        self.add = _button(f"Add {envs.NAMES[training.MODEL]}", self._add_cellpose)
+        self.train_button = parts.button("Train", self.train)
+        self.elsewhere = parts.button("Train on another computer", self._open_away)
+        self.make = parts.button("Make a training folder", self.make_folder)
+        self.add = parts.button(f"Add {envs.NAMES[training.MODEL]}", self._add_cellpose)
         return _box(
             self.about,
             self.warning,
             _row(self.outline_tests),
-            _row(_text("Name", "muted", wrap=False), self.name),
+            _row(plain("Name", "muted"), self.name),
             _row(self.halve, self.halve_words),
             _row(self.add, self.make, self.train_button, self.elsewhere),
         )
 
     def _make_running(self) -> QWidget:
-        self.stage = _text("", "strong")
-        self.bar = _bar()
+        self.stage = wrapped(role="strong")
+        self.bar = parts.progress_bar()
         self.bar.setAccessibleName("How far the training is")
         # Has the focus while it trains: the button that started it is gone, and Space
         # or Enter pressed once more must not stop it.
         self.bar.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.how_far = _text()
-        self.clock_words = _text("", "muted")
-        self.stop = _button("Stop", self._ask_to_stop)
+        self.how_far = wrapped()
+        self.clock_words = wrapped(role="muted")
+        self.stop = parts.button("Stop", self._ask_to_stop)
         return _box(
             self.stage, self.bar, self.how_far, self.clock_words, _row(self.stop)
         )
 
     def _make_result(self) -> QWidget:
         self.scores = _Scores()
-        self.words = _text()
+        self.words = wrapped()
         self.gallery = Gallery(self._look_closer)
-        self.gallery_words = _text(
+        self.gallery_words = wrapped(
             "Filled pink: the model missed it. Thin pink: found. Dashes: drawn, but "
             "not there. Click an image to check it.",
             "muted",
         )
-        self.run_all = _button("Run on all images", self._run_all)
-        self.more = _button("", lambda: self._annotate(self._advice.outline))
-        self.again = _button("Train again", self._train_again)
-        self.attach = _button("Save it on OMERO", self._attach)
-        self.only_here = _text(
+        self.run_all = parts.button("Run on all images", self._run_all)
+        self.more = parts.button("", lambda: self._annotate(self._advice.outline))
+        self.again = parts.button("Train again", self._train_again)
+        self.attach = parts.button("Save it on OMERO", self._attach)
+        self.only_here = wrapped(
             "This model is only on this computer, not on OMERO yet.", "strong"
         )
-        self.changed = _text()
+        self.changed = wrapped()
         return _box(
             self.scores,
             self.words,
@@ -191,13 +180,13 @@ class TrainPage(QWidget):
         )
 
     def _make_away(self) -> QWidget:
-        self.where = _text("", "strong")
+        self.where = wrapped(role="strong")
         self.steps = QVBoxLayout()
         self.steps.setSpacing(6)
-        self.arrived = _text()
-        self.take = _button("Take the model back", self.take_back)
-        self.open_folder = _button("Open the folder", self._open_folder)
-        self.forget = _button("Forget this folder", self._forget, link=True)
+        self.arrived = wrapped()
+        self.take = parts.button("Take the model back", self.take_back)
+        self.open_folder = parts.button("Open the folder", self._open_folder)
+        self.forget = parts.link("Forget this folder", self._forget)
         return _box(
             self.where,
             self.steps,
@@ -250,7 +239,7 @@ class TrainPage(QWidget):
         if facts.problem:
             self.outline.setText(f"Outline {count(len(facts.outline), 'image')}")
             self.outline.setVisible(bool(facts.outline))
-            _fill(self.outline, model is None)
+            parts.fill(self.outline, model is None)
         else:
             waiting = self._waiting()
             self.form.setVisible(waiting is None and (model is None or self._again))
@@ -296,15 +285,15 @@ class TrainPage(QWidget):
         direct = here and not facts.no_gpu
         self.train_button.setText("Train" if direct else "Train here anyway, slowly")
         self.train_button.setVisible(here)
-        _fill(self.train_button, direct)
+        parts.fill(self.train_button, direct)
         self.make.setVisible(not direct or self._away_open)
         self.add.setVisible(not here)
-        _fill(self.add, not here)
-        _fill(self.make, here and not direct)
+        parts.fill(self.add, not here)
+        parts.fill(self.make, here and not direct)
         self.elsewhere.setVisible(direct and not self._away_open)
 
     def _show_away(self, folder: Path) -> None:
-        _empty(self.steps)
+        parts.clear(self.steps)
         if training.finished(folder):
             self.where.setText(f"There is a trained model in {folder}")
             self.arrived.setText("It still has to be tested and saved with the set.")
@@ -315,14 +304,14 @@ class TrainPage(QWidget):
             )
             steps = training.steps(folder)
             for number, (words, command) in enumerate(steps, 1):
-                self.steps.addWidget(_text(f"{number}. {words}"))
+                self.steps.addWidget(wrapped(f"{number}. {words}"))
                 self.steps.addWidget(_Command(command))
             self.arrived.setText(
                 f"{len(steps) + 1}. Then take the model back here. It is tested on this "
                 "computer first."
             )
             self.take.setText("Take the model back")
-        _fill(self.take, True)
+        parts.fill(self.take, True)
 
     def _show_result(self, model: Model, facts: Facts) -> None:
         info = model.info
@@ -345,10 +334,10 @@ class TrainPage(QWidget):
             not facts.problem and not self._again and self._waiting() is None
         )
         filled = not self._again and self._waiting() is None
-        _fill(self.run_all, filled and advice.run)
+        parts.fill(self.run_all, filled and advice.run)
         outline = not self.more.isHidden() and not advice.run
-        _fill(self.more, filled and outline)
-        _fill(self.again, filled and not outline and not advice.run)
+        parts.fill(self.more, filled and outline)
+        parts.fill(self.again, filled and not outline and not advice.run)
 
     # --- training here ------------------------------------------------------------------
 
@@ -826,12 +815,6 @@ def _ignore(_: Any) -> None:
     return None
 
 
-def _text(text: str = "", role: str = "", *, wrap: bool = True) -> QLabel:
-    """Plain text, always: names and conditions can come from other people, and Qt
-    would follow the links and images of a name written as HTML."""
-    return wrapped(text, role) if wrap else plain(text, role)
-
-
 def _row(*widgets: QWidget) -> QHBoxLayout:
     row = QHBoxLayout()
     row.setSpacing(8)
@@ -841,32 +824,17 @@ def _row(*widgets: QWidget) -> QHBoxLayout:
     return row
 
 
-def _box(*parts: QWidget | QHBoxLayout | QVBoxLayout) -> QWidget:
+def _box(*widgets: QWidget | QHBoxLayout | QVBoxLayout) -> QWidget:
     box = QWidget()
     column = QVBoxLayout(box)
     column.setContentsMargins(0, 0, 0, 12)
     column.setSpacing(12)
-    for part in parts:
+    for part in widgets:
         if isinstance(part, QWidget):
             column.addWidget(part)
         else:
             column.addLayout(part)
     return box
-
-
-def _empty(layout: Any) -> None:
-    while (item := layout.takeAt(0)) is not None:
-        widget = item.widget()
-        if widget is not None:
-            widget.hide()
-            widget.deleteLater()
-
-
-def _fill(button: Any, primary: bool) -> None:
-    """Make a button the filled one of the page, or not."""
-    button.setProperty("primary", "true" if primary else "false")
-    button.style().unpolish(button)
-    button.style().polish(button)
 
 
 class _Command(QFrame):
@@ -877,7 +845,7 @@ class _Command(QFrame):
         self.setProperty("role", "float")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 6, 8, 6)
-        self.command = _text(command)
+        self.command = wrapped(command)
         self.command.setFont(
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
@@ -885,7 +853,7 @@ class _Command(QFrame):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self.command, 1)
-        layout.addWidget(_button("Copy", self._copy, link=True))
+        layout.addWidget(parts.link("Copy", self._copy))
 
     def _copy(self) -> None:
         clipboard = QApplication.clipboard()
@@ -904,7 +872,7 @@ class _Scores(QWidget):
         self.grid.setColumnStretch(1, 1)
 
     def show_scores(self, info: ModelInfo) -> None:
-        _empty(self.grid)
+        parts.clear(self.grid)
         lines = [
             ("Before training", training.untrained(info)),
             ("With half of the images", info.score_half),
@@ -914,26 +882,22 @@ class _Scores(QWidget):
         if not info.score["images"]:
             lines = []
         for row, (name, counts) in enumerate(lines):
-            bar = QProgressBar()
-            bar.setTextVisible(False)
-            bar.setFixedHeight(6)
+            bar = parts.progress_bar()
             bar.setMaximum(max(counts["truth"], 1))
             bar.setValue(counts["matched"])
             ours = counts is info.score
             for column, widget in enumerate(
                 (
-                    _text(name, "strong" if ours else "", wrap=False),
+                    plain(name, "strong" if ours else ""),
                     bar,
-                    _text(
-                        f"{counts['matched']} of {counts['truth']} found", wrap=False
-                    ),
-                    _text(f"{counts['extra']} drawn, but not there", wrap=False),
+                    plain(f"{counts['matched']:,} of {counts['truth']:,} found"),
+                    plain(f"{counts['extra']:,} drawn, but not there"),
                 )
             ):
                 self.grid.addWidget(widget, row, column)
         if lines:
             self.grid.addWidget(
-                _text(
+                wrapped(
                     f"{training.learned_from(info)} Found: the outline overlaps the "
                     "one a person drew by at least half. Every model ran with the same "
                     "settings.",
@@ -962,16 +926,16 @@ class _Models(QFrame):
     ) -> None:
         from datetime import datetime
 
-        _empty(self.grid)
-        self.grid.addWidget(_text("Models of this set", "strong"), 0, 0, 1, 3)
+        parts.clear(self.grid)
+        self.grid.addWidget(wrapped("Models of this set", "strong"), 0, 0, 1, 3)
         for row, model in enumerate(models, 1):
             info = model.info
             made = when(datetime.fromisoformat(info.created).astimezone())
-            self.grid.addWidget(_text(info.name, wrap=False), row, 0)
+            self.grid.addWidget(plain(info.name), row, 0)
             self.grid.addWidget(
-                _text(
+                wrapped(
                     f"{made}, on {count(info.trained_on, 'image')}: "
-                    f"{info.score['matched']} of {info.score['truth']} found",
+                    f"{info.score['matched']:,} of {info.score['truth']:,} found",
                     "muted",
                 ),
                 row,
@@ -990,7 +954,7 @@ class _Models(QFrame):
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addStretch(1)
             for text, do in actions:
-                button = _button(text, lambda do=do, model=model: do(model), link=True)
+                button = parts.link(text, lambda do=do, model=model: do(model))
                 button.setAccessibleName(f"{text} {info.name}")
                 layout.addWidget(button)
             self.grid.addWidget(buttons, row, 2)
