@@ -122,6 +122,7 @@ from .sharing import named_people, write_shared_files
 from .sources import (
     ImageMeta,
     ImageSource,
+    OmeroImageSource,
     PixelSize,
     focus_slice,
     make_image_source,
@@ -1384,6 +1385,12 @@ class TrainingSet:
         """
         if self.conn is not None:
             ensure_connected(self.conn)
+
+    def use_connection(self, conn: Any) -> None:
+        """Go on with another connection of the same user, after a new login."""
+        self.conn = conn
+        if isinstance(self.image_source, OmeroImageSource):
+            self.image_source.conn = conn
 
     def refresh(self, *, sessions: bool = False) -> None:
         """Take over what other computers saved meanwhile (OMERO sets).

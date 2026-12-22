@@ -64,6 +64,10 @@ class ConnectionFailed(OmeroAnnotateAIError):
     """Connecting or logging in to OMERO failed; the message says why."""
 
 
+class SessionEnded(ConnectionFailed):
+    """The login behind a connection has ended: only logging in again helps."""
+
+
 class NoWriteAccess(OmeroAnnotateAIError):
     """The training set can only be looked at: its OMERO user may not change it, or it
     was opened with ``read_only=True``."""

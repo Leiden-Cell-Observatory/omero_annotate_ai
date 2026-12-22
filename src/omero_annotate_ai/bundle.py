@@ -257,11 +257,21 @@ class Accepted:
 
 
 def write_mask(path: Path, labels: np.ndarray, accepted: Accepted) -> None:
-    """Write accepted outlines, atomically."""
+    """Write accepted outlines, atomically.
+
+    The app waits for this: weak compression, and large strips, as a busy Python thread
+    holds every single one up."""
     about = asdict(accepted)
     atomic_write(
         path,
-        lambda tmp: tifffile.imwrite(tmp, labels, compression="zlib", metadata=about),
+        lambda tmp: tifffile.imwrite(
+            tmp,
+            labels,
+            compression="zlib",
+            compressionargs={"level": 1},
+            rowsperstrip=512,
+            metadata=about,
+        ),
     )
 
 

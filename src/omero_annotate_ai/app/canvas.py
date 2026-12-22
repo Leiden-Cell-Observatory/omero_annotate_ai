@@ -28,13 +28,14 @@ from napari._vispy.utils.qt_font import QtFontManager
 from napari.components import ViewerModel
 from napari.utils.key_bindings import KeymapHandler
 from qtpy.QtCore import QEvent, QObject, QPointF, Qt, Signal
-from qtpy.QtGui import QColor, QGuiApplication, QOffscreenSurface, QOpenGLContext
+from qtpy.QtGui import QColor
 from qtpy.QtWidgets import QVBoxLayout, QWidget
 from vispy.gloo import Texture2D
 from vispy.scene.visuals import create_visual_node
 from vispy.visuals import Visual
 
 from . import theme
+from .contrast import contrast_limits
 from .objects import holes_in
 
 Tool = Literal["click", "brush", "erase"]
@@ -807,38 +808,6 @@ class Canvas(QWidget):
             )
 
 
-def missing_opengl() -> str:
-    """Why images cannot be drawn on this screen, in words for the user; empty when they
-    can. Ask before a page with a canvas opens: napari fails in the middle of it."""
-    if QGuiApplication.platformName() == "offscreen":  # tests: nothing is drawn
-        return ""
-    surface = QOffscreenSurface()
-    surface.create()
-    context = QOpenGLContext()
-    try:
-        if (
-            context.create()
-            and context.makeCurrent(surface)
-            and context.format().version() >= (2, 1)
-        ):
-            return ""
-    finally:
-        context.doneCurrent()
-    return (
-        "Images cannot be drawn on this screen: that needs OpenGL 2.1. Install the driver "
-        "of the graphics card. Over a remote desktop it may be missing; then work at the "
-        "computer itself."
-    )
-
-
-def contrast_limits(pixels: np.ndarray) -> tuple[float, float]:
-    """1st and 99.8th percentile, from about a million pixels of a large image."""
-    step = max(1, round(math.sqrt(pixels.size / 1e6)))
-    sample = pixels[::step, ::step].astype(float)  # 1-bit images have no percentiles
-    low, high = np.nanpercentile(sample, (1, 99.8))
-    return float(low), float(max(high, low + 1e-6 + abs(low) * 1e-6))
-
-
 def _compact_id(object_id: int) -> int:
     """An object ID in 16 bits, as in the texture; 0 stays background."""
     return object_id if object_id <= 0xFFFF else (object_id & 0xFFFF) or 1
@@ -849,9 +818,12 @@ def _update(shown: np.ndarray, labels: np.ndarray) -> Box | None:
     top = left = bottom = right = -1
     rows = max(1, _STRIP // labels.shape[1])
     for start in range(0, labels.shape[0], rows):
-        strip = labels[start : start + rows]
-        new, old = strip.astype(np.uint16), shown[start : start + rows]
-        if strip.max() > 0xFFFF:
+        strip, old = labels[start : start + rows], shown[start : start + rows]
+        largest = strip.max()
+        if not largest and not old.any():  # a new image: nothing to convert
+            continue
+        new = strip.astype(np.uint16)
+        if largest > 0xFFFF:
             new[(new == 0) & (strip != 0)] = 1
         different = new != old
         if not different.any():

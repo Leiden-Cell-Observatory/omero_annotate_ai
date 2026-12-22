@@ -48,7 +48,13 @@ from ..history import by_time
 from ..omero import model_files
 from ..planning import rng_for
 from ..processing.cellprofiler import outlined
-from ..processing.model_record import ModelInfo, weakest_condition
+from ..processing.model_record import (
+    ModelInfo,
+    Weakest,
+    outdated,
+    weakest_condition,
+    weakest_kept,
+)
 from ..rows import (
     EXTERNAL_TOOL,
     Row,
@@ -60,7 +66,7 @@ from ..rows import (
 from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
-from . import envs
+from . import envs, training
 from .explore_data import unusual_counts
 from .models import PARAMS, ModelError, ModelWorkers, defaults
 
@@ -741,6 +747,93 @@ def drop_image(ts: TrainingSet, annotation_id: str) -> None:
     path = input_path(ts.bundle_dir, annotation_id)
     path.unlink(missing_ok=True)
     (path.parent.parent / "model_input" / path.name).unlink(missing_ok=True)
+
+
+# --- What there is to run, and what a run does ----------------------------------------
+
+
+@dataclass
+class Found:
+    """What there is to choose from: the first set, its models, earlier runs."""
+
+    source: TrainingSet | None
+    models: list[ModelInfo]
+    earlier: list[Earlier]
+
+
+@dataclass
+class Plan:
+    """One model and the set its outlines go into, planned or made already."""
+
+    target: TrainingSet
+    info: ModelInfo | None
+    settings: dict[str, Any]
+    cover: Cover
+    learned: set[str]
+    tested: set[str]
+    weakest: Weakest = field(default_factory=Weakest)
+    verdict: str = ""
+    usable: bool = True
+    old: str = ""
+    tried: list[Item] = field(default_factory=list[Item])
+    path: Path | None = None
+
+    @property
+    def planned(self) -> bool:
+        return is_planned(self.target)
+
+    @property
+    def left(self) -> int:
+        cover = self.cover
+        return len(cover.for_model) + len(cover.by_hand) + len(cover.left_out)
+
+    def __post_init__(self) -> None:
+        self.trying = self.planned and bool(self.cover.for_model)
+
+
+def find(ts: TrainingSet) -> Found:
+    """Read what the page needs to know about ``ts``, either set (IO worker)."""
+    ts.refresh(sessions=True)
+    source: TrainingSet | None = ts
+    if outlined_in(ts.config) is not None:
+        try:
+            source = open_first(ts)
+        except Exception:  # noqa: BLE001 - deleted, or in another group: said on the page
+            logger.warning("The first set of %s did not open", ts.name, exc_info=True)
+            source = None
+    models: list[ModelInfo] = []
+    if source is not None:
+        models = models_of(source)
+    earlier = [] if source is not ts else earlier_runs(ts)
+    return Found(source, models, earlier)
+
+
+def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
+    """What a run with ``info`` does; goes on with the set it has already (IO worker).
+
+    Raises:
+        ModelError: The app cannot run this model on these images.
+    """
+    source = found.source
+    if outlined_in(ts.config) is not None:
+        target = ts
+    else:
+        assert source is not None and info is not None
+        earlier = next((e for e in found.earlier if e.digest == info.digest), None)
+        if earlier is not None:
+            target = open_like(ts, earlier.ref)
+        else:
+            settings = run_settings(info, ts.config)
+            target = plan(ts, settings, [e.config.name for e in found.earlier])
+    settings = target.config.own_extension()["run"]
+    made = Plan(target, info, settings, cover(target, source), set(), set())
+    made.weakest = weakest_kept(target.config)
+    if info is not None:
+        made.learned, made.tested = used_by(info, target.rows)
+        made.weakest = weakest_condition(info)
+        made.verdict, made.usable = training.verdict(info)
+        made.old = outdated(info, source.units()) if source is not None else ""
+    return made
 
 
 # --- What to look at first ----------------------------------------------------------------

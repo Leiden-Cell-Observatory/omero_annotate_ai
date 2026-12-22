@@ -124,9 +124,8 @@ class Asking(QObject):
     def show(self, image: Shown | None) -> None:
         """Another image is on screen, or none: what was asked before is not wanted."""
         self._image = image
-        self._promises.clear()
-        self._others.clear()
-        self._newest = self.mouse = None
+        self.forget_all()
+        self.mouse = None
         self._failures, self._stopped = 0, False
         self._shown_at = time.monotonic()
         if image is not None and self._tiles(image):
@@ -186,6 +185,12 @@ class Asking(QObject):
         tile = prompt.tile(image.pixels.shape)
         self._newest = _Question(lambda: self.outline(image, prompt), show, tile)
         self._asked()
+
+    def forget_all(self) -> None:
+        """Nothing that was asked for this image is wanted any more."""
+        self._promises.clear()
+        self._others.clear()
+        self._newest = None
 
     def forget_look(self) -> None:
         self._newest = None

@@ -10,7 +10,8 @@
 - **Saving never holds up the next image.** Images are asked for one at a time, up to
   ``batch_size`` ahead, and an accepted one waits its turn to be uploaded. The IO
   worker gets one job at a time, so an image nobody has yet goes before an upload.
-- **What could not be uploaded is tried again** after a while, and once more on
+- **What could not be uploaded is tried again** after a while, at once when OMERO
+  answers again, after a new login (:meth:`AnnotateLoop.use`), and once more on
   :meth:`AnnotateLoop.close`. Accepting an image again replaces what still waits.
 - **A colleague's work is never overwritten**: who saved an image first wins, and the
   other outlines are kept in a file the user is told about.
@@ -44,9 +45,10 @@ from ..bundle import (
     read_tiff,
     write_mask,
 )
-from ..errors import ConnectionFailed
+from ..errors import ConnectionFailed, SessionEnded
 from ..session import NEEDS_REVIEW
 from ..words import count
+from .account import enter_group_of
 from .window import sentence
 
 if TYPE_CHECKING:
@@ -58,7 +60,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RETRY_SECONDS = (5.0, 15.0, 60.0)
-"""How long to wait after a failure before trying again; the last one repeats."""
+"""How long to wait after a failure before trying again; the last one repeats. Without a
+connection it stays at the first: trying is only a question whether OMERO answers."""
+
+LOGIN_ENDED = "Your login to OMERO has ended. Log in again to go on."
 
 KEEP_SKIPPED = 2
 """Skipped images that stay reserved, so that Previous can go back to them. Earlier
@@ -127,7 +132,7 @@ class _Job:
     # Set on the IO worker by _io_save:
     outcome: str = ""  # revised, unchanged, excluded, conflict, failed, review
     details: str = ""
-    offline: bool = False
+    error: BaseException | None = None
     marked: bool = False  # the set has (other) outlines of it, or: it is left out
     uploaded: bool = False  # these outlines are saved; only the table is not
 
@@ -196,6 +201,8 @@ class AnnotateLoop(QObject):
         self._load_due = 0.0
         self._count = 0  # as last emitted with `unsaved`
         self._told_unsaved = False
+        self.login_ended = False
+        """Only a new login, given to :meth:`use`, helps."""
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._pump)
@@ -222,6 +229,30 @@ class AnnotateLoop(QObject):
         :attr:`prepared`): to compute its embedding ahead."""
         upcoming = self._next_open(besides=self._at)
         return None if upcoming is None else self._shown(upcoming)
+
+    def use(self, conn: Any) -> None:
+        """Go on with a new connection of the same user, after the login ended."""
+
+        def used(_: None) -> None:
+            if self._closed:
+                return
+            self._on_answer()
+            self._told_finished = False
+            if self._started:
+                self._pump()
+                self._say_why()
+            else:
+                self.start()
+
+        self._io.run(
+            lambda: self._io_use(conn), used, lambda exc: self._tell(exc, "go on")
+        )
+
+    @property
+    def saving_fails(self) -> bool:
+        """Whether one of the :attr:`n_unsaved` images could not be saved so far."""
+        jobs = [*self._jobs.values(), *([self._saving] if self._saving else [])]
+        return any(j.attempts and j.labels is not None for j in jobs)
 
     @property
     def n_unsaved(self) -> int:
@@ -449,7 +480,12 @@ class AnnotateLoop(QObject):
 
     def _say_why(self) -> None:
         """Nothing on screen: tell what is waited for, or that all is done."""
-        if self._at is not None or self._closed or self._told_finished:
+        if self._at is not None or self._closed:
+            return
+        if self.login_ended:
+            self.waiting.emit(LOGIN_ENDED)
+            return
+        if self._told_finished:
             return
         saving = self._saving is not None or any(
             job.attempts == 0 for job in self._jobs.values()
@@ -496,6 +532,13 @@ class AnnotateLoop(QObject):
             due += [self._load_due] if want else []
             if due:
                 self._timer.start(max(1, int(1000 * (min(due) - now)) + 1))
+
+    def _on_answer(self) -> None:
+        """OMERO answers: what failed before need not wait longer."""
+        self.login_ended = False
+        self._load_due = 0.0
+        for job in self._jobs.values():
+            job.due = 0.0
 
     def _run(self, fn: Callable[[], Any], done: Callable[[Any], None]) -> None:
         """Run ``fn``, which does not raise by itself, then ``done`` and the next job."""
@@ -546,8 +589,14 @@ class AnnotateLoop(QObject):
         self._busy = False
         self._pump()
 
+    def _io_use(self, conn: Any) -> None:
+        if self._ts.table_id is not None:
+            enter_group_of(conn, self._ts.table_id)
+        self._ts.use_connection(conn)
+
     def _on_start_failed(self, exc: BaseException) -> None:
         self._started = False  # start() may be called again
+        self.login_ended = isinstance(exc, SessionEnded)
         if not self._closed:
             self._tell(exc, "start going through the images")
 
@@ -602,13 +651,16 @@ class AnnotateLoop(QObject):
     def _on_loaded(self, result: _Image | BaseException | None) -> None:
         if isinstance(result, BaseException):
             self._failed_loads += 1
-            self._load_due = self._later(self._failed_loads)
-            if self._failed_loads == 1:
+            self._load_due = self._later(self._failed_loads, result)
+            if isinstance(result, SessionEnded):
+                self._tell_login_ended("".join(traceback.format_exception(result)))
+            elif self._failed_loads == 1:
                 self._tell_not_loaded(result)
             return
         if self._failed_loads:
             self.problem.emit("Images load again.", "")
-        self._failed_loads, self._load_due = 0, 0.0
+        self._failed_loads = 0
+        self._on_answer()
         if result is None:
             self._exhausted = True
             return
@@ -639,8 +691,17 @@ class AnnotateLoop(QObject):
 
         self._run(release, lambda _: None)
 
+    def _tell_login_ended(self, details: str) -> None:
+        if self.login_ended:
+            return
+        self.login_ended = True
+        safe = " What you accepted is safe on this computer." if self.n_unsaved else ""
+        self.problem.emit(LOGIN_ENDED + safe, details)
+
     @staticmethod
-    def _later(attempts: int) -> float:
+    def _later(attempts: int, error: BaseException | None) -> float:
+        if isinstance(error, ConnectionFailed) and not isinstance(error, SessionEnded):
+            attempts = 1
         wait = RETRY_SECONDS[min(attempts, len(RETRY_SECONDS)) - 1]
         return time.monotonic() + wait
 
@@ -655,7 +716,7 @@ class AnnotateLoop(QObject):
         """Try to save ``job`` and note in it how that went; never raises."""
         session, image = self._session, job.image
         assert session is not None
-        job.outcome, job.details, job.offline = "failed", "", False
+        job.outcome, job.details, job.error = "failed", "", None
         try:
             if job.labels is None:
                 done = session.exclude(image.batch, [image.id], publish_config=False)
@@ -676,7 +737,7 @@ class AnnotateLoop(QObject):
         except Exception as exc:  # noqa: BLE001 - told, and tried again
             logger.exception("Could not save %s", image.id)
             job.details = "".join(traceback.format_exception(exc))
-            job.offline = isinstance(exc, ConnectionFailed)
+            job.error = exc
         row = next(r for r in self._ts.rows if r.annotation_id == image.id)
         if job.labels is None:
             job.marked = row.excluded
@@ -702,12 +763,15 @@ class AnnotateLoop(QObject):
             return
         if job.outcome == "failed":
             job.attempts += 1
-            job.due = self._later(job.attempts)
+            job.due = self._later(job.attempts, job.error)
             self._jobs[image.id] = job
-            if job.attempts == 1:
+            if isinstance(job.error, SessionEnded):
+                self._tell_login_ended(job.details)
+            elif job.attempts == 1:
                 self._told_unsaved = True
                 self._tell_failed(job)
             return
+        self._on_answer()
         if job.outcome in ("conflict", "review"):
             image.state = "theirs"
             if image is not self._at:
@@ -814,7 +878,7 @@ class AnnotateLoop(QObject):
                     job.outcome = "failed"
                 else:
                     self._io_save(job)
-                    offline = job.offline
+                    offline = isinstance(job.error, ConnectionFailed)
             if job.outcome in ("conflict", "review"):
                 ended.theirs.append(job)
             if job.outcome != "failed":

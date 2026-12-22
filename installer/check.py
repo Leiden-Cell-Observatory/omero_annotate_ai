@@ -90,7 +90,7 @@ def try_window() -> dict[str, Any]:
     from qtpy.QtWidgets import QApplication
 
     from omero_annotate_ai.app import theme
-    from omero_annotate_ai.app.canvas import Canvas, missing_opengl
+    from omero_annotate_ai.app.opengl import missing_opengl
     from omero_annotate_ai.app.window import MainWindow
 
     def drawn(widget: Any) -> Any:
@@ -113,6 +113,8 @@ def try_window() -> dict[str, Any]:
         return {"ok": True, "image": None}
     if problem := missing_opengl():
         return {"ok": False, "problem": problem, "image": False}
+    from omero_annotate_ai.app.canvas import Canvas  # after missing_opengl()
+
     canvas = Canvas()
     canvas.resize(200, 200)
     canvas.show_image(np.full((100, 100), 1000, np.uint16), {}, {})

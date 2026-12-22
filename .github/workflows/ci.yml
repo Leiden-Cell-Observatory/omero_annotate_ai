@@ -101,8 +101,32 @@ jobs:
       if: always() && matrix.os == 'ubuntu-latest'
       run: pixi run stop-omero
 
+  # The image area with the versions that the installer brings. Windows runners have no
+  # graphics driver, as some remote desktops: there Qt's own OpenGL has to do.
+  installed-versions:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}\env
+      QT_QPA_PLATFORM: windows  # the tests take "offscreen" otherwise
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install the app as the installer does
+      run: |
+        pipx install uv==0.11.32
+        uv sync --frozen --project installer --python 3.12 --group app
+        uv pip install --python env pytest pytest-qt pytest-mock
+
+    - name: Open the window and draw an image
+      run: env\Scripts\python installer\check.py --window
+
+    # napari's pytest plugin would choose the OpenGL before the app does.
+    - name: App canvas tests
+      run: env\Scripts\python -m pytest tests/test_app_canvas.py -m canvas -v -p no:napari
+
   build:
-    needs: [test, lint, notebooks]
+    needs: [test, lint, notebooks, installed-versions]
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

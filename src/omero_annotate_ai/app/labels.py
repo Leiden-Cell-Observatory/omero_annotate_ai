@@ -44,15 +44,16 @@ class NameLabel(QLabel):
         self.setToolTip("" if whole else tip(self.text()))
 
     def paintEvent(self, _: Any) -> None:  # noqa: N802
-        self.style().drawItemText(
-            QPainter(self),
-            self.contentsRect(),
-            int(self.alignment()),
-            self.palette(),
-            self.isEnabled(),
-            self._shown(),
-            self.foregroundRole(),
-        )
+        with QPainter(self) as painter:
+            self.style().drawItemText(
+                painter,
+                self.contentsRect(),
+                int(self.alignment()),
+                self.palette(),
+                self.isEnabled(),
+                self._shown(),
+                self.foregroundRole(),
+            )
 
 
 def tip(text: str) -> str:

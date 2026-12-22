@@ -1,11 +1,13 @@
 """The app window, its look, the sets page and the login dialog (no OpenGL needed)."""
 
 import logging
+import re
 import subprocess
 import sys
 import textwrap
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,6 +29,7 @@ from omero_annotate_ai.app import window as window_module  # noqa: E402
 from omero_annotate_ai.app.login import LoginDialog, split_host  # noqa: E402
 from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
 from omero_annotate_ai.app.page import Page  # noqa: E402
+from omero_annotate_ai.app.sample import _Picture  # noqa: E402
 from omero_annotate_ai.app.sets_page import SetEntry, SetRow  # noqa: E402
 from omero_annotate_ai.app.window import sentence  # noqa: E402
 from omero_annotate_ai.bundle import Accepted, beside, write_mask  # noqa: E402
@@ -886,10 +889,10 @@ class TestMessages:
     ):
         ts = local_set(tmp_path, done=0)
         before = window.page
-        canvas = "omero_annotate_ai.app.canvas.missing_opengl"
-        monkeypatch.setattr(canvas, lambda: "Images cannot be drawn on this screen.")
+        problem = "Images cannot be drawn on this screen."
+        monkeypatch.setattr(window_module, "missing_opengl", lambda: problem)
         window.annotate(ts)
-        assert window.message.text.text() == "Images cannot be drawn on this screen."
+        assert window.message.text.text() == problem
         assert window.page is before
         assert not any(r.claimed_by for r in ts.rows)
 
@@ -917,6 +920,30 @@ def run_app(code: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
         timeout=timeout,
         check=False,
     )
+
+
+class TestPainting:
+    def test_an_error_while_painting_ends_the_painter(self, qtbot, qtlog):
+        """Whoever keeps the error keeps its painter: Qt then refused to paint
+        anything, and a device that goes away under its painter can end the app."""
+        picture = _Picture()
+        qtbot.addWidget(picture)
+        picture.image = Mock(width=Mock(side_effect=ValueError("no")))
+        with qtbot.capture_exceptions() as kept:
+            picture.grab()
+            picture.grab()
+        assert len(kept) == 2
+        assert [r.message for r in qtlog.records] == []
+
+    def test_every_painter_ends_by_itself(self):
+        folder = Path(window_module.__file__).parent
+        found = [
+            line.strip()
+            for path in folder.glob("*.py")
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if re.search(r"Q(Style)?Painter\(", line)
+        ]
+        assert found and all(line.startswith("with ") for line in found), found
 
 
 class TestLateAnswers:

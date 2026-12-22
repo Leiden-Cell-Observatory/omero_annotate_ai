@@ -187,43 +187,49 @@ class Histogram(QWidget):
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
         colors = theme.palette()
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(colors.panel))
-        plot = self._plot()
-        if self.span is not None:
-            width = plot.width() / len(self.counts)
-            left = plot.left() + self.span[0] * width
-            right = plot.left() + (self.span[1] + 1) * width
-            painter.fillRect(
-                QRectF(left, plot.top(), right - left, plot.height()),
-                QColor(colors.hover),
-            )
-            painter.setPen(QPen(QColor(colors.muted), 1))
-            for x in (left, right):
-                painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
-        _bars(painter, plot, self.counts, self.chosen, colors)
-        painter.setPen(QColor(colors.ink))
-        if self.active:
-            painter.fillRect(QRectF(0, 6, 3, self.height() - 10), QColor(colors.ink))
-        name = MEASURE[self.key].name
-        beside = MEASURE[self.key].brief or self.population.unit_of(self.key)
-        line = theme.scaled(18)
-        painter.drawText(QPointF(MARGIN, line), name)
-        at = MARGIN + painter.fontMetrics().horizontalAdvance(name) + 6
-        painter.setFont(small_font(self))
-        painter.setPen(QColor(colors.muted))
-        metrics = painter.fontMetrics()
-        wide = metrics.horizontalAdvance(self.headline)
-        painter.drawText(QPointF(self.width() - MARGIN - wide, line), self.headline)
-        if len(self.population):
-            room = self.width() - MARGIN - wide - 8 - at
-            beside = metrics.elidedText(beside, Qt.TextElideMode.ElideRight, int(room))
-            painter.drawText(QPointF(at, line), beside)
-        if len(self.population):
-            self._axis().draw(painter, plot.bottom() + 1, colors)
-        if self.hasFocus():
-            painter.setPen(QPen(QColor(colors.focus), 2))
-            painter.drawRoundedRect(QRectF(self.rect()).adjusted(3, 2, -3, -1), 6, 6)
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(colors.panel))
+            plot = self._plot()
+            if self.span is not None:
+                width = plot.width() / len(self.counts)
+                left = plot.left() + self.span[0] * width
+                right = plot.left() + (self.span[1] + 1) * width
+                painter.fillRect(
+                    QRectF(left, plot.top(), right - left, plot.height()),
+                    QColor(colors.hover),
+                )
+                painter.setPen(QPen(QColor(colors.muted), 1))
+                for x in (left, right):
+                    painter.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+            _bars(painter, plot, self.counts, self.chosen, colors)
+            painter.setPen(QColor(colors.ink))
+            if self.active:
+                painter.fillRect(
+                    QRectF(0, 6, 3, self.height() - 10), QColor(colors.ink)
+                )
+            name = MEASURE[self.key].name
+            beside = MEASURE[self.key].brief or self.population.unit_of(self.key)
+            line = theme.scaled(18)
+            painter.drawText(QPointF(MARGIN, line), name)
+            at = MARGIN + painter.fontMetrics().horizontalAdvance(name) + 6
+            painter.setFont(small_font(self))
+            painter.setPen(QColor(colors.muted))
+            metrics = painter.fontMetrics()
+            wide = metrics.horizontalAdvance(self.headline)
+            painter.drawText(QPointF(self.width() - MARGIN - wide, line), self.headline)
+            if len(self.population):
+                room = self.width() - MARGIN - wide - 8 - at
+                beside = metrics.elidedText(
+                    beside, Qt.TextElideMode.ElideRight, int(room)
+                )
+                painter.drawText(QPointF(at, line), beside)
+            if len(self.population):
+                self._axis().draw(painter, plot.bottom() + 1, colors)
+            if self.hasFocus():
+                painter.setPen(QPen(QColor(colors.focus), 2))
+                painter.drawRoundedRect(
+                    QRectF(self.rect()).adjusted(3, 2, -3, -1), 6, 6
+                )
 
     def _brush(self, first: int, last: int) -> None:
         self.span = (min(first, last), max(first, last))
@@ -311,58 +317,64 @@ class GroupChart(QWidget):
 
     def paintEvent(self, event: Any) -> None:  # noqa: N802
         colors = theme.palette()
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(colors.panel))
-        if not self.groups:
-            return
-        edges = self.population.edges(self.key)
-        values = self.population.values(self.key)
-        axis = _Axis(edges, MEASURE[self.key].log, MARGIN, self.width() - 2 * MARGIN)
-        small, line = small_font(self), theme.scaled(14)
-        for i, group in enumerate(self.groups):
-            top = i * self.row
-            if group.name in self.picks:
-                painter.fillRect(
-                    QRectF(8, top, self.width() - 16, self.row - 2),
-                    QColor(colors.hover),
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor(colors.panel))
+            if not self.groups:
+                return
+            edges = self.population.edges(self.key)
+            values = self.population.values(self.key)
+            axis = _Axis(
+                edges, MEASURE[self.key].log, MARGIN, self.width() - 2 * MARGIN
+            )
+            small, line = small_font(self), theme.scaled(14)
+            for i, group in enumerate(self.groups):
+                top = i * self.row
+                if group.name in self.picks:
+                    painter.fillRect(
+                        QRectF(8, top, self.width() - 16, self.row - 2),
+                        QColor(colors.hover),
+                    )
+                here = values[group.members]
+                median = float(np.nanmedian(here))
+                painter.setFont(small)
+                metrics = painter.fontMetrics()
+                number = self.population.text(self.key, median)
+                facts = f"median {number}, {count(group.images, 'image')}"
+                wide = metrics.horizontalAdvance(facts)
+                painter.setPen(QColor(colors.muted))
+                painter.drawText(
+                    QPointF(self.width() - MARGIN - wide, top + line), facts
                 )
-            here = values[group.members]
-            median = float(np.nanmedian(here))
+                painter.setPen(QColor(colors.ink))
+                painter.drawText(
+                    QPointF(MARGIN, top + line),
+                    metrics.elidedText(
+                        group.name,
+                        Qt.TextElideMode.ElideRight,
+                        int(self.width() - 2 * MARGIN - wide - 8),
+                    ),
+                )
+                plot = QRectF(
+                    axis.left, top + line + 5, axis.width, self.row - line - 10
+                )
+                _bars(
+                    painter,
+                    plot,
+                    np.histogram(here, edges)[0],
+                    np.histogram(values[group.members & self.chosen], edges)[0],
+                    colors,
+                )
+                x = axis.x(median)
+                middle = QRectF(x - 1, plot.top() - 2, 2, plot.height() + 5)
+                painter.fillRect(middle.adjusted(-2, 0, 2, 0), QColor(colors.panel))
+                painter.fillRect(middle, QColor(colors.ink))
+                if self.hasFocus() and i == self.current:
+                    painter.setPen(QPen(QColor(colors.focus), 2))
+                    painter.drawRoundedRect(
+                        QRectF(7, top + 1, self.width() - 14, self.row - 3), 6, 6
+                    )
             painter.setFont(small)
-            metrics = painter.fontMetrics()
-            number = self.population.text(self.key, median)
-            facts = f"median {number}, {count(group.images, 'image')}"
-            wide = metrics.horizontalAdvance(facts)
-            painter.setPen(QColor(colors.muted))
-            painter.drawText(QPointF(self.width() - MARGIN - wide, top + line), facts)
-            painter.setPen(QColor(colors.ink))
-            painter.drawText(
-                QPointF(MARGIN, top + line),
-                metrics.elidedText(
-                    group.name,
-                    Qt.TextElideMode.ElideRight,
-                    int(self.width() - 2 * MARGIN - wide - 8),
-                ),
-            )
-            plot = QRectF(axis.left, top + line + 5, axis.width, self.row - line - 10)
-            _bars(
-                painter,
-                plot,
-                np.histogram(here, edges)[0],
-                np.histogram(values[group.members & self.chosen], edges)[0],
-                colors,
-            )
-            x = axis.x(median)
-            middle = QRectF(x - 1, plot.top() - 2, 2, plot.height() + 5)
-            painter.fillRect(middle.adjusted(-2, 0, 2, 0), QColor(colors.panel))
-            painter.fillRect(middle, QColor(colors.ink))
-            if self.hasFocus() and i == self.current:
-                painter.setPen(QPen(QColor(colors.focus), 2))
-                painter.drawRoundedRect(
-                    QRectF(7, top + 1, self.width() - 14, self.row - 3), 6, 6
-                )
-        painter.setFont(small)
-        axis.draw(painter, self.row * len(self.groups) + 1, colors)
+            axis.draw(painter, self.row * len(self.groups) + 1, colors)
 
     def mouseMoveEvent(self, event: Any) -> None:  # noqa: N802
         row = int(event.position().y() // self.row)

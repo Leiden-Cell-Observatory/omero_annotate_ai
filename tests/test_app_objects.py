@@ -1,11 +1,12 @@
 """The objects of one image and their undo history (no Qt)."""
 
+import time
 from functools import partial
 
 import numpy as np
 import pytest
 
-from omero_annotate_ai.app.objects import Objects
+from omero_annotate_ai.app.objects import Objects, Proposal
 
 pytestmark = pytest.mark.unit
 
@@ -66,7 +67,7 @@ class TestProposal:
         proposal[1:9, 1:9] = 1  # on the existing object
         proposal[12:18, 12:18] = 2
         proposal[20:28, 20:28] = 3
-        assert objects.add_proposal(proposal) == 2
+        assert objects.add_proposal(Proposal(proposal)) == 2
         assert objects.count == 3
         objects.undo()
         assert objects.count == 1
@@ -77,14 +78,37 @@ class TestProposal:
         objects.add(box((10, 20), 0, 0, 10, 4))
         proposal = np.zeros((10, 20), np.uint32)
         proposal[:, 2:12] = 5  # 80 % free
-        assert objects.add_proposal(proposal) == 1
+        assert objects.add_proposal(Proposal(proposal)) == 1
         assert (objects.labels[:, :4] == 1).all()
         new = objects.at(0, 6)
         assert new not in (0, 1) and (objects.labels[:, 4:12] == new).all()
 
+    def test_sizes_stay_right_when_a_proposal_is_undone_and_done_again(self):
+        objects = Objects((10, 20))
+        objects.add(box((10, 20), 0, 0, 10, 4))
+        proposal = np.zeros((10, 20), np.uint32)
+        proposal[:, 2:12] = 5
+        proposal[:, 15:17] = 9
+        objects.add_proposal(Proposal(proposal))
+        done = dict(objects.sizes)
+        assert sorted(done.values()) == [20, 40, 80]
+        objects.undo()
+        assert objects.sizes == {1: 40}
+        objects.redo()
+        assert objects.sizes == done
+
+    def test_sixty_thousand_objects_are_added_without_a_loop_over_them(self):
+        """On the GUI thread of the app; one by one took 5 s on a large image."""
+        proposal = np.zeros((1000, 1000), np.uint32)
+        proposal[::4, ::4] = np.arange(1, 250 * 250 + 1).reshape(250, 250)
+        objects, ready = Objects((1000, 1000)), Proposal(proposal)
+        started = time.process_time()
+        assert objects.add_proposal(ready) == 250 * 250
+        assert time.process_time() - started < 0.4
+
     def test_shape_mismatch_is_refused(self):
         with pytest.raises(ValueError, match="shape"):
-            Objects((4, 4)).add_proposal(np.zeros((5, 5)))
+            Objects((4, 4)).add_proposal(Proposal(np.zeros((5, 5))))
 
 
 class TestCutAndRemove:
@@ -149,7 +173,7 @@ class TestHistory:
             elif kind == 3:
                 proposal = np.zeros(shape, np.uint32)
                 proposal[mask] = 1
-                objects.add_proposal(proposal)
+                objects.add_proposal(Proposal(proposal))
             else:
                 after = objects.labels.copy()
                 after[mask] = 0 if rng.integers(2) else objects.new_id()
@@ -225,7 +249,7 @@ class TestArraysFromElsewhere:
         with pytest.raises(ValueError, match="whole numbers"):
             Objects((4, 4), labels)
         with pytest.raises(ValueError, match="whole numbers"):
-            Objects((4, 4)).add_proposal(labels)
+            Proposal(labels)
         objects = Objects((4, 4))
         with pytest.raises(ValueError, match="whole numbers"):
             objects.record_stroke(objects.labels.copy(), labels)
@@ -239,7 +263,7 @@ class TestArraysFromElsewhere:
         proposal = np.zeros((8, 8), dtype)
         proposal[0:2, 0:2], proposal[5:7, 5:7] = ids
         objects = Objects((8, 8))
-        assert objects.add_proposal(proposal) == len(set(ids))
+        assert objects.add_proposal(Proposal(proposal)) == len(set(ids))
         assert objects.count == len(set(ids))
         assert objects.at(1, 1) and objects.at(6, 6) and not objects.at(3, 3)
 

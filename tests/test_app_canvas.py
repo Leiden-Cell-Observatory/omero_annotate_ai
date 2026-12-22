@@ -13,6 +13,12 @@ from qtpy.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from qtpy.QtGui import QFocusEvent, QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
 from qtpy.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 
+from omero_annotate_ai.app.opengl import missing_opengl  # noqa: E402
+
+# As in the app: ask before the canvas is imported, which needs the QApplication.
+APP = QApplication.instance() or QApplication([])
+PROBLEM = missing_opengl()
+
 from omero_annotate_ai.app import canvas as canvas_module  # noqa: E402
 from omero_annotate_ai.app.canvas import Canvas  # noqa: E402
 
@@ -36,8 +42,8 @@ def canvas(qtbot):
     widget.close()
 
 
-def test_this_screen_can_draw_images(qapp):
-    assert canvas_module.missing_opengl() == ""
+def test_this_screen_can_draw_images():
+    assert PROBLEM == ""
 
 
 def image(shape=(200, 300)) -> np.ndarray:
@@ -167,7 +173,7 @@ class TestImage:
         assert not is_pink(shot).any()
         flat = image((150, 100)) * 0 + 1000
         canvas.show_image(flat, {}, {})
-        assert pixels(canvas).max() < 60  # no white outline either
+        assert pixels(canvas).max() < 140  # mid grey, and no white outline either
         canvas.show_labels(np.ones((150, 100), np.uint32))
         assert is_pink(pixels(canvas)).any()
 
@@ -311,6 +317,14 @@ class TestClicking:
         for y, x in (seen.min(axis=0), seen.max(axis=0), seen.mean(axis=0)):
             mouse.click(QPointF(float(x) + 0.5, float(y) + 0.5))
         assert clicks == [(40.0, 260.0, False)] * 3
+
+    @pytest.mark.parametrize(
+        ("value", "least", "most"), [(700, 100, 155), (0, 100, 155), (65535, 250, 255)]
+    )
+    def test_an_image_of_one_value_is_not_black(self, canvas, value, least, most):
+        canvas.show_image(np.full((200, 300), value, np.uint16), {}, {})
+        middle = pixels(canvas)[canvas.height() // 2, canvas.width() // 2]
+        assert least <= middle.min() and middle.max() <= most
 
     def test_zoom_keeps_the_pixel_under_the_mouse(self, canvas, mouse):
         canvas.show_image(image(), {}, {})

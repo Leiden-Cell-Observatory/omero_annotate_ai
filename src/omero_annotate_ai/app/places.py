@@ -198,12 +198,12 @@ class Places(QWidget):
         half = 0.75 * p.size
         start = canvas.to_widget(p.y - half, p.x - half)
         stop = canvas.to_widget(p.y + half, p.x + half)
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        # Dark under light, to be seen on any image; pink is for objects.
-        for color, width in ((QColor(0, 0, 0, 160), 4.0), (QColor("white"), 1.5)):
-            painter.setPen(QPen(color, width))
-            painter.drawEllipse(QRectF(start, stop))
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            # Dark under light, to be seen on any image; pink is for objects.
+            for color, width in ((QColor(0, 0, 0, 160), 4.0), (QColor("white"), 1.5)):
+                painter.setPen(QPen(color, width))
+                painter.drawEllipse(QRectF(start, stop))
 
 
 def _same(a: Place, b: Place) -> bool:

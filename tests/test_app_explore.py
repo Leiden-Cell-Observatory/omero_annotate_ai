@@ -60,7 +60,10 @@ from omero_annotate_ai.app.explore_images import Layout, Skyline, second_line  #
 from omero_annotate_ai.app.explore_reader import Reader  # noqa: E402
 from omero_annotate_ai.app.overview import Facts, read  # noqa: E402
 from omero_annotate_ai.app.page import Page  # noqa: E402
-from omero_annotate_ai.app.population import NotMeasurable  # noqa: E402
+from omero_annotate_ai.app.population import (
+    NotMeasurable,  # noqa: E402
+    Population,  # noqa: E402
+)
 from omero_annotate_ai.app.run_model import far_more  # noqa: E402
 from omero_annotate_ai.bundle import input_path, mask_path  # noqa: E402
 from omero_annotate_ai.claims import now, owner  # noqa: E402
@@ -407,6 +410,9 @@ class TestCache:
         pixels = np.random.default_rng(1).integers(500, 560, (64, 64), np.uint16)
         shown = picture(pixels, 384)
         assert shown.min() == 0 and shown.max() == 255
+
+    def test_an_even_image_is_grey(self):
+        assert (picture(np.full((64, 64), 700, np.uint16), 384) == 127).all()
 
     def test_stacks_and_huge_label_values(self):
         mask = np.zeros((3, 20, 20), np.uint32)
@@ -1319,6 +1325,26 @@ class TestObjects:
         assert sum(not cuts for cuts in page.object_wall.cuts.values()) == 1
         qtbot.wait(100)
         assert asked.count(damaged) == 1  # not again with every repaint
+
+    def test_images_measured_since_the_last_look_are_added_together(
+        self, qtbot, window, tmp_path, monkeypatch
+    ):
+        """Every time the tables of all images are joined: slow in a large set."""
+        monkeypatch.setattr("omero_annotate_ai.app.explore_page.REDRAW_SECONDS", 60.0)
+        added = []
+        real = Population.add
+
+        def add(self, parts):
+            parts = list(parts)
+            added.append(len(parts))
+            real(self, parts)
+
+        monkeypatch.setattr(Population, "add", add)
+        ts, _, _ = cell_set(tmp_path)
+        page = objects_shown(qtbot, window, ts)
+        # The first is shown at once, the others when all are there.
+        assert [n for n in added if n] == [1, 5]
+        assert page.population.images == 6
 
 
 class TestMeasures:

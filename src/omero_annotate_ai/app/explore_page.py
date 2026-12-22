@@ -807,11 +807,13 @@ class ExplorePage(Page):
         self._drawn_at = time.monotonic()
         population, fresh = self.population, set(self._fresh)
         self._fresh = []
+        parts: list[tuple[int, UnitObjects]] = []
         for at, entry in enumerate(population.entries):
             if entry.id in fresh:
                 part = self.measured[entry.id]
                 entry.row.n_objects = len(part.table)
-                population.add([(at, part)])
+                parts.append((at, part))
+        population.add(parts)  # at once: every call joins the tables of all images
         if self._carried & fresh:
             self.object_wall.selected |= self._objects_of(self._carried & fresh)
         self._look_at_counts()

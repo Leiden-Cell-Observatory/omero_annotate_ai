@@ -19,6 +19,7 @@ from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.annotators import ScriptedAnnotator  # noqa: E402
 from omero_annotate_ai.app import (  # noqa: E402
     overview,
+    run_job,
     run_model,
     run_page,
     save_cellprofiler,
@@ -27,7 +28,8 @@ from omero_annotate_ai.app import (  # noqa: E402
 from omero_annotate_ai.app.background import Awake, duration, ready_at  # noqa: E402
 from omero_annotate_ai.app.glance import GlancePage  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, ModelWorkers, Scripts  # noqa: E402
-from omero_annotate_ai.app.run_page import RunPage, interrupted  # noqa: E402
+from omero_annotate_ai.app.run_job import interrupted  # noqa: E402
+from omero_annotate_ai.app.run_page import RunPage  # noqa: E402
 from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from omero_annotate_ai.app.window import MainWindow  # noqa: E402
 from omero_annotate_ai.errors import ConfigError, ConnectionFailed  # noqa: E402
@@ -72,7 +74,7 @@ labels.ndarray()[:] = 0 if value == 99 else value
 def quick(monkeypatch):
     """No sleep inhibitor and no waiting in the tests."""
     monkeypatch.setattr(Awake, "command", lambda self: ["true"])
-    monkeypatch.setattr(run_page, "QUIET", 0.0)
+    monkeypatch.setattr(run_job, "QUIET", 0.0)
 
 
 @pytest.fixture
@@ -888,8 +890,8 @@ class TestRunPage:
 
     def test_it_waits_while_somebody_outlines(self, qtbot, window, lab, monkeypatch):
         """A slow model would make every click of the user wait for an image."""
-        monkeypatch.setattr(run_page, "QUIET", 1000.0)
-        monkeypatch.setattr(run_page, "SLOW", -1.0)
+        monkeypatch.setattr(run_job, "QUIET", 1000.0)
+        monkeypatch.setattr(run_job, "SLOW", -1.0)
         page = ready(qtbot, window, lab().ts)
         window.compute.run(lambda: None, lambda _: None, lambda _: None)
         page.run.click()
@@ -1007,8 +1009,8 @@ class TestOpening:
     ):
         lab = lab()
         assert lab.ts.is_local and lab.ts.config.source == "omero"
-        run_page.remember_running(lab.ts, "maria @ omero.example.org")
-        assert run_page.interrupted().ref == lab.ts.bundle_dir
+        run_job.remember_running(lab.ts, "maria @ omero.example.org")
+        assert run_job.interrupted().ref == lab.ts.bundle_dir
         asked = []
         monkeypatch.setattr(window, "log_in", lambda then, *who: asked.append(who))
         window.offer_interrupted()
@@ -1016,8 +1018,8 @@ class TestOpening:
         assert asked == [("omero.example.org", "maria")]
 
     def test_going_on_does_not_stop_what_the_page_does(self, window, monkeypatch):
-        found = run_page.Interrupted(Path("set"), "", "The model was not done.")
-        monkeypatch.setattr(run_page, "interrupted", lambda: found)
+        found = run_job.Interrupted(Path("set"), "", "The model was not done.")
+        monkeypatch.setattr(run_job, "interrupted", lambda: found)
         page = QWidget()
         page.busy_reason = lambda: "A model is being trained, and closing stops that."
         window.show_page(page)
