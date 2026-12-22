@@ -16,7 +16,7 @@ Outlines are handed over reduced (:func:`reduced`), everything else is done from
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -187,12 +187,20 @@ def reduced(labels: _Array) -> _Array:
     return labels[np.ix_(rows, columns)].astype(np.int32)
 
 
-def look(lesson: Lesson, key: str, view: View, small: _Array) -> list[Place]:
-    """Where the outlines of an image contradict the lesson: missing objects first."""
+def look(
+    lesson: Lesson,
+    key: str,
+    view: View,
+    small: _Array,
+    wanted: Callable[[], bool] = lambda: True,
+) -> list[Place]:
+    """Where the outlines of an image contradict the lesson: missing objects first.
+    Gives up, with no places, when it is not ``wanted`` any more: thousands of objects
+    take many seconds."""
     lesson.learn(key, view, small)
     if lesson.objects < ENOUGH:
         return []
-    misfits = _misfits(lesson, view, small, lesson.says_object(view, key, 1))
+    misfits = _misfits(lesson, view, small, lesson.says_object(view, key, 1), wanted)
     halves = [p for p in misfits if p.kind == "short"]
     # The rest of an object that is outlined in part is not another object.
     missing = [
@@ -221,12 +229,20 @@ def _missing(lesson: Lesson, view: View, small: _Array, likely: _Array) -> list[
     return sorted(places, key=lambda p: -p.size)
 
 
-def _misfits(lesson: Lesson, view: View, small: _Array, likely: _Array) -> list[Place]:
+def _misfits(
+    lesson: Lesson,
+    view: View,
+    small: _Array,
+    likely: _Array,
+    wanted: Callable[[], bool],
+) -> list[Place]:
     places: list[Place] = []
     typical = lesson.radius * view.scale
     rim = _disc(max(1, round(typical / 8)))
     found: list[tuple[int, float, float, Place]] = []
     for object_id, (rows, columns) in _boxes(small):
+        if not wanted():
+            return []
         margin = max(3, round(0.6 * typical))
         box = (
             slice(max(rows.start - margin, 0), rows.stop + margin),

@@ -75,20 +75,22 @@ class Places(QWidget):
             return
         asked, small = self._round, reduced(self.page.objects.labels)
 
+        def wanted() -> bool:
+            return asked == self._round
+
+        def find() -> list[Place]:  # on the worker
+            if not wanted():
+                return []
+            lesson, view = self._read(image, small)
+            if view is None:
+                return []
+            return look(lesson, image.annotation_id, view, small, wanted)
+
         def found(places: list[Place]) -> None:
-            if asked == self._round and self.page.image is image:
+            if wanted() and self.page.image is image:
                 self._show_found(places)
 
-        self._worker.run(
-            lambda: self._places(image, small) if asked == self._round else [],
-            found,
-            self._failed,
-        )
-
-    def _places(self, image: Shown, small: np.ndarray) -> list[Place]:
-        """On the worker."""
-        lesson, view = self._read(image, small)
-        return [] if view is None else look(lesson, image.annotation_id, view, small)
+        self._worker.run(find, found, self._failed)
 
     def _read(self, image: Shown, small: np.ndarray) -> tuple[Lesson, View | None]:
         if self._lesson is None:

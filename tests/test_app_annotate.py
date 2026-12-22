@@ -16,7 +16,7 @@ from qtpy.QtWidgets import QMessageBox  # noqa: E402
 
 from omero_annotate_ai import claims  # noqa: E402
 from omero_annotate_ai.app import annotate_page as module  # noqa: E402
-from omero_annotate_ai.app import asking, outlining, places  # noqa: E402
+from omero_annotate_ai.app import asking, outlining, places, second_look  # noqa: E402
 from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
 from omero_annotate_ai.app.model_choice import ModelChoice  # noqa: E402
 from omero_annotate_ai.app.models import ModelError, defaults, describe  # noqa: E402
@@ -1402,6 +1402,24 @@ class TestSuggestionsAndPlaces:
         page.places._show_found([there] + [elsewhere] * 3000)
         assert time.monotonic() - started < 0.25
         assert page.places.found == [elsewhere] * 3000
+
+    def test_leaving_does_not_wait_for_the_second_look(self, start, monkeypatch):
+        """With thousands of objects it takes many seconds."""
+        looking = threading.Event()
+
+        def in_two(mask, typical):
+            looking.set()
+            time.sleep(0.4)
+            return False
+
+        monkeypatch.setattr(second_look, "_in_two", in_two)
+        me = start()
+        me.wait_ready()
+        me.outline(*range(1, 13))
+        me.until(looking.is_set)
+        started = time.monotonic()
+        me.page.close_page()
+        assert time.monotonic() - started < 1.5
 
     def test_esc_takes_the_suggestions_away_for_good(self, start):
         me = start()
