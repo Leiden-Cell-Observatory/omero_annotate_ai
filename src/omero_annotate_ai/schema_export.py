@@ -453,6 +453,9 @@ def write_ro_crate(
         ),
     )
     crate = json.loads(path.read_text(encoding="utf-8"))
+    if config.study is not None:  # the set's own name can be a working title
+        root = next(e for e in crate["@graph"] if e["@id"] == "./")
+        root |= {"name": config.study.title, "alternateName": config.name}
     _add_models(crate["@graph"], models)
     _add_orcids(crate["@graph"], config)
     text = json.dumps(crate, indent=2, ensure_ascii=False)

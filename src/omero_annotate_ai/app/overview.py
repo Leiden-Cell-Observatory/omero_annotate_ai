@@ -35,6 +35,7 @@ from .. import claims, rows
 from ..omero.omero_utils import SetAccess, full_names
 from ..rows import EXTERNAL_TOOL, Person, Row, Tally
 from .account import AccountButton
+from .publish import PublishDialog
 from .run_model import outlined_in
 
 if TYPE_CHECKING:
@@ -188,6 +189,9 @@ class OverviewPage(QWidget):
         bar.addWidget(self.back)
         bar.addWidget(name)
         bar.addStretch(1)
+        self.publish = _button("For publication", self.for_publication, link=True)
+        self.publish.hide()
+        bar.addWidget(self.publish)
         bar.addWidget(self.account)
 
         self.summary = QLabel()
@@ -340,6 +344,7 @@ class OverviewPage(QWidget):
         drawn = any(r.processed and not r.excluded for r in facts.rows)
         self.check_all.setVisible(may_write and drawn)
         self.note.setVisible(may_write and self._my_session(facts) is not None)
+        self.publish.setVisible(may_write)
 
     def _open_images(self, facts: Facts) -> list[Row]:
         """The images this user could be given now."""
@@ -559,6 +564,9 @@ class OverviewPage(QWidget):
                 lambda _: None if self._closed else self.refresh(),
                 "save the note",
             )
+
+    def for_publication(self) -> None:
+        PublishDialog(self.window_, self.ts).open()
 
     # --- window hooks -------------------------------------------------------------------
 
