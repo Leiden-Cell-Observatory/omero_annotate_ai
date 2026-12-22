@@ -69,7 +69,7 @@ a new file per feature.
 | `words.py` | `test_words.py` |
 | `forms.py` / `widgets/` | `test_forms.py` / `test_widgets.py` |
 | `napari_plugin/` | `test_napari_plugin.py` |
-| `app/run_model.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
+| `app/run_model.py`, `run_job.py`, `run_page.py`, `glance.py`, `background.py`, `save_cellprofiler.py` | `test_app_run.py` |
 | `app/training.py`, `train_page.py`, `mistakes.py` | `test_app_train.py` |
 | `app/<module>.py` | `test_app_<module>.py` (the canvas needs OpenGL: `canvas` marker, `pixi run -e dev test-canvas`) |
 | `app/explore_*.py` | `test_app_explore.py` |
