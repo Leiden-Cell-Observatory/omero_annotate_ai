@@ -383,6 +383,22 @@ class TestTraining:
         window.close()
         assert not job.running and not training.folder_here(ts).exists()
 
+    @pytest.mark.parametrize(
+        ("source", "busy", "stays"),
+        [("omero", "", False), ("omero", "Training.", True), ("zarr", "", True)],
+    )
+    def test_another_login_leaves_a_set_with_images_on_omero(
+        self, qtbot, window, tmp_path, source, busy, stays
+    ):
+        """Also one kept on this computer, but never a training."""
+        ts = make_set(tmp_path)
+        ts._config.zarr.uris = ["https://example.org/a.zarr"]
+        ts._config.source = source
+        page = shown(qtbot, window, ts)
+        page.busy = busy
+        window.set_connection(None, "")
+        assert (window.page is page) == stays
+
     def test_a_lost_connection_costs_no_training(
         self, qtbot, window, tmp_path, trainer, monkeypatch
     ):

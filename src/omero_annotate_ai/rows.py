@@ -517,6 +517,12 @@ def _split_level(rows: Iterable[Row], key: Callable[[Row], str]) -> dict[str, An
     }
 
 
+def unit_noun(rows: Sequence[Row]) -> str:
+    """What to call a unit: "image", or "part" when an image has several (timepoints,
+    slices or patches), so nobody takes their number for that of the images."""
+    return "part" if len({r.image_uri for r in rows}) < len(rows) else "image"
+
+
 def split_report(
     rows: Sequence[Row],
     split_unit: str,

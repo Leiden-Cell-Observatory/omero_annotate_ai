@@ -31,7 +31,7 @@ _DAY_MS = 24 * 3600 * 1000
 _DEFAULT_PORT = 4064
 
 
-def _port(port: Any) -> int | None:
+def stored_port(port: Any) -> int | None:
     """The port to store: ``None`` for the default 4064, so both spellings match."""
     return None if port is None or int(port) == _DEFAULT_PORT else int(port)
 
@@ -68,7 +68,7 @@ def _read_ours() -> list[SavedLogin]:
     except (OSError, ValueError):
         return []
     logins = [SavedLogin(**record) for record in records]
-    return [replace(login, port=_port(login.port)) for login in logins]
+    return [replace(login, port=stored_port(login.port)) for login in logins]
 
 
 def _write_ours(logins: list[SavedLogin]) -> None:
@@ -82,7 +82,7 @@ def _omero_user_token() -> SavedLogin | None:
         token = (Path(directory) / "token").read_text().strip()
         key, server = token.split("@", 1)
         host, port = server.rsplit(":", 1)
-        return SavedLogin(host, _port(port), "", key, source="omero-user-token")
+        return SavedLogin(host, stored_port(port), "", key, source="omero-user-token")
     except (OSError, ValueError):
         return None
 
@@ -101,7 +101,7 @@ def login_for(host: str, username: str, port: Any = None) -> SavedLogin | None:
     """The newest saved login for this server and user (or a user-less
     ``omero-user-token`` one), if any."""
     for login in saved_logins():
-        same_server = (login.host, login.port) == (host, _port(port))
+        same_server = (login.host, login.port) == (host, stored_port(port))
         if same_server and login.username in (username, ""):
             return login
     return None
@@ -123,7 +123,7 @@ def save_login(
     session = conn.getSessionService().createUserSession(
         0, int(idle_days * _DAY_MS), context.groupName
     )
-    port = _port(port)
+    port = stored_port(port)
     login = SavedLogin(
         host=host,
         port=port,

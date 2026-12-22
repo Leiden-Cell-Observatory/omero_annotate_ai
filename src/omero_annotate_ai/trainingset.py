@@ -48,6 +48,7 @@ from .errors import (
     SelectionError,
     TableReadError,
     TableWriteError,
+    WrongServer,
 )
 from .events import (
     ClaimsHeld,
@@ -79,7 +80,14 @@ from .planning import (
 from .processing.image_functions import generate_patch_coordinates
 from .provenance import image_code
 from .reconcile import reconcile
-from .rows import Category, Row, keep_local_values, rows_from_frame, rows_to_frame
+from .rows import (
+    Category,
+    Row,
+    keep_local_values,
+    rows_from_frame,
+    rows_to_frame,
+    unit_noun,
+)
 from .session import AnnotationSession, commit_unit
 from .sources import (
     ImageMeta,
@@ -239,6 +247,46 @@ def _hostname(host: str) -> str:
     return host.split("/", 1)[0].rsplit(":", 1)[0].lower()
 
 
+def needs_omero(config: AnnotationConfig) -> bool:
+    """Whether the set's tracking table or its images are on an OMERO server."""
+    return config.storage != "local" or config.source == "omero"
+
+
+def connected_server(conn: Any) -> bas.OmeroServer:
+    """The OMERO server ``conn`` is logged in to."""
+    host = str(getattr(conn, "host", None) or "omero")
+    port = getattr(conn, "port", None)
+    if port and "://" not in host:
+        host = f"{host}:{port}"
+    uuid = conn.getConfigService().getDatabaseUuid()
+    return bas.OmeroServer(
+        host=host, database_uuid=uuid if isinstance(uuid, str) else None
+    )
+
+
+def on_server(config: AnnotationConfig, conn: Any) -> bool | None:
+    """Whether a set's table and images are on the server ``conn`` is logged in to;
+    None if the set does not tell.
+
+    A server can have several names, so the UUID of its database decides. Without it
+    the addresses must be equal: a wrong yes would mix up images.
+    """
+    made_on = config.omero_server
+    if made_on is None:
+        port = getattr(conn, "port", None)
+        same = config.identity.server == server_slug(str(conn.host), port)
+        return True if same else None
+    here = connected_server(conn)
+    if here.database_uuid and made_on.database_uuid:
+        return here.database_uuid == made_on.database_uuid
+    return _address(here.host) == _address(made_on.host)
+
+
+def _address(host: str) -> str:
+    host = host.lower().rstrip("/")
+    return host if ":" in host else f"{host}:4064"
+
+
 def _with_web_url(
     connected: bas.OmeroServer | None, template: bas.OmeroServer | None
 ) -> bas.OmeroServer | None:
@@ -379,14 +427,7 @@ class TrainingSet:
         exported set's ``omero:image:<id>`` URIs can be traced to their images."""
         if self._config.source != "omero" or self.conn is None:
             return None
-        host = str(getattr(self.conn, "host", None) or "omero")
-        port = getattr(self.conn, "port", None)
-        if port and "://" not in host:
-            host = f"{host}:{port}"
-        uuid = self.conn.getConfigService().getDatabaseUuid()
-        return bas.OmeroServer(
-            host=host, database_uuid=uuid if isinstance(uuid, str) else None
-        )
+        return connected_server(self.conn)
 
     @property
     def bundle_dir(self) -> Path:
@@ -1393,6 +1434,8 @@ class TrainingSet:
         Raises:
             ConfigError: The set has no config (on OMERO or in its folder), or its
                 config names another projection than it was made with.
+            WrongServer: The set's table or images are on another OMERO server than
+                ``conn`` is logged in to.
             TableReadError: The tracking table cannot be read.
         """
         if conn is not None:
@@ -1400,6 +1443,7 @@ class TrainingSet:
         writes = omero_writes if omero_writes is not None else OmeroWrites()
         root = home_dir(home)
         bundle: Path | None = None
+        unknown = False  # whether this is the set's server
         if isinstance(ref, int):
             if conn is None:
                 raise ConfigError(
@@ -1408,10 +1452,14 @@ class TrainingSet:
             server = server_slug(
                 str(getattr(conn, "host", None) or "omero"), getattr(conn, "port", None)
             )
-            local = sorted((root / server).glob(f"{ref}_*/config.yaml"))
+            local = [
+                (path.parent, AnnotationConfig.from_yaml(path))
+                for path in sorted((root / server).glob(f"{ref}_*/config.yaml"))
+            ]
+            # Not those of a server that was at this address before.
+            local = [x for x in local if on_server(x[1], conn) is not False]
             if local:
-                bundle = local[0].parent
-                config = AnnotationConfig.from_yaml(local[0])
+                bundle, config = local[0]
             else:
                 found = writes.read_config(conn, ref)
                 if found is None:
@@ -1427,10 +1475,13 @@ class TrainingSet:
                 config = found
         else:
             bundle = Path(ref).expanduser()
-            config_file = bundle / "config.yaml"
-            if not config_file.exists():
-                raise ConfigError(f"No training set in {bundle} (no config.yaml)")
-            config = AnnotationConfig.from_yaml(config_file)
+            config = read_set_config(bundle)
+            if conn is not None and needs_omero(config):
+                here = on_server(config, conn)
+                if here is False:
+                    made_on = config.omero_server
+                    raise WrongServer(config.name, made_on.host if made_on else None)
+                unknown = here is None
         ts = cls(
             config,
             conn,
@@ -1445,12 +1496,16 @@ class TrainingSet:
         if ts.is_local:
             ts.rows = list((ts.read_local_table() or {}).values())
             ts._check_projection(ts.rows)
+            if unknown:
+                ts._check_images_are_here()
             if ts.read_only:
                 return ts
         else:
             if ts.table_id is None:
                 raise ConfigError("This OMERO training set's config has no table ID")
             ts.rows = ts._read_table_rows(ts.table_id)
+            if unknown:
+                ts._check_images_are_here()
             image_id = ts.rows[0].image_id if ts.rows else None
             ts.access = writes.access(conn, ts.table_id, image_id)
             local_rows = ts.read_local_table()  # before releasing claims rewrites it
@@ -1470,6 +1525,25 @@ class TrainingSet:
                 ts.save_config()
         ts._close_open_sessions()
         return ts
+
+    def _check_images_are_here(self) -> None:
+        """For a set that does not say which server it is on: refuse this one if its
+        table, or for a local set its images, are not the set's."""
+        rows = list((self.read_local_table() or {}).values())
+        if self.is_local:
+            rows = rows[:5]  # one may be renamed or deleted
+            here = {(r.annotation_id, self._image_name(r)) for r in rows}
+        else:
+            here = {(r.annotation_id, r.image_name) for r in self.rows}
+        if rows and not any((r.annotation_id, r.image_name) in here for r in rows):
+            raise WrongServer(self.name, None)
+
+    def _image_name(self, row: Row) -> str | None:
+        try:
+            image = self.image_source.get_image(row.image_uri)
+        except LookupError:
+            return None
+        return self.image_source.metadata(image).name
 
     def _plan_rows(self, images: Sequence[Any] | None = None) -> list[Row]:
         """Select the images and plan their units (a new set)."""
@@ -2299,6 +2373,8 @@ class TrainingSetSummary:
     progress: dict[str, tuple[int, int]]
     sessions: tuple[SessionRecord, ...]
     excluded: dict[str, int] = dataclass_field(default_factory=dict[str, int])
+    noun: str = "image"
+    """What a unit is: an image, or a part of one (:func:`..rows.unit_noun`)."""
 
 
 def list_training_sets(
@@ -2360,7 +2436,10 @@ def read_set_config(ref: int | str | Path, conn: Any = None) -> AnnotationConfig
         if config is None:
             raise ConfigError(f"Training set {ref} has no config on OMERO")
         return config
-    return AnnotationConfig.from_yaml(Path(ref).expanduser() / "config.yaml")
+    config_file = Path(ref).expanduser() / "config.yaml"
+    if not config_file.exists():
+        raise ConfigError(f"No training set in {config_file.parent} (no config.yaml)")
+    return AnnotationConfig.from_yaml(config_file)
 
 
 def summarize(
@@ -2401,4 +2480,5 @@ def summarize(
         progress=progress,
         sessions=tuple(config.sessions),
         excluded=excluded,
+        noun=unit_noun(rows),
     )

@@ -18,7 +18,6 @@ from qtpy.QtWidgets import (
     QDialog,
     QFormLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QPushButton,
     QVBoxLayout,
@@ -26,17 +25,26 @@ from qtpy.QtWidgets import (
 
 from ..omero import certificates
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection, is_url_host
-from .window import sentence
+from .labels import wrapped
+from .window import close_quietly, sentence
 
 if TYPE_CHECKING:
     from .window import MainWindow
 
 
 def split_host(text: str) -> tuple[str, int | None]:
-    """``"omero.example.org:4064"`` -> host and port; URL hosts keep their port."""
+    """``"omero.example.org:4064"`` -> host and port; websocket hosts keep their port.
+
+    Of a web address (OMERO.web, pasted) the host is taken: its port is not OMERO's.
+    """
     text = text.strip()
+    if is_url_host(text):
+        return text, None
+    web = re.match(r"https?://([^/:]+)", text, re.IGNORECASE)
+    if web:
+        return web.group(1), None
     match = re.fullmatch(r"(.+):(\d+)", text)
-    if match and not is_url_host(text):
+    if match:
         return match.group(1), int(match.group(2))
     return text, None
 
@@ -45,6 +53,10 @@ def server_label(host: str, port: int | None, username: str) -> str:
     """What the window shows at the top right: ``user @ host``."""
     where = host if port in (None, 4064) else f"{host}:{port}"
     return f"{username} @ {where}" if username else where
+
+
+def _is_at(known: KnownServer, host: str, port: int | None) -> bool:
+    return known.host == host and (known.port or 4064) == (port or 4064)
 
 
 class LoginDialog(QDialog):
@@ -71,9 +83,7 @@ class LoginDialog(QDialog):
             "Saves an OMERO session token, never the password. It ends after a week "
             "without use."
         )
-        self.error = QLabel()
-        self.error.setProperty("role", "error")
-        self.error.setWordWrap(True)
+        self.error = wrapped(role="error")
         self.error.hide()
 
         self.accept_new = QPushButton("Accept the new certificate")
@@ -107,6 +117,8 @@ class LoginDialog(QDialog):
         layout.addWidget(self.accept_new)
         layout.addLayout(buttons)
 
+        self._cancelled = False
+        self.rejected.connect(self._cancel)  # the button, Escape or the title bar
         self._fill_servers(host, user)
         self.server.currentIndexChanged.connect(self._server_chosen)
 
@@ -117,12 +129,12 @@ class LoginDialog(QDialog):
             self.server.addItem(known.label, known)
         chosen = 1 if servers else 0
         if host is not None:
-            wanted = split_host(host)[0]
+            wanted = split_host(host)
             chosen = next(
                 (
                     i + 1
                     for i, s in enumerate(servers)
-                    if s.host == wanted and user in (None, s.username)
+                    if _is_at(s, *wanted) and user in (None, s.username)
                 ),
                 0,
             )
@@ -148,6 +160,8 @@ class LoginDialog(QDialog):
         (self.password if known is not None else self.host).setFocus()
 
     def log_in(self) -> None:
+        if not self.button.isEnabled():  # Enter while connecting
+            return
         host, port = split_host(self.host.text())
         user, password = self.user.text().strip(), self.password.text()
         self.password.clear()  # never kept, also not after a failed login
@@ -156,7 +170,8 @@ class LoginDialog(QDialog):
             not password
             and known is not None
             and known.login is not None
-            and known.host == host
+            and known.username == user
+            and _is_at(known, host, port)
         )
         if not use_saved and not (host and user and password):
             self._show_error("Fill in the address, your user name and your password.")
@@ -180,6 +195,11 @@ class LoginDialog(QDialog):
 
         def done(result: tuple[Any, str]) -> None:
             conn, username = result
+            if self._cancelled:
+                self.window_.io.run(
+                    lambda: close_quietly(conn), lambda _: None, lambda _: None
+                )
+                return
             self.window_.set_connection(conn, server_label(host, port, username))
             self.window_.say(certificates.note(host, port))
             self.connected.emit()
@@ -203,6 +223,9 @@ class LoginDialog(QDialog):
             certificates.trust(self._changed)
         self.accept_new.hide()
         self._show_error("The new certificate is accepted. Log in again.")
+
+    def _cancel(self) -> None:
+        self._cancelled = True
 
     def _show_error(self, text: str) -> None:
         self.error.setText(text)

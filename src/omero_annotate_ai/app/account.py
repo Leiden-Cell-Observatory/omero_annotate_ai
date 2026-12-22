@@ -10,6 +10,7 @@ token is worth nothing; *forget* takes the server off the list as well.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from qtpy.QtCore import QPoint
@@ -23,6 +24,8 @@ from ..omero.omero_utils import (
 )
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection
 from ..omero.tokens import forget_login
+from ..trainingset import on_server, read_set_config
+from .labels import on_button
 from .login import server_label
 
 if TYPE_CHECKING:
@@ -82,8 +85,15 @@ def switch_group(conn: Any, group_id: int) -> None:
     conn.SERVICE_OPTS.setOmeroGroup(str(group_id))
 
 
-def enter_group_of(conn: Any, table_id: int) -> None:
+def enter_group_of(conn: Any, ref: int | Path) -> None:
     """Switch to the group a set is in, so it opens whatever group is chosen."""
+    if isinstance(ref, int):
+        table_id = ref
+    else:
+        config = read_set_config(ref)
+        table_id = config.identity.table_id
+        if table_id is None or conn is None or on_server(config, conn) is False:
+            return  # not on this OMERO server
     group = find_container(conn, "FileAnnotation", table_id)
     if group is not None:
         switch_group(conn, group)
@@ -124,7 +134,7 @@ class AccountButton(QPushButton):
         text = self.window_.server if self.window_.conn is not None else "Log in"
         if self.account is not None:
             text += f", {self.account.group.name}"
-        self.setText(text)
+        self.setText(on_button(text))
 
     # --- the menu -------------------------------------------------------------------
 
@@ -145,7 +155,7 @@ class AccountButton(QPushButton):
         current = next((k for k in known if connected and self._is_current(k)), None)
         if connected:
             name = account.full_name if account is not None else ""
-            menu.addAction(name or window.server).setEnabled(False)
+            menu.addAction(on_button(name or window.server)).setEnabled(False)
             self._add_groups(menu)
             menu.addSeparator()
         others = [k for k in known if k is not current]
@@ -184,9 +194,11 @@ class AccountButton(QPushButton):
         if account is None:
             menu.addAction("Asking OMERO for your groups").setEnabled(False)
             return
-        groups = menu.addMenu(f"Group: {account.group.name}")
+        groups = menu.addMenu(on_button(f"Group: {account.group.name}"))
         for group in account.groups or (account.group,):
-            action = groups.addAction(f"{group.name}: {GROUP_WORDS[group.sharing]}")
+            action = groups.addAction(
+                on_button(f"{group.name}: {GROUP_WORDS[group.sharing]}")
+            )
             action.setCheckable(True)
             action.setChecked(group.id == account.group.id)
             action.triggered.connect(lambda _=False, g=group: self.choose_group(g))

@@ -37,6 +37,7 @@ from qtpy.QtWidgets import (
 )
 
 from ..rows import apart
+from ..trainingset import needs_omero
 from . import theme
 from .explore_cache import Thumb, count_objects, drop_outdated, name_of, objects_path
 from .explore_data import (
@@ -68,6 +69,7 @@ from .explore_images import ImageWall, Preview, Skyline, second_line
 from .explore_objects import ObjectsPanel, ObjectWall
 from .explore_reader import Reader
 from .explore_wall import Wall
+from .labels import NameLabel, on_button
 from .overview import Facts, apart_words, known, read
 from .population import MEASURE, MEASURES, Population, UnitObjects
 
@@ -145,7 +147,9 @@ def _fill_choices(
     menu.clear()
     group = QActionGroup(menu)
     for value, text in choices.items():
-        action = QAction(_plain(text), group, checkable=True, checked=value == chosen)
+        action = QAction(
+            on_button(text), group, checkable=True, checked=value == chosen
+        )
         action.triggered.connect(lambda _, v=value: choose(v))
         menu.addAction(action)
 
@@ -171,14 +175,6 @@ def _bar(role: str, *margins: int) -> tuple[QFrame, QHBoxLayout]:
     bar = QHBoxLayout(frame)
     bar.setContentsMargins(*margins)
     return frame, bar
-
-
-def _short(text: str, most: int) -> str:
-    return text if len(text) <= most else text[: most - 1] + "…"
-
-
-def _plain(text: str) -> str:
-    return text.replace("&", "&&")  # no keyboard mnemonics from people's data
 
 
 class ExplorePage(QWidget):
@@ -266,10 +262,6 @@ class ExplorePage(QWidget):
     def _top_bar(self) -> QFrame:
         frame, bar = _bar("bar-top", 8, 8, 12, 8)
         self.back = _link("Sets", self.window_.go_home)
-        name = QLabel(_short(self.ts.name, 40))
-        name.setToolTip(self.ts.name)
-        name.setTextFormat(Qt.TextFormat.PlainText)
-        name.setProperty("role", "strong")
         self.as_images, self.as_objects = _toggle("Images"), _toggle("Objects")
         self.as_images.setToolTip("1")
         self.as_objects.setToolTip("2")
@@ -293,7 +285,7 @@ class ExplorePage(QWidget):
         self.check.setProperty("primary", "true")
         self.check.clicked.connect(self.check_chosen)
         bar.addWidget(self.back)
-        bar.addWidget(name)
+        bar.addWidget(NameLabel(self.ts.name))
         bar.addSpacing(8)
         bar.addWidget(self.as_images)
         bar.addWidget(self.as_objects)
@@ -653,7 +645,7 @@ class ExplorePage(QWidget):
         self.everything.setVisible(narrowed)
         by = facet_label(self.by)
         self.group_button.setText(
-            _plain(_short(f"Grouped by {by}" if by else "Not grouped", 28)) + CARET
+            on_button(f"Grouped by {by}" if by else "Not grouped", 28) + CARET
         )
         order = self._object_orders()[view.object_order] if view.objects else view.order
         self.sort_button.setText(order + CARET)
@@ -666,10 +658,10 @@ class ExplorePage(QWidget):
                 for v in sorted(chosen)
             ]
             # The value alone says which filter it is of, and takes less room.
-            text = _short(values[0], 18) if len(values) == 1 else name
+            text = on_button(values[0], 18) if len(values) == 1 else name
             if len(values) > 1:
                 text = f"{name}: {len(values)}"
-            button.setText(_plain(text) + CARET)
+            button.setText(text + CARET)
             button.setToolTip(f"{name}: {', '.join(values)}" if values else "")
             button.setCheckable(bool(values))
             button.setChecked(bool(values))
@@ -708,10 +700,10 @@ class ExplorePage(QWidget):
         wells, chosen = self._wells(), self.view.filter.chosen
         for facet in wells if name == CONDITION else [name]:
             if name == CONDITION and len(wells) > 1:
-                menu.addAction(_plain(facet_label(facet))).setEnabled(False)
+                menu.addAction(on_button(facet_label(facet))).setEnabled(False)
             picked = chosen.get(facet, set())
             for value, n in self.view.filter.counts(self.entries, facet).items():
-                action = menu.addAction(f"{_plain(value)}\t{n:,}")
+                action = menu.addAction(f"{on_button(value)}\t{n:,}")
                 action.setCheckable(True)
                 action.setChecked(value in picked)
                 action.setEnabled(n > 0 or value in picked)
@@ -1264,9 +1256,9 @@ class ExplorePage(QWidget):
             self.details.setText(self._describe(entry))
 
     def connection_changed(self) -> None:
-        """Another user or group may not see this set: back to the list, unless it is
-        only on this computer."""
-        if not self.ts.is_local:
+        """Another user or group may not see this set, and its images are read with
+        the old connection: back to the list, unless it is all on this computer."""
+        if needs_omero(self.ts.config):
             self.window_.go_home()
 
     def close_page(self) -> None:

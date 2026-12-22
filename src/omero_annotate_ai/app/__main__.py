@@ -45,9 +45,15 @@ def main(argv: list[str] | None = None) -> int:
     theme.apply(app, args.theme)
     certificates.require()
     window = MainWindow()
+    sys.excepthook = window.unexpected
     window.go_home()
     window.show()
-    return app.exec()
+    code = app.exec()
+    if window.unfinished:
+        # Python would wait at its end for the thread of a call that never returns.
+        logging.shutdown()
+        os._exit(code)
+    return code
 
 
 if __name__ == "__main__":

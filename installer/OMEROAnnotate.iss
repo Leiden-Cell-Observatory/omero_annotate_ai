@@ -183,10 +183,25 @@ begin
     SuppressibleMsgBox('Close {#App} first, then uninstall it.', mbError, MB_OK, IDOK);
 end;
 
+{ [UninstallDelete] leaves paths of over 260 characters, and TensorFlow has them. }
+procedure DeleteLongPaths(const Folder: String);
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{cmd}'),
+    ExpandConstant('/c rd /s /q "\\?\{app}\' + Folder + '"'),
+    '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Sets: String;
 begin
+  if CurUninstallStep = usUninstall then
+  begin
+    DeleteLongPaths('envs');
+    DeleteLongPaths('cache');
+  end;
   if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
   begin
     Sets := GetEnv('OMERO_ANNOTATE_AI_HOME');

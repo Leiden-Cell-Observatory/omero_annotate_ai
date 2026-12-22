@@ -1,5 +1,6 @@
 """TrainingSet: create, open, extend, sessions and notes, external tools (fakes only)."""
 
+import dataclasses
 import json
 
 import numpy as np
@@ -15,6 +16,7 @@ from omero_annotate_ai.errors import (
     NoWriteAccess,
     SelectionError,
     UnsupportedTableError,
+    WrongServer,
 )
 from omero_annotate_ai.trainingset import TrainingSet, summarize
 from tests.fakes import FakeImageSource, annotate, create_set, omero_set, reopen
@@ -156,6 +158,99 @@ class TestOpen:
 
         record = again.config.sessions[-1]
         assert (record.status, record.n_annotated) == ("interrupted", 1)
+
+
+class TestOpenOnTheRightServer:
+    """An image or table ID means something else on another OMERO server."""
+
+    @staticmethod
+    def server(omero, host, uuid=None):
+        conn = omero.conn()
+        conn.host = host
+        conn.getConfigService.return_value.getDatabaseUuid.return_value = uuid
+        return conn
+
+    def made_on(self, conn, tmp_path, storage="omero"):
+        config, source, omero = omero_set(tmp_path)
+        config.storage = storage
+        ts = TrainingSet.create(
+            config,
+            conn(omero),
+            home=tmp_path / "home",
+            image_source=source,
+            omero_writes=omero,
+            images=[source.get_image(i) for i in sorted(source.arrays)],
+        )
+
+        def open_on(conn, ref=ts.bundle_dir, images=source):
+            return TrainingSet.open(
+                ref,
+                conn,
+                home=tmp_path / "home",
+                image_source=images,
+                omero_writes=omero,
+            )
+
+        return ts, omero, open_on
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    @pytest.mark.parametrize("uuids", [("uuid-a", "uuid-b"), (None, None)])
+    def test_another_server_is_refused_and_the_right_one_named(
+        self, tmp_path, storage, uuids
+    ):
+        ts, omero, open_on = self.made_on(
+            lambda omero: self.server(omero, "a.org", uuids[0]), tmp_path, storage
+        )
+        with pytest.raises(WrongServer, match="belongs to .* a.org:4064") as error:
+            open_on(self.server(omero, "b.org", uuids[1]))
+        assert error.value.host == "a.org:4064"
+        assert open_on(self.server(omero, "a.org", uuids[0])).name == ts.name
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_one_server_under_two_names_is_the_same(self, tmp_path, storage):
+        ts, omero, open_on = self.made_on(
+            lambda omero: self.server(omero, "localhost", "uuid-a"), tmp_path, storage
+        )
+        again = open_on(self.server(omero, "127.0.0.1", "uuid-a"))
+        assert again.bundle_dir == ts.bundle_dir
+
+    def test_a_folder_of_the_server_that_was_at_this_address_is_no_copy(self, tmp_path):
+        """A test server made anew counts its tables from 1 again."""
+        ts, omero, open_on = self.made_on(
+            lambda omero: self.server(omero, "localhost", "uuid-old"), tmp_path
+        )
+        theirs = ts.config
+        theirs.name = "somebody's set"
+        theirs.omero_server.database_uuid = "uuid-new"
+        omero.config_text[ts.table_id] = theirs.to_yaml()
+        opened = open_on(self.server(omero, "localhost", "uuid-new"), ts.table_id)
+        assert opened.name == "somebody's set"
+        assert opened.bundle_dir != ts.bundle_dir
+
+    @pytest.mark.parametrize("storage", ["omero", "local"])
+    def test_without_a_recorded_server_the_images_decide(self, tmp_path, storage):
+        ts, omero, open_on = self.made_on(
+            lambda omero: self.server(omero, "a.org"), tmp_path, storage
+        )
+        ts._config.omero_server = None
+        ts.save_config()
+
+        class OtherImages(FakeImageSource):
+            def metadata(self, image):
+                return dataclasses.replace(super().metadata(image), name="other")
+
+        table = omero.tables.get(ts.table_id)
+        if table is not None:
+            omero.tables[ts.table_id] = table.assign(image_name="other")
+        there = self.server(omero, "b.org")
+        with pytest.raises(WrongServer, match="Log in to the server it was made on"):
+            open_on(there, images=OtherImages(open_on.__defaults__[1].arrays))
+        saved = AnnotationConfig.from_yaml(ts.bundle_dir / "config.yaml")
+        assert saved.omero_server is None  # and the wrong one is not recorded
+
+        if table is not None:
+            omero.tables[ts.table_id] = table
+        assert open_on(there).config.omero_server.host == "b.org:4064"
 
 
 def timelapse_set(tmp_path, n_images=2, n_t=4, patches=True):
