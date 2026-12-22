@@ -3,7 +3,13 @@
 import numpy as np
 import pytest
 
-from omero_annotate_ai.processing.scoring import Score, chance, compare, match_objects
+from omero_annotate_ai.processing.scoring import (
+    Score,
+    chance,
+    compare,
+    match_objects,
+    unmatched,
+)
 
 
 def labels(*boxes, shape=(40, 60)):
@@ -61,6 +67,12 @@ class TestScore:
     def test_scores_add_up_over_images(self):
         scores = [Score(5, 4, 1), Score(3, 3, 0)]
         assert sum(scores, Score()) == Score(truth=8, matched=7, extra=1)
+
+    def test_says_which_objects(self):
+        truth = labels((0, 0, 10, 10), (20, 20, 30, 40), (0, 40, 10, 50))
+        found = labels((20, 20, 30, 40), (32, 0, 38, 9))
+        assert unmatched(truth, found) == ([1, 3], [2])
+        assert unmatched(truth, truth) == ([], [])
 
 
 @pytest.mark.unit

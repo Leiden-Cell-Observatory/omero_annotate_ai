@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -29,8 +30,8 @@ class Score:
 def chance(a: tuple[int, int], b: tuple[int, int]) -> float:
     """How likely two (yes, no) counts differ this much by chance alone (Fisher's
     exact test). Objects of one image resemble each other, so it is a lower limit."""
-    _, probability = fisher_exact([a, b])
-    return float(probability)
+    result: Any = fisher_exact([a, b])  # its type does not say what it has
+    return float(result.pvalue)
 
 
 def compare(ours: Score, theirs: Score) -> int:
@@ -47,7 +48,18 @@ def compare(ours: Score, theirs: Score) -> int:
 
 
 def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> Score:
-    """Pair the objects of two label images one to one.
+    """Count the objects of two label images that are the same (see
+    :func:`unmatched`)."""
+    missed, extra = unmatched(truth, found, iou)
+    n_truth = int(np.count_nonzero(np.unique(truth)))
+    return Score(truth=n_truth, matched=n_truth - len(missed), extra=len(extra))
+
+
+def unmatched(
+    truth: np.ndarray, found: np.ndarray, iou: float = 0.5
+) -> tuple[list[int], list[int]]:
+    """The labels in ``truth`` that ``found`` misses, and those in ``found`` that are
+    not in ``truth``, when the objects are paired one to one.
 
     Two objects are the same when their intersection over union is at least ``iou``.
     Of all possible pairings the one with the most pairs is taken.
@@ -72,5 +84,7 @@ def match_objects(truth: np.ndarray, found: np.ndarray, iou: float = 0.5) -> Sco
     rows, columns = linear_sum_assignment(
         same + ratio / (2 * max(n_truth, n_found, 1)), maximize=True
     )
-    matched = int(same[rows, columns].sum())
-    return Score(truth=n_truth, matched=matched, extra=n_found - matched)
+    paired = same[rows, columns]
+    missed = np.delete(truth_ids[truth_ids != 0], rows[paired])
+    extra = np.delete(found_ids[found_ids != 0], columns[paired])
+    return missed.tolist(), extra.tolist()

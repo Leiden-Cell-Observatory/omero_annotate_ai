@@ -108,6 +108,10 @@ def file_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _total_if(scores: Mapping[str, Score] | None) -> dict[str, int] | None:
+    return None if scores is None else total(scores)
+
+
 def total(scores: Mapping[str, Score]) -> dict[str, int]:
     """The scores of several images as one (see :class:`ModelInfo`)."""
     return {"images": len(scores), **asdict(sum(scores.values(), Score()))}
@@ -122,7 +126,9 @@ def describe_model(
     scores_half: Mapping[str, Score] | None = None,
     *,
     scores_untrained: Mapping[str, Score] | None = None,
+    scores_learned: Mapping[str, Score] | None = None,
     scored_with: Mapping[str, Any] | None = None,
+    mistakes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ModelInfo:
     """Describe a model right after its training.
 
@@ -134,7 +140,10 @@ def describe_model(
         scores: The model's score on each test image, by annotation ID.
         scores_half: The same for a model trained on half of the images.
         scores_untrained: The same for the model the training started from.
+        scores_learned: The model's score on some images it learned from.
         scored_with: The settings all of them were run with on the test images.
+        mistakes: What the model got wrong on each test image, by annotation ID; kept
+            with the image in the record.
 
     The ``record`` has the ``set`` (with its server, channels and seed), every image
     with where it is, how it was used and the digests of the pixels trained on, the
@@ -142,7 +151,9 @@ def describe_model(
     its ``environment``. Paths on this computer are left out.
     """
     extras = dict(result["extras"])
-    images = _images(export_dir, set(extras.get("left_out", ())), scores)
+    images = _images(
+        export_dir, set(extras.get("left_out", ())), scores, mistakes or {}
+    )
     params = dict(result["params"])
     return ModelInfo(
         name=name,
@@ -150,7 +161,7 @@ def describe_model(
         created=datetime.now(UTC).isoformat(timespec="seconds"),
         trained_on=sum(i["split"] == "training" and i["used"] for i in images),
         score=total(scores),
-        score_half=None if scores_half is None else total(scores_half),
+        score_half=_total_if(scores_half),
         digest=file_sha256(Path(result["model_path"])),
         record={
             "set": {
@@ -183,9 +194,8 @@ def describe_model(
             "environment": result["environment"],
             "scoring": {
                 "params": dict(scored_with or {}),
-                "untrained": None
-                if scores_untrained is None
-                else total(scores_untrained),
+                "untrained": _total_if(scores_untrained),
+                "learned": _total_if(scores_learned),
             },
             "images": images,
         },
@@ -210,7 +220,10 @@ def _command(trainer: str, params: Mapping[str, Any]) -> str:
 
 
 def _images(
-    export_dir: Path, left_out: set[str], scores: Mapping[str, Score]
+    export_dir: Path,
+    left_out: set[str],
+    scores: Mapping[str, Score],
+    mistakes: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     tables = [*export_dir.glob("table_*.csv"), export_dir / "tracking_table.csv"]
     frame = pd.read_csv(tables[0], keep_default_na=False)
@@ -227,6 +240,11 @@ def _images(
             **(
                 {"score": asdict(scores[image_path.stem])}
                 if image_path.stem in scores
+                else {}
+            ),
+            **(
+                {"mistakes": dict(mistakes[image_path.stem])}
+                if image_path.stem in mistakes
                 else {}
             ),
         }
