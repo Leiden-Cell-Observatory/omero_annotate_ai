@@ -15,23 +15,15 @@ pytest.importorskip("napari")
 pytest.importorskip("pytestqt")
 pytest.importorskip("appose")
 
-from qtpy.QtTest import QTest  # noqa: E402
+from qtpy.QtCore import Qt  # noqa: E402
 from qtpy.QtWidgets import QFileDialog, QMessageBox  # noqa: E402
 
-from omero_annotate_ai.app import envs, models, run_job  # noqa: E402
-from omero_annotate_ai.app.annotate_page import AnnotatePage  # noqa: E402
+from omero_annotate_ai.app import envs, models, run_job, training  # noqa: E402
 from omero_annotate_ai.app.background import Awake  # noqa: E402
-from omero_annotate_ai.app.explore_page import ExplorePage  # noqa: E402
-from omero_annotate_ai.app.glance import GlancePage  # noqa: E402
-from omero_annotate_ai.app.overview import OverviewPage  # noqa: E402
 from omero_annotate_ai.app.publish import PublishDialog  # noqa: E402
-from omero_annotate_ai.app.run_page import RunPage  # noqa: E402
-from omero_annotate_ai.app.sets_page import SetsPage  # noqa: E402
-from omero_annotate_ai.app.train_page import TrainPage  # noqa: E402
 from tests import app_lab  # noqa: E402
-from tests.app_lab import ADA, BO, CENTRES, KEY, LEFT, Person, outlines  # noqa: E402
+from tests.app_lab import ADA, BO, CENTRES, KEY, Person, outlines  # noqa: E402
 from tests.conftest import _connect  # noqa: E402
-from tests.test_app_train import trainer  # noqa: E402, F401 - a fixture
 
 pytestmark = [
     pytest.mark.docker,
@@ -40,7 +32,31 @@ pytestmark = [
     pytest.mark.canvas,
 ]
 
-IMAGES, LEARN, ASIDE = 24, 6, 4
+CTRL = Qt.KeyboardModifier.ControlModifier
+IMAGES, CHOSEN = 24, 10
+
+TRAINER = '''
+"""The real command line with a stand-in for Cellpose."""
+import logging, sys
+from omero_annotate_ai import cli
+from omero_annotate_ai.processing import trainers
+log = logging.getLogger("cellpose.train").info
+
+class StandIn(trainers.CellposeTrainer):
+    def train(self, data, output_dir, **params):
+        images = len(data.pairs("train"))
+        log(">>> n_epochs=100, n_train=%d", images)
+        log("0, train_loss=0.5, test_loss=0.4, LR=0.000000, time 3.10s")
+        model = output_dir / "models" / "model"
+        model.parent.mkdir(parents=True)
+        model.write_text(f"trained on {images}")
+        return trainers.TrainingResult(
+            "cellpose", "4.2.1.1", model, output_dir, params, data.root,
+            {"device": "cpu", "left_out": [], "pretrained_digest": "0" * 64})
+
+trainers.TRAINERS["cellpose"] = StandIn
+sys.exit(cli.main(sys.argv[3:]))
+'''
 
 
 @pytest.fixture
@@ -68,6 +84,9 @@ def somebody(tmp_path, monkeypatch, qapp):
     monkeypatch.setattr(envs, "prefix", lambda model: Path(sys.prefix))
     monkeypatch.setattr(Awake, "command", lambda self: ["true"])
     monkeypatch.setattr(run_job, "QUIET", 0.0)
+    script, real = tmp_path / "trainer.py", training.arguments
+    script.write_text(TRAINER)
+    monkeypatch.setattr(training, "arguments", lambda *a: [str(script), *real(*a)])
     identify = dict.fromkeys(app_lab.MODELS, app_lab.IDENTIFY)
     monkeypatch.setattr(models, "IDENTIFY", identify)
     close = QMessageBox.StandardButton.Close
@@ -83,8 +102,7 @@ def somebody(tmp_path, monkeypatch, qapp):
         person.close()
 
 
-@pytest.mark.usefixtures("trainer")
-def test_from_login_to_a_copy_for_others(
+def test_from_login_to_a_copy_to_share(
     plate, somebody, docker_omero_server, tmp_path, monkeypatch
 ):
     server = f"localhost:{docker_omero_server['port']}"
@@ -92,140 +110,112 @@ def test_from_login_to_a_copy_for_others(
     ada = somebody("ada")
     ada.log_in(server, ADA, password)
 
-    # A new set from the plate.
-    ada.make_set(plate, LEARN, ASIDE)
+    # 1 Images: a new training set from the plate.
+    ada.make_set(plate, CHOSEN)
+    ts = ada.panel.ts
 
-    # Ada outlines every object of the ten images.
-    ada.pulse.doing = "outlining"
-    ts, saved = ada.page.ts, {}
-    for _ in range(LEARN + ASIDE):
+    # 2 Label: every object of the ten images, by clicking on them.
+    ada.pulse.doing = "labelling"
+    saved = {}
+    for number in range(CHOSEN):
         ada.until(lambda: ada.image is not None)
-        key = ada.page.image.annotation_id
-        ada.outline_all()
-        saved[key] = ada.page.objects.labels.copy()
+        key = ada.step.image.annotation_id
+        ada.label_all()
+        if number == 0:  # napari's undo takes back what micro-SAM did
+            ada.key(KEY.Key_Z, CTRL)
+            ada.until(lambda: len(np.unique(ada.labels)) == 12)
+            ada.label_all()
+        saved[key] = ada.labels.copy()
         assert app_lab.same_objects(saved[key], outlines(ada.image))
-        ada.accept()
-    ada.until(lambda: ada.page.step_button.isVisible() and not ada.page.loop.n_unsaved)
-    assert "All images are outlined." in ada.page.cover_text.text()
-    ada.press(ada.page.step_button)
-    ada.until(lambda: isinstance(ada.page, OverviewPage) and ada.page.facts is not None)
-    assert ada.page.summary.text().startswith("10 of 10")
+        ada.save()
+    ada.until(lambda: ada.step.next_step.isVisible() and not ada.step.loop.n_unsaved)
+    assert ada.step.note.text() == "All images are labelled."
+    assert ada.panel.states["label"].text() == "10 of 10"
 
-    # Bo, on another computer, takes an object out of one image and agrees with the rest.
+    # Bo, on another computer, takes a label out of one of Ada's images.
     bo = somebody("bo")
     bo.log_in(server, BO, password)
     bo.open_set(plate)
-    bo.until(lambda: isinstance(bo.page, OverviewPage) and bo.page.facts is not None)
-    bo.press(bo.page.check_others)
-    bo.pulse.doing = "checking the outlines of Ada"
-    corrected = ""
-    for number in range(LEARN + ASIDE):
-        bo.until(lambda: isinstance(bo.page, AnnotatePage) and bo.image is not None)
-        page, key = bo.page, bo.page.image.annotation_id
-        assert np.array_equal(page.objects.labels, saved[key])
-        if number == 0:
-            corrected, (y, x) = key, CENTRES[0]
-            bo.click(y + bo.image % 13, x)
-            bo.until(lambda page=page: page.selected)
-            bo.canvas_key(KEY.Key_Delete)
-            assert page.objects.count == 11
-            saved[key] = page.objects.labels.copy()
-        bo.accept()
-    bo.until(lambda: not bo.page.loop.n_unsaved and bo.page.step_button.isVisible())
-    bo.press(bo.page.back)
-    bo.until(lambda: isinstance(bo.page, SetsPage))
+    bo.pulse.doing = "correcting an image of Ada"
+    bo.until(lambda: bo.step.next_step.isVisible())
+    corrected = next(iter(saved))
+    bo.pick(bo.step.list, bo.step.list._items[corrected])
+    bo.until(lambda: bo.image is not None)
+    assert np.array_equal(bo.labels, saved[corrected])
+    y, x = CENTRES[0]
+    bo.click(y + bo.image % 13, x)
+    bo.key(KEY.Key_Delete)
+    assert len(np.unique(bo.labels)) == 12
+    saved[corrected] = bo.labels.copy()
+    bo.save()
+    bo.until(lambda: bo.step.next_step.isVisible() and not bo.step.loop.n_unsaved)
     bo.close()
 
-    # Ada looks through all objects.
-    ada.pulse.doing = "exploring"
-    ada.press(ada.page.back)
-    ada.until(lambda: isinstance(ada.page, SetsPage) and ada.row(plate) is not None)
-    ada.press(ada.row(plate)[1].explore)
-    ada.until(lambda: isinstance(ada.page, ExplorePage) and ada.page.facts is not None)
-    ada.press(ada.page.as_objects)
-    ada.until(lambda: not ada.page.to_measure and not ada.page.unmeasured)
-    assert len(ada.page.population) == 10 * 12 - 1
-    assert sum(e.row.n_objects for e in ada.page.population.entries) == 119
-    (seen,) = [e for e in ada.page.entries if e.id == corrected]
-    assert "Bo Example" in seen.story
-
-    # She trains a model on them.
+    # 3 Train.
     ada.pulse.doing = "training"
-    ada.press(ada.page.back)
-    ada.until(lambda: isinstance(ada.page, SetsPage))
-    ada.open_set(plate)
-    ada.until(lambda: isinstance(ada.page, OverviewPage) and ada.page.facts is not None)
-    ada.press(ada.page.elsewhere["train"])
-    ada.until(lambda: isinstance(ada.page, TrainPage) and ada.page.facts is not None)
-    ada.press(ada.page.train_button)
-    ada.until(lambda: not ada.page.busy and bool(ada.page.facts.models), 120)
-    assert ada.page._message == ""
+    ada.press(ada.step.next_step)
+    ada.until(lambda: ada.panel.at == "train" and ada.step.facts is not None)
+    ada.press(ada.step.train_button)
+    ada.until(lambda: not ada.step.busy and ada.step.model is not None, 120)
+    assert "Training helped." in ada.step.note.text()
+    tested = ada.step.mistakes
+    ada.pick(tested, tested.topLevelItem(0))
+    ada.until(lambda: "Missed" in ada.viewer.layers)
 
-    # The model outlines the other fourteen images.
+    # 4 Run on all images: the model labels the other fourteen.
     ada.pulse.doing = "running on all images"
-    ada.press(ada.page.run_all)
-    ada.until(lambda: isinstance(ada.page, RunPage) and ada.page.run.isVisible())
-    ada.until(ada.page.run.isEnabled)
-    assert ada.page.summary.text() == "14 images to outline with this model"
-    ada.press(ada.page.run)
-    ada.until(lambda: ada.window.job is None and ada.page.check.isVisible(), 180)
-    assert ada.page.summary.text() == "24 of 24 images outlined"
-    whole = ada.page.ts
+    ada.press(ada.step.run_all)
+    ada.until(lambda: ada.panel.at == "run" and ada.step.plan is not None)
+    ada.press(ada.step.start)
+    ada.until(lambda: ada.panel.job is None and ada.step.export.isVisible(), 40)
+    assert ada.step.about.text().startswith("All 24 images are labelled")
+    whole = ada.step.target
 
-    # At a glance: one image is not good, the others are.
-    ada.pulse.doing = "checking at a glance"
-    ada.press(ada.page.check)
-    ada.until(lambda: isinstance(ada.page, GlancePage))
-    marked = ada.page.ids[2]
-    ada.until(lambda: ada.page.good.isEnabled())
-    QTest.mouseClick(ada.page.tiles[2], LEFT)
-    ada.press(ada.page.good)
-    ada.until(lambda: ada.page.first == 8)
-    ada.press(ada.page.good)
-    ada.until(lambda: isinstance(ada.page, AnnotatePage) and ada.image is not None)
-    assert ada.page.image.annotation_id == marked and ada.page.objects.count == 11
-    ada.outline_all()
-    mine = ada.page.objects.labels.copy()
-    ada.accept()
-    ada.until(lambda: isinstance(ada.page, RunPage) and ada.page.save.isVisible())
-    ada.until(lambda: "A person has checked all outlines" in ada.page.news.text())
+    # One of them is corrected.
+    by_model = next(r for r in whole.units() if r.n_objects == 11 and r.segmented_with)
+    ada.pick(ada.step.list, ada.step.list._items[by_model.annotation_id])
+    ada.press(ada.step.correct)
+    ada.until(lambda: ada.panel.at == "label" and ada.image is not None)
+    ada.label_all()
+    mine = ada.labels.copy()
+    ada.save()
+    ada.until(lambda: ada.panel.at == "run" and ada.step.plan is not None)
 
-    # For CellProfiler.
+    # 5 Export: for CellProfiler.
     ada.pulse.doing = "saving for CellProfiler"
+    ada.press(ada.step.export)
     monkeypatch.setattr(
         QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path / "cp")
     )
-    ada.press(ada.page.save)
-    ada.until(
-        lambda: ada.window.job is None and "Saved" in ada.window.message.text.text()
-    )
+    ada.press(ada.step.cellprofiler)
+    message = ada.panel.message.text
+    ada.until(lambda: ada.panel.job is None and "Saved" in message.text())
     (listed,) = (tmp_path / "cp").rglob("load_data.csv")
     listed = pd.read_csv(listed)
-    assert len(listed) == IMAGES and set(listed["Metadata_Checked"]) == {"yes"}
+    assert len(listed) == IMAGES
+    assert dict(listed["Metadata_Checked"].value_counts()) == {"no": 13, "yes": 11}
     everything = {}
     for row in whole.units():
         image = int(whole.image_source.get_image(row.image_uri).getName()[-3:])
         everything[row.annotation_id] = (image, row)
 
-    # And a copy for others.
-    ada.pulse.doing = "making the copy for others"
-    ada.window.overview(whole)
-    ada.until(lambda: ada.page.facts is not None)
-    ada.press(ada.page.publish)
-    dialog = ada.dialog(PublishDialog)
+    # And a copy to share.
+    ada.pulse.doing = "making the copy"
+    ada.press(ada.step.share)
+    dialog = ada.panel.findChild(PublishDialog)
     dialog.licence.setCurrentIndex(dialog.licence.findData("CC-BY-4.0"))
     ada.press(dialog.copy)
-    ada.until(lambda: ada.window.job is not None)
-    ada.until(lambda: ada.window.job is None)
-    assert "The copy for others is in" in ada.window.message.text.text()
-    shared = whole.shared_dir()
+    ada.until(lambda: ada.panel.job is not None)
+    ada.until(lambda: ada.panel.job is None)
+    assert "The copy is in" in message.text()
+    shared = ts.shared_dir()
     texts = [p for p in shared.rglob("*") if p.suffix in (".csv", ".json", ".yaml")]
     assert texts and not [
         p for p in texts if ADA in p.read_text() or BO in p.read_text()
     ]
-    ada.until(lambda: ada.window.io.quiet_for() > 1)
+    ada.until(lambda: ada.panel.io.quiet_for() > 1)
 
-    # Everything accepted is there exactly once, with the outlines that were accepted.
+    # Everything saved is there exactly once, with the labels that were saved.
     assert app_lab.problems(ts, saved) == []
     final = {}
     by_name = {r.image_name: r.annotation_id for r in ts.units()}
@@ -234,7 +224,7 @@ def test_from_login_to_a_copy_for_others(
         labels = outlines(image)
         if first is not None:
             labels = saved[first]
-        elif key == marked:
+        elif key == by_model.annotation_id:
             labels = mine
         else:
             labels[labels == labels[labels > 0][0]] = 0  # what the model does not see
@@ -244,10 +234,6 @@ def test_from_login_to_a_copy_for_others(
         assert app_lab.same_objects(found, labels), row.image_name
         final[key] = found
     assert app_lab.problems(whole, final) == []
-    masks = {
-        np.unique(tifffile.imread(p)).size - 1 for p in shared.rglob("*mask*.tif*")
-    }
-    assert masks == {11, 12}
 
     longest, during = ada.pulse.longest
     print(f"\nThe window did not answer for at most {longest:.2f} s, {during}")

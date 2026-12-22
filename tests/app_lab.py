@@ -11,27 +11,24 @@ import uuid
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import napari
 import numpy as np
 import psutil
-from qtpy.QtCore import QObject, Qt, QTimer
+from qtpy.QtCore import QObject, QPoint, Qt, QTimer
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QLabel,
-    QScrollArea,
     QWidget,
 )
 
-from omero_annotate_ai.app.annotate_page import AnnotatePage
 from omero_annotate_ai.app.login import LoginDialog
 from omero_annotate_ai.app.models import ModelWorkers, Scripts
-from omero_annotate_ai.app.new_set import NewSetDialog
-from omero_annotate_ai.app.window import MainWindow
+from omero_annotate_ai.app.panel import Panel, dock
 from omero_annotate_ai.bundle import pixel_digest
 from omero_annotate_ai.omero.omero_functions import delete_training_set
 from omero_annotate_ai.trainingset import OmeroWrites, TrainingSet, list_training_sets
-from tests.test_app_canvas import Mouse
 
 SHAPE = (160, 240)
 CENTRES = [(y, x) for y in (30, 80, 125) for x in (30, 90, 150, 210)]
@@ -218,44 +215,46 @@ class Person:
 
     def __init__(self, home: Path, models: ModelWorkers | None = None) -> None:
         self.models = models or stand_in_models()
-        self.window = MainWindow(home=home, models=self.models)
+        self.viewer = napari.Viewer(show=False)
+        self.panel = Panel(self.viewer, home=home, models=self.models)
+        dock(self.panel, self.viewer)
+        self.window = self.viewer.window._qt_window
         self.pulse = Pulse()
+        self.window.resize(1400, 900)
         self.window.show()
         QTest.qWaitForWindowExposed(self.window)
-        self.window.go_home()
+        self.panel.go_to("images")
 
     @property
-    def page(self):
-        return self.window.page
+    def step(self):
+        return self.panel.step
 
     def close(self) -> None:
+        if self.panel._closed:
+            return
         self.pulse._timer.stop()
         self.window.close()
+        self.until(lambda: self.panel._closed)
 
-    def until(self, ready: Callable[[], object], seconds: float = 60) -> None:
+    def until(self, ready: Callable[[], object], seconds: float = 30) -> None:
         end = time.monotonic() + seconds
         while not ready():
             assert time.monotonic() < end, (
                 f"Waited {seconds} s while {self.pulse.doing or 'starting'} on "
-                f"{type(self.page).__name__}; the app says: "
-                f"{self.window.message.text.text()!r}\n{self.window.message.details}\n"
+                f"{type(self.step).__name__}; the app says: "
+                f"{self.panel.message.text.text()!r}\n{self.panel.message.details}\n"
                 f"On screen: {self.words()}"
             )
             QTest.qWait(5)
 
     def words(self) -> list[str]:
-        """What can be read on the page."""
-        labels = [w for w in self.page.findChildren(QLabel) if w.isVisible()]
+        """What can be read in the panel."""
+        labels = [w for w in self.panel.findChildren(QLabel) if w.isVisible()]
         return [w.text() for w in labels if w.text()]
 
     def press(self, button: QWidget) -> None:
-        """Click a button, once it is there; scrolls to it."""
+        """Click a button, once it is there."""
         self.until(lambda: button.isVisible() and button.isEnabled())
-        parent = button.parentWidget()
-        while parent is not None:
-            if isinstance(parent, QScrollArea):
-                parent.ensureWidgetVisible(button)
-            parent = parent.parentWidget()
         QTest.mouseClick(button, LEFT)
 
     def pick(self, view: QAbstractItemView, item) -> None:
@@ -268,46 +267,45 @@ class Person:
         field.selectAll()
         QTest.keyClicks(field, text)
 
-    # --- the pages ---
+    def go_to(self, name: str) -> None:
+        """Click on a step."""
+        self.press(self.panel.buttons[name])
+        self.until(lambda: self.panel.at == name)
+
+    # --- the steps ---
 
     def log_in(self, server: str, user: str, password: str) -> None:
         self.pulse.doing = "logging in"
-        self.press(self.page.account)
+        self.press(self.panel.account)
         QTest.qWait(50)
         if (menu := QApplication.activePopupWidget()) is not None:  # used before
             (other,) = [a for a in menu.actions() if a.text().startswith("Log in as s")]
             QTest.mouseClick(menu, LEFT, pos=menu.actionGeometry(other).center())
-        dialog = self.dialog(LoginDialog)
+        self.until(lambda: isinstance(QApplication.activeModalWidget(), LoginDialog))
+        dialog = QApplication.activeModalWidget()
         self.type(dialog.host, server)
         self.type(dialog.user, user)
         self.type(dialog.password, password)
         self.press(dialog.button)
-        self.until(lambda: self.window.conn is not None and not dialog.isVisible())
-
-    def dialog(self, kind: type):
-        self.until(lambda: isinstance(QApplication.activeModalWidget(), kind))
-        return QApplication.activeModalWidget()
+        self.until(lambda: self.panel.conn is not None and not dialog.isVisible())
 
     def row(self, name: str):
-        """The set ``name`` in the list, as the list item and what it shows."""
-        sets = self.page.list
-        for i in range(sets.count()):
-            shown = sets.itemWidget(sets.item(i))
-            if shown is not None and shown.name.text() == name:
-                return sets.item(i), shown
-        return None
+        """The training set ``name`` in the list."""
+        found = self.step.list.findItems(name, Qt.MatchFlag.MatchExactly, 0)
+        return found[0] if found else None
 
     def open_set(self, name: str) -> None:
-        """Click a set in the list of the start page."""
         self.pulse.doing = f"opening {name}"
         self.until(lambda: self.row(name) is not None)
-        self.pick(self.page.list, self.row(name)[0])
+        self.pick(self.step.list, self.row(name))
+        self.press(self.step.open_button)
+        self.until(lambda: self.panel.ts is not None and self.panel.at != "images", 300)
 
-    def make_set(self, plate: str, learn: int, aside: int) -> None:
-        """A new set of images of a plate, named after it; opens it to outline."""
-        self.pulse.doing = "making the set"
-        self.press(self.page.new_button)
-        form = self.dialog(NewSetDialog)
+    def make_set(self, plate: str, images: int) -> None:
+        """A new training set of a plate, named after it; opens at step 2."""
+        self.pulse.doing = "making the training set"
+        self.press(self.step.new_button)
+        form = self.step.form
         browser = form.browser
         self.until(lambda: browser.first_group is not None)
         browser.container_type.setCurrentText("plate")
@@ -316,48 +314,64 @@ class Person:
         self.until(lambda: browser.list.count() == 1)
         self.pick(browser.list, browser.list.item(0))
         self.until(lambda: form.found is not None and form.make.isEnabled())
-        self.type(form.learn, str(learn))
-        self.type(form.test, str(aside))
-        self.type(form.name, plate)
-        n = learn + aside
-        self.until(lambda: form.pick and len(form.pick.plan.assignment) == n)
+        self.until(lambda: self.viewer.layers)  # the first image is shown
+        self.type(form.number, str(images))
         self.press(form.make)
-        self.until(lambda: isinstance(self.page, AnnotatePage), 300)
+        self.until(lambda: self.panel.at == "label", 300)
 
-    # --- outlining ---
+    # --- labelling ---
+
+    @property
+    def labels(self) -> np.ndarray:
+        """The labels on screen."""
+        return self.panel.viewer.labels.data
 
     @property
     def image(self) -> int | None:
-        """Which image is on the annotate screen, as in :func:`outlines`."""
-        image = self.page.image
+        """Which image step 2 shows, as in :func:`outlines`."""
+        image = self.step.image
         return None if image is None else int(image.pixels[0, 0])
 
-    def canvas_key(self, key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
-        QTest.keyClick(self.page.canvas.focusProxy(), key, modifiers)
+    @property
+    def canvas(self) -> QWidget:
+        return self.viewer.window._qt_viewer.canvas.native
+
+    def at(self, y: float, x: float) -> QPoint:
+        """Where a pixel of the image is on napari's canvas."""
+        scene = self.viewer.window._qt_viewer.canvas.view.scene
+        px, py = scene.transform.map([x, y])[:2]
+        return QPoint(round(px), round(py))
 
     def click(self, y: float, x: float) -> None:
-        Mouse(self.page.canvas).click(self.page.canvas.to_widget(y, x))
+        QTest.mouseClick(self.canvas, LEFT, pos=self.at(y, x))
 
-    def outline_all(self, but: int = 0) -> None:
-        """Click every object of the image that is not outlined yet, ``but`` one."""
-        page, wanted = self.page, outlines(self.image)
-        self.until(lambda: page.asking.is_read((1, 1)))
+    def draw(self, *points: tuple[float, float]) -> None:
+        """Press at the first point, and move over the others."""
+        first, *others = [self.at(*p) for p in points]
+        QTest.mousePress(self.canvas, LEFT, pos=first)
+        for point in others:
+            QTest.mouseMove(self.canvas, point)
+            QTest.qWait(20)
+        QTest.mouseRelease(self.canvas, LEFT, pos=others[-1])
+
+    def key(self, key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+        QTest.keyClick(self.canvas, key, modifiers)
+
+    def label_all(self, but: int = 0) -> None:
+        """Click every object of the image that has no label yet, ``but`` one."""
         for number, (y, x) in enumerate(CENTRES, start=1):
             y += self.image % 13
-            if number != but and not page.objects.labels[y, x]:
+            if number != but and not self.labels[y, x]:
                 self.click(y, x)
-                self.until(lambda y=y, x=x: page.objects.labels[y, x])
-            assert number in wanted
+                self.until(lambda y=y, x=x: self.labels[y, x])
 
-    def accept(self) -> None:
-        """N, and again when the page asks; until another image or none is shown."""
-        page, image = self.page, self.page.image
-        self.until(lambda: page.accept_button.isEnabled())
-        self.canvas_key(KEY.Key_N)
-        QTest.qWait(500)  # longer than two presses by accident
-        if self.page is page and page.image is image:
-            self.canvas_key(KEY.Key_N)
-        self.until(lambda: self.page is not page or page.image is not image)
+    def save(self) -> None:
+        """*Save and next*, and again when it asks; until another image is there."""
+        step, image = self.step, self.step.image
+        self.press(step.save_button)
+        if self.step is step and step.image is image:
+            self.press(step.save_button)
+        self.until(lambda: self.step is not step or step.image is not image)
 
 
 # --- What must be true afterwards ---------------------------------------------------------

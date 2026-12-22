@@ -4,22 +4,19 @@
 :class:`Asking` gives the compute worker one job after another and chooses each only
 when the one before is done, so nothing that was asked waits longer than one job:
 
-1. clicks and boxes, each a promise: every one is answered, in turn;
+1. clicks, each a promise: every one is answered, in turn;
 2. objects from a whole-image model, when asked for;
-3. the outline under the mouse, only the newest;
-4. the tile of the image (:mod:`~omero_annotate_ai.app.tiles`) under the mouse;
-5. objects like the ones kept (:mod:`~omero_annotate_ai.app.similar`);
-6. the tiles in view, from its middle outwards, then the rest of the image;
-7. the same for the next image.
+3. the tiles (:mod:`~omero_annotate_ai.app.tiles`) in view, from its middle outwards,
+   then the rest of the image;
+4. the same for the next image.
 
 Reading a tile takes seconds without a graphics card, and a click has to wait for it. So
-6 and 7 begin when the user has asked nothing for a moment.
+3 and 4 begin when the user has asked nothing for a moment.
 """
 
 from __future__ import annotations
 
 import logging
-import statistics
 import time
 from collections import deque
 from collections.abc import Callable
@@ -31,19 +28,13 @@ from qtpy.QtCore import QObject, QTimer, Signal
 
 from .loop import Shown
 from .models import Prompt
-from .objects import Objects
-from .tiles import Tile, nearest, tile_at
+from .tiles import Tile, nearest
 
 if TYPE_CHECKING:
-    from .similar import Suggesting
-    from .window import MainWindow
+    from .panel import Panel
 
 logger = logging.getLogger(__name__)
 
-SLOW_SECONDS, FAST_SECONDS = 0.15, 0.1
-"""With a median above the first, outlines come on a click instead of under the mouse;
-below the second they follow the mouse again (another program has stopped)."""
-SAMPLES = 10
 REST_MS, REST_MOST_MS = 300, 5000
 """How long the user has asked nothing before more is read: half the time a tile takes on
 this computer, within these limits..."""
@@ -63,7 +54,7 @@ class _Question:
     fn: Callable[[], Any]
     done: Done
     tile: Tile | None = None
-    doing: str = "outline the object"
+    doing: str = "label the object"
     failed: Callable[[], None] = lambda: None
     tried: bool = False
 
@@ -72,43 +63,33 @@ class Asking(QObject):
     """The questions of one annotate screen. All calls and signals on the GUI thread."""
 
     changed = Signal()
-    """What :meth:`words` says, or what is suggested, may have changed."""
+    """What :meth:`words` says may have changed."""
     problem = Signal(object, str)
-    """An exception, and what could not be done ("outline the object")."""
-    paced = Signal()
-    """:attr:`on_click` changed."""
+    """An exception, and what could not be done ("label the object")."""
 
     def __init__(
         self,
-        window: MainWindow,
+        panel: Panel,
         model: str,
         view: Callable[[], tuple[float, float, float, float]],
-        suggest: Suggesting,
-        objects: Callable[[], Objects],
     ) -> None:
         super().__init__()
-        self._compute, self._models = window.compute, window.models
+        self._compute, self._models = panel.compute, panel.models
         self.model, self._view = model, view
-        self._suggest, self._objects = suggest, objects
         self.made_with = ""
-        """The micro-SAM that drew the last outline, as ``Row.segmented_with`` has it."""
+        """The micro-SAM that made the last label, as ``Row.segmented_with`` has it."""
         self.can_click = self._models.available("microsam")
-        self.on_click = False
-        """Outlines come on a click, not under the mouse."""
-        self.mouse: tuple[int, int] | None = None
         self.next_up: Shown | None = None
         """The image to read when this one is done."""
         self._image: Shown | None = None
         self._read: dict[str, set[int]] = {}  # tiles micro-SAM can answer on
         self._promises: deque[_Question] = deque()
         self._others: deque[_Question] = deque()
-        self._newest: _Question | None = None  # under the mouse
         self._running = False
         self._reading: tuple[str, int] | None = None  # the tile being read
         self._failures = 0  # of what nobody asked for, in a row
         self._stopped = False  # nothing more of that until the user asks something
         self._closed = False
-        self._times: deque[float] = deque(maxlen=SAMPLES)
         self._last_tile = 0.0
         self._rest = QTimer(self)
         self._rest.setSingleShot(True)
@@ -125,7 +106,6 @@ class Asking(QObject):
         """Another image is on screen, or none: what was asked before is not wanted."""
         self._image = image
         self.forget_all()
-        self.mouse = None
         self._failures, self._stopped = 0, False
         self._shown_at = time.monotonic()
         if image is not None and self._tiles(image):
@@ -138,62 +118,34 @@ class Asking(QObject):
         self._rest.stop()
         self._watch.stop()
 
-    def is_read(self, at: tuple[int, int]) -> bool:
-        """Whether micro-SAM can answer at a pixel of the image."""
-        image = self._image
-        if image is None:
-            return False
-        return tile_at(image.pixels.shape, *at).number in self._tiles(image)
-
     def _tiles(self, image: Shown) -> set[int]:
         return self._read.setdefault(image.annotation_id, set())
-
-    @property
-    def goes_on(self) -> bool:
-        """Whether micro-SAM is asked for what nobody clicked on."""
-        return self.can_click and not self._stopped
 
     # --- questions ------------------------------------------------------------------
 
     @property
     def owed(self) -> int:
-        """Clicks and boxes that have no answer yet."""
+        """Clicks that have no answer yet."""
         return len(self._promises)
 
     def outline(self, image: Shown, prompt: Prompt) -> np.ndarray:
         """micro-SAM's outline, on the compute worker."""
-        started = time.monotonic()
         mask = self._models.outline(image.annotation_id, prompt)
-        self._times.append(time.monotonic() - started)
         self.made_with = self._models.made_with("microsam", {"variant": self.model})
         return mask
 
     def promise(self, prompt: Prompt, use: Done) -> None:
-        """Hand the outline for ``prompt`` to ``use``, whatever the mouse does
-        meanwhile."""
+        """Hand the outline for ``prompt`` to ``use``."""
         image = self._image
         assert image is not None
         tile = prompt.tile(image.pixels.shape)
-        self._newest = None
         self._promises.append(_Question(lambda: self.outline(image, prompt), use, tile))
-        self._asked()
-
-    def look(self, prompt: Prompt, show: Done) -> None:
-        """As :meth:`promise`, but forgotten when something else is asked."""
-        image = self._image
-        assert image is not None
-        tile = prompt.tile(image.pixels.shape)
-        self._newest = _Question(lambda: self.outline(image, prompt), show, tile)
         self._asked()
 
     def forget_all(self) -> None:
         """Nothing that was asked for this image is wanted any more."""
         self._promises.clear()
         self._others.clear()
-        self._newest = None
-
-    def forget_look(self) -> None:
-        self._newest = None
 
     def run(
         self, fn: Callable[[], Any], done: Done, failed: Callable[[], None], doing: str
@@ -240,20 +192,7 @@ class Asking(QObject):
             return
         if not self.can_click:
             return
-        newest = self._newest
-        if newest is not None and newest.tile is not None:
-            if newest.tile.number in read:
-                self._answer(image, newest)
-            else:
-                self._read_tile(image, newest.tile)
-            return
         if self._stopped:
-            return
-        if self.mouse is not None and not self.is_read(self.mouse):
-            self._read_tile(image, tile_at(image.pixels.shape, *self.mouse))
-            return
-        objects = self._objects()
-        if self._propose(image, objects.labels, objects.count):
             return
         if self._rest.isActive():
             return
@@ -264,19 +203,6 @@ class Asking(QObject):
                 if tile.number not in self._tiles(one):
                     self._read_tile(one, tile)
                     return
-        if self.next_up is not None:
-            labels = self.next_up.labels
-            if labels is None:
-                labels = np.zeros(self.next_up.pixels.shape, np.uint32)
-            self._propose(self.next_up, labels, 0)
-
-    def _propose(self, image: Shown, labels: np.ndarray, count: int) -> bool:
-        read = self._tiles(image)
-        step = self._suggest.step(image, labels, count, read, self.outline)
-        if step is None:
-            return False
-        self._start(*step, lambda _: self._stop_if_it_goes_on())
-        return True
 
     def _answer(self, image: Shown, question: _Question) -> None:
         def waits() -> bool:
@@ -285,9 +211,6 @@ class Asking(QObject):
                 if question in queue:
                     queue.remove(question)
                     return True
-            if question is self._newest:
-                self._newest = None
-                return True
             return False
 
         def done(value: Any) -> None:
@@ -305,7 +228,7 @@ class Asking(QObject):
                 return
             if question.tile is not None:
                 self._stopped = True
-                self._tiles(image).clear()  # until a click: the mouse need not ask
+                self._tiles(image).clear()
             question.failed()
             self.problem.emit(exc, question.doing)
 
@@ -338,7 +261,6 @@ class Asking(QObject):
             self._stop_if_it_goes_on()
             if self._stopped and image is self._image:
                 self._promises.clear()  # none of them would do better
-                self._newest = None
                 self.problem.emit(exc, "prepare this image for clicking")
 
         self._start(read, done, failed)
@@ -365,7 +287,6 @@ class Asking(QObject):
             if good:
                 self._failures = 0
             tell(value)
-            self._judge_pace()
             self.go_on()
 
         self._compute.run(
@@ -373,17 +294,6 @@ class Asking(QObject):
             lambda value: finished(done, value, True),
             lambda exc: finished(failed, exc, False),
         )
-
-    def _judge_pace(self) -> None:
-        """Outlines that lag behind the mouse are a nuisance: then they wait for a
-        click."""
-        if len(self._times) < SAMPLES:
-            return
-        usual = statistics.median(self._times)
-        if (usual < FAST_SECONDS) if self.on_click else (usual > SLOW_SECONDS):
-            self.on_click = not self.on_click
-            self._times.clear()
-            self.paced.emit()
 
     # --- words ------------------------------------------------------------------------
 
@@ -409,23 +319,23 @@ class Asking(QObject):
         owed = self.owed
         what = "Your click is" if owed == 1 else f"Your {owed} clicks are"
         if self.starts_again:
-            text = "micro-SAM stopped and is starting again. Your outlines are kept"
+            text = "micro-SAM stopped and is starting again. Your labels are kept"
             return f"{text}. {what} answered then" if owed else text
         ready, of = self.progress
         if ready < of:
             if self._stopped:
                 return (
-                    "Clicking does not work here now. Click to try again, or use the "
+                    "micro-SAM does not work here now. Click to try again, or use the "
                     "brush"
                 )
-            text = "Preparing this image for clicking"
+            text = "micro-SAM is reading this image"
             if of > 1:
-                text = f"Preparing what you see for clicking, {ready} of {of} parts"
+                text = f"micro-SAM is reading what you see, {ready} of {of} parts"
             if owed:
                 return f"{text}. {what} answered as soon as possible"
             if time.monotonic() - self._shown_at < TELL_SECONDS:
                 return ""
-            return text if ready else f"{text}. The brush works already"
+            return text
         if owed and self._reading is not None:
             return f"micro-SAM is reading ahead. {what} answered right after"
         return ""

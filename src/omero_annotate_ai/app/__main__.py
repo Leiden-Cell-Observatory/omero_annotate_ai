@@ -16,9 +16,6 @@ from pathlib import Path
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omero-annotate", description=__doc__)
     parser.add_argument("--home", type=Path, help="folder of the training sets")
-    parser.add_argument(
-        "--theme", choices=("dark", "light"), help="start with this theme"
-    )
     args = parser.parse_args(argv)
     if args.home is not None:
         from ..bundle import HOME_ENV
@@ -32,25 +29,32 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("omero.gateway").setLevel(logging.WARNING)
 
     from qtpy.QtGui import QIcon
-    from qtpy.QtWidgets import QApplication
+    from qtpy.QtWidgets import QApplication, QMessageBox
 
     from ..omero import certificates
-    from . import theme
-    from .window import APP_NAME, MainWindow
+    from .opengl import missing_opengl
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationName(APP_NAME)
-    app.setWindowIcon(QIcon(str(theme.ASSETS / "icon.png")))
     app.setDesktopFileName("omero-annotate")  # Wayland takes the icon from there
-    theme.apply(app, args.theme)
+    if problem := missing_opengl():  # before napari is imported: it looks for OpenGL
+        QMessageBox.critical(None, "OMERO Annotate", problem)
+        return 1
+    from napari import Viewer
+
+    from .panel import APP_NAME, Panel, dock
+
+    app.setApplicationName(APP_NAME)
     certificates.require()
-    window = MainWindow()
-    sys.excepthook = window.unexpected
-    window.go_home()
-    window.offer_interrupted()
-    window.show()
+    viewer = Viewer(title=APP_NAME, show=False)
+    app.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "icon.png")))
+    panel = Panel(viewer)
+    dock(panel, viewer)
+    sys.excepthook = panel.unexpected
+    panel.go_to("images")
+    panel.offer_interrupted()
+    viewer.window.show()
     code = app.exec()
-    if window.unfinished:
+    if panel.unfinished:
         # Python would wait at its end for the thread of a call that never returns.
         logging.shutdown()
         os._exit(code)

@@ -153,7 +153,7 @@ def _known_issue(config: AnnotationConfig) -> str:
     from .processing.model_record import weakest_kept  # which imports this module
 
     words = weakest_kept(config).words
-    return words and f"{words} This concerns images whose outlines no person checked."
+    return words and f"{words} This concerns images whose labels no person checked."
 
 
 def public_config(config: AnnotationConfig) -> AnnotationConfig:
@@ -320,7 +320,7 @@ def copying(
         raise IntegrityError(
             f"{len(changed)} file(s) are missing or no longer hold what was annotated, "
             f"for example {changed[0]}, so the set was not exported. Open the set again "
-            "to repair it, or outline these images again"
+            "to repair it, or label these images again"
         )
     models = [public_model(m, config) for m in ts.models()]
     texts = {

@@ -804,7 +804,7 @@ class ModelWorkers:
             self.stop(model)
             raise ModelError(
                 f"{name} stopped while trying to {doing}, perhaps because the "
-                "computer ran out of memory. Your outlines are kept; try again to "
+                "computer ran out of memory. Your labels are kept; try again to "
                 "start it again.",
                 str(error),
             ) from None

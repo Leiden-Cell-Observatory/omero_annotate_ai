@@ -1,5 +1,5 @@
-"""A trained model on every image of its set's container: what it covers, the steps of
-a run, and what to look at first afterwards (no Qt).
+"""A trained model on every image of its set's container: what it covers, and the steps
+of a run (no Qt).
 
 The outlines go into a second set, "<name>, all images" (:func:`all_images_config`),
 so a model's output never ends up in the training data. One such set holds the
@@ -15,16 +15,12 @@ run that stopped, for whatever reason, goes on with the images that are still op
 
 from __future__ import annotations
 
-import hashlib
 import io
-import json
 import logging
-import math
 import shutil
-import statistics
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -32,11 +28,9 @@ from typing import Any
 
 import numpy as np
 import tifffile
-from PIL import Image
-from scipy.stats import binomtest
 
 from ..annotators import Batch
-from ..bundle import atomic_write, bundles_of, count_labels, input_path, pixel_digest
+from ..bundle import bundles_of, count_labels, input_path, pixel_digest
 from ..core.annotation_config import (
     OWN_EXTENSION,
     AnnotationConfig,
@@ -44,10 +38,7 @@ from ..core.annotation_config import (
     TrainingConfig,
 )
 from ..errors import ConfigError
-from ..history import by_time
 from ..omero import model_files
-from ..planning import rng_for
-from ..processing.cellprofiler import outlined
 from ..processing.model_record import (
     ModelInfo,
     Weakest,
@@ -58,28 +49,18 @@ from ..processing.model_record import (
 from ..rows import (
     EXTERNAL_TOOL,
     Row,
-    as_moment,
     checked_by_person,
-    condition,
-    unchecked,
 )
 from ..session import AnnotationSession
 from ..sources import read_unit
 from ..trainingset import TrainingSet
 from . import envs, training
-from .explore_data import unusual_counts
 from .models import PARAMS, ModelError, ModelWorkers, defaults
 
 logger = logging.getLogger(__name__)
 
 TRIES = 2
 """How often an image is read, outlined or saved before it is given up."""
-TRY_FIRST = 3
-"""Images outlined before a run, to look at and to measure the time with."""
-LOOK = 960
-"""Longest side of the pictures with outlines kept to look at."""
-
-
 # --- The set of a run ----------------------------------------------------------------
 
 
@@ -205,7 +186,7 @@ def _local_folder(ts: TrainingSet, first: Any) -> Path:
     folders = bundles_of(ts.home / "local", first)
     if not folders:
         raise ConfigError(
-            "The set with the hand outlines and the models is not on this computer: "
+            "The set with the labels made by hand and the models is not on this computer: "
             f"there is no folder {first}_... in {ts.home / 'local'}."
         )
     return folders[0]
@@ -354,29 +335,6 @@ def used_by(info: ModelInfo, rows: Iterable[Row]) -> tuple[set[str], set[str]]:
     )
 
 
-def first_to_try(
-    rows: Sequence[Row],
-    for_model: Sequence[str],
-    seed: int,
-    weak: tuple[str, str] | None,
-) -> list[str]:
-    """Images to try a model on: drawn at random, each from another condition, the one
-    the model is weakest under first."""
-    by_id = {r.annotation_id: r for r in rows}
-    keys = list(for_model)
-    rng_for(seed, "try").shuffle(keys)
-    if weak is not None:
-        keys.sort(key=lambda k: by_id[k].well_metadata.get(weak[0]) != weak[1])
-    chosen: list[str] = []
-    conditions: list[Mapping[str, str]] = []
-    for key in keys:
-        if by_id[key].well_metadata not in conditions:
-            conditions.append(by_id[key].well_metadata)
-            chosen.append(key)
-    chosen += [k for k in keys if k not in chosen]
-    return chosen[:TRY_FIRST]
-
-
 # --- One image ------------------------------------------------------------------------
 
 
@@ -390,96 +348,13 @@ class Item:
     batch: Batch | None = None
     labels: np.ndarray | None = None
     n_objects: int = 0
-    picture: bytes = b""
     made_with: str | None = None
     """The model that made the outlines, as ``Row.segmented_with`` stores it."""
     seconds: float = 0.0
-    """To read and outline it, or only to outline it during a run."""
+    """How long the model took."""
 
-    def outlined(self, labels: np.ndarray) -> None:
-        """Take the outlines, and draw them."""
-        self.labels = labels
-        self.n_objects = count_labels(labels)
-        self.picture = picture(self.pixels, labels)
-
-
-def picture(pixels: np.ndarray, labels: np.ndarray) -> bytes:
-    """The image with its outlines, as a small JPEG to look at."""
-    drawn = outlined(pixels, labels, min(LOOK, max(pixels.shape)), line=3)
-    out = io.BytesIO()
-    Image.fromarray(drawn).save(out, format="JPEG", quality=85)
-    return out.getvalue()
-
-
-def picture_path(ts: TrainingSet, row: Row) -> Path:
-    """Named after the outlines too: once they are corrected, it is not used again."""
-    name = f"{row.annotation_id}-{(row.mask_digest or '')[:12]}.jpg"
-    return ts.bundle_dir / ".scratch" / "pictures" / name
-
-
-def _marks_path(ts: TrainingSet) -> Path:
-    return ts.bundle_dir / ".scratch" / "to_correct.json"
-
-
-def marked(ts: TrainingSet) -> list[str]:
-    """The images somebody marked on this computer as needing correcting, and that
-    nobody has corrected, left out or accepted at full size since. Saved as checked from
-    the small picture does not count: a mark wins over that, also when it came first."""
-    return list(_marks(ts))
-
-
-def _marks(ts: TrainingSet) -> dict[str, list[str]]:
-    """Per marked image its outlines (their digest) and the time of the mark."""
-    if is_planned(ts):  # on OMERO it has no folder yet
-        return {}
-    try:
-        kept = json.loads(_marks_path(ts).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    now = {r.annotation_id: r.mask_digest for r in ts.rows if not r.excluded}
-
-    def accepted(key: str, time: str) -> bool:
-        """In a session, where the outlines are seen at full size."""
-        since = as_moment(time)
-        return since is not None and any(
-            e.action == "checked"
-            and e.session >= 0
-            and by_time(e) > (True, since.timestamp())
-            for e in ts.history.of(key)
-        )
-
-    return {
-        key: [mask, time]
-        for key, (mask, time) in kept.items()
-        if now.get(key) == mask and not accepted(key, time)
-    }
-
-
-def keep_marked(ts: TrainingSet, ids: Sequence[str]) -> None:
-    """Remember these marks, and no others."""
-    earlier, masks = _marks(ts), {r.annotation_id: r.mask_digest for r in ts.rows}
-    time = datetime.now().astimezone().isoformat()
-    text = json.dumps({key: earlier.get(key, [masks[key], time]) for key in ids})
-    atomic_write(_marks_path(ts), lambda p: p.write_text(text, encoding="utf-8"))
-
-
-def looked_at(ts: TrainingSet) -> set[str]:
-    """The images whose outlines a person accepted, without those marked as wrong."""
-    return ts.history.checked().difference(marked(ts))
-
-
-def kept_picture(ts: TrainingSet, row: Row) -> bytes:
-    """The picture kept of a unit, drawn now if another computer outlined it (IO
-    thread)."""
-    path = picture_path(ts, row)
-    if not path.exists():
-        labels = ts.saved_mask(row)
-        if labels is None:
-            raise FileNotFoundError(f"No outlines of {row.image_name}")
-        channel = ts.config.own_extension()["run"]["channel"]
-        drawn = picture(read_unit(ts.image_source, row, channel), labels)
-        atomic_write(path, lambda p: p.write_bytes(drawn))
-    return path.read_bytes()
+    def take(self, labels: np.ndarray) -> None:
+        self.labels, self.n_objects = labels, count_labels(labels)
 
 
 def mask_bytes(labels: np.ndarray) -> bytes:
@@ -489,23 +364,12 @@ def mask_bytes(labels: np.ndarray) -> bytes:
     return out.getvalue()
 
 
-def space(tried: Sequence[Item], n: int, keeps_images: bool) -> int:
-    """Bytes ``n`` images take on this computer, measured on the images tried. Images
-    on OMERO are not kept here; a local set needs its own copy of each."""
-    each = [
-        len(mask_bytes(i.labels)) + len(i.picture) + (i.pixels.nbytes * keeps_images)
-        for i in tried
-        if i.labels is not None
-    ]
-    return round(n * statistics.fmean(each)) if each else 0
-
-
 # --- The run ----------------------------------------------------------------------------
 
 
 class Run:
     """The steps of a run on ``target``. ``source`` is the first set, None when it
-    cannot be opened (then nothing is copied); ``tried`` are images outlined already.
+    cannot be opened (then nothing is copied).
 
     ``settings`` and ``path`` (the model's file) are fixed once the set is made: a run
     that goes on after a break outlines every image in the same way.
@@ -518,13 +382,11 @@ class Run:
         settings: Mapping[str, Any],
         path: Path,
         workers: ModelWorkers,
-        tried: Iterable[Item] = (),
     ) -> None:
         self.target, self.source = target, source
         self.settings = dict(settings)
         self._path = path
         self._workers = workers
-        self._tried = {i.id: i for i in tried}
         self._session: AnnotationSession | None = None
         self._tool = ""
         self._tries: Counter[str] = Counter()
@@ -547,8 +409,7 @@ class Run:
         else:
             self.target.refresh(sessions=True)
         self.cover = cover(self.target, self.source)
-        first = [k for k in self._tried if k in self.cover.for_model]
-        self.todo.extend(dict.fromkeys([*first, *self.cover.for_model]))
+        self.todo.extend(self.cover.for_model)
         self.copying = deque([*self.cover.by_hand, *self.cover.left_out])
 
     def copy_next(self) -> None:
@@ -586,7 +447,7 @@ class Run:
             self._session.release(batch)
             self.todo.append(key)
             return None
-        item.outlined(labels)
+        item.take(labels)
         return item
 
     def load(self) -> Item | None:
@@ -641,7 +502,7 @@ class Run:
         path = batch.mask_dir / f"{item.id}.tif"
         outcome = "failed"
         while outcome == "failed":
-            error: Exception = OSError("OMERO did not take the outlines.")
+            error: Exception = OSError("OMERO did not take the labels.")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(mask_bytes(item.labels))
             try:
@@ -657,10 +518,6 @@ class Run:
                     break
         if outcome == "conflict":  # saved on another computer meanwhile
             return
-        atomic_write(
-            picture_path(self.target, self._row(item.id)),
-            lambda p: p.write_bytes(item.picture),
-        )
         if not self.target.is_local:  # it is on OMERO; hundreds would fill the disk
             drop_image(self.target, item.id)
 
@@ -703,11 +560,6 @@ class Run:
     def outline(self, item: Item) -> None:
         """Let the model outline one image, twice if it has to: a process that ran out
         of memory is started again. Raises :class:`ModelError`."""
-        tried = self._tried.pop(item.id, None)
-        if tried is not None:
-            item.labels, item.n_objects = tried.labels, tried.n_objects
-            item.picture, item.made_with = tried.picture, tried.made_with
-            return
         for left in reversed(range(TRIES)):
             try:
                 outline(self._workers, self.settings, self._path, item)
@@ -724,22 +576,10 @@ def outline(
     thread)."""
     started = time.perf_counter()
     params = {**settings["params"], "own_model": str(path)}
-    item.outlined(workers.propose(settings["family"], item.pixels, params))
+    item.take(workers.propose(settings["family"], item.pixels, params))
     item.made_with = workers.made_with(settings["family"], params)
     item.seconds += time.perf_counter() - started
     return item
-
-
-def read_to_try(ts: TrainingSet, row: Row, channel: int) -> Item:
-    """An image of a planned set to try the model on (IO thread)."""
-    started = time.perf_counter()
-    pixels = read_unit(ts.image_source, row, channel)
-    return Item(
-        row.annotation_id,
-        row.image_name,
-        pixels,
-        seconds=time.perf_counter() - started,
-    )
 
 
 def drop_image(ts: TrainingSet, annotation_id: str) -> None:
@@ -775,7 +615,6 @@ class Plan:
     verdict: str = ""
     usable: bool = True
     old: str = ""
-    tried: list[Item] = field(default_factory=list[Item])
     path: Path | None = None
 
     @property
@@ -786,9 +625,6 @@ class Plan:
     def left(self) -> int:
         cover = self.cover
         return len(cover.for_model) + len(cover.by_hand) + len(cover.left_out)
-
-    def __post_init__(self) -> None:
-        self.trying = self.planned and bool(self.cover.for_model)
 
 
 def find(ts: TrainingSet) -> Found:
@@ -837,104 +673,3 @@ def make_plan(ts: TrainingSet, found: Found, info: ModelInfo | None) -> Plan:
 
 
 # --- What to look at first ----------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class Group:
-    """Images to look at, and why."""
-
-    why: str
-    ids: tuple[str, ...]
-
-
-def far_more(rows: Sequence[Row], key: str) -> list[str]:
-    """Images with far more objects than the others of their condition (see
-    :func:`~.explore_data.unusual_counts`)."""
-    counts = {r.annotation_id: r.n_objects for r in rows if r.n_objects is not None}
-    unusual = unusual_counts(counts, {r.annotation_id: condition(r, key) for r in rows})
-    return [name for name, (usual, _) in unusual.items() if counts[name] > usual]
-
-
-def drawn_by_model(rows: Sequence[Row], config: AnnotationConfig) -> list[Row]:
-    """The images the model outlined, also when a person corrected them since."""
-    tools = {s.id for s in config.sessions if s.tool not in (None, EXTERNAL_TOOL)}
-    corrected = {s.id for s in config.sessions if s.tool is None}
-    return [
-        r
-        for r in rows
-        if r.processed
-        and not r.excluded
-        and (r.session in tools or (r.session in corrected and r.segmented_with))
-    ]
-
-
-@dataclass(frozen=True, slots=True)
-class Sample:
-    """Images drawn at random, and what a person made of them."""
-
-    ids: tuple[str, ...]
-    unchecked: tuple[str, ...]
-    corrected: int
-
-    def of_100(self) -> tuple[int, int]:
-        """Between how many of 100 images need correcting, with 95% confidence
-        (Wilson's interval)."""
-        result: Any = binomtest(self.corrected, len(self.ids))
-        low, high = result.proportion_ci(method="wilson")
-        return math.floor(100 * low), math.ceil(100 * high)
-
-
-SAMPLE = 20
-"""Images drawn at random to judge a run by."""
-
-
-def random_sample(ts: TrainingSet) -> Sample | None:
-    """The same images on every computer, whatever was checked before: a sample of only
-    what is left would leave out the ones that looked worst. None if the model outlined
-    too few images for a sample to save work."""
-    config = ts.config
-    drawn = drawn_by_model(ts.units(), config)
-    if len(drawn) < 2 * SAMPLE:
-        return None
-    drawn.sort(key=lambda r: hashlib.sha256(r.annotation_id.encode()).digest())
-    chosen = drawn[:SAMPLE]
-    people = {s.id for s in config.sessions if s.tool is None}
-    return Sample(
-        tuple(r.annotation_id for r in chosen),
-        tuple(r.annotation_id for r in unchecked(chosen, config, looked_at(ts))),
-        sum(r.session in people for r in chosen),
-    )
-
-
-def look_first(
-    rows: Sequence[Row],
-    config: AnnotationConfig,
-    key: str,
-    weak: tuple[str, str] | None,
-) -> list[Group]:
-    """The images whose outlines a model drew that need a human eye most, checked or
-    not: an image can be in several groups."""
-    drawn = drawn_by_model(rows, config)
-    groups = [
-        Group(
-            "No objects found",
-            tuple(r.annotation_id for r in drawn if r.n_objects == 0),
-        ),
-        Group(
-            f"Far more objects than others with the same {key}"
-            if key
-            else "Far more objects than the others",
-            tuple(far_more(drawn, key)),
-        ),
-    ]
-    if weak is not None:
-        name, value = weak
-        groups.append(
-            Group(
-                f"{name} {value}, where the model did worst on the test images",
-                tuple(
-                    r.annotation_id for r in drawn if r.well_metadata.get(name) == value
-                ),
-            )
-        )
-    return [g for g in groups if g.ids]

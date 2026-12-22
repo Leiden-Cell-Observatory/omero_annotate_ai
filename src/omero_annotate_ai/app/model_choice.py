@@ -10,9 +10,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from qtpy.QtCore import Qt, Signal
+from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -26,8 +25,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from . import envs, parts, theme
+from . import envs, parts
 from .models import PARAMS, defaults
+from .settings import settings
 
 if TYPE_CHECKING:
     from ..trainingset import TrainingSet
@@ -51,8 +51,6 @@ AUTOMATIC = ("diameter", "prob_thresh", "nms_thresh")
 class ModelChoice:
     model: str
     params: dict[str, Any] = field(default_factory=dict[str, Any])
-    every: bool = False
-    """Run it on every new image."""
 
     @property
     def name(self) -> str:
@@ -73,13 +71,13 @@ def _key(ts: TrainingSet, name: str) -> str:
 def recall(ts: TrainingSet, name: str, default: Any) -> Any:
     """What :func:`keep` stored under ``name`` for this set."""
     try:
-        return json.loads(str(theme.settings().value(_key(ts, name), "")))
+        return json.loads(str(settings().value(_key(ts, name), "")))
     except ValueError:
         return default
 
 
 def keep(ts: TrainingSet, name: str, value: Any) -> None:
-    theme.settings().setValue(_key(ts, name), json.dumps(value))
+    settings().setValue(_key(ts, name), json.dumps(value))
 
 
 def remembered(ts: TrainingSet, available: Sequence[str]) -> ModelChoice | None:
@@ -98,25 +96,19 @@ def remember(ts: TrainingSet, choice: ModelChoice) -> None:
 
 
 class ModelPanel(QFrame):
-    """The settings of a proposal model. Opens over the page; a click outside closes it."""
-
-    changed = Signal(object)
-    """A :class:`ModelChoice`, when the panel closes."""
+    """Which model finds objects by itself, and its settings."""
 
     def __init__(
         self, choice: ModelChoice, available: Sequence[str], parent: QWidget
     ) -> None:
-        super().__init__(parent, Qt.WindowType.Popup)
-        self.setProperty("role", "float")
+        super().__init__(parent)
         self.model = QComboBox()
         self.model.setAccessibleName("Model")
         for model in available:
             self.model.addItem(envs.NAMES[model], model)
-        self.every = QCheckBox("Run on every new image")
-        self.every.setChecked(choice.every)
         defaults_button = parts.link("Defaults", lambda: self._fill({}))
         self._rows = QWidget()
-        self._rows.setProperty("role", "panel")
+        self._rows.setProperty("role", "")
         self._form = QFormLayout(self._rows)
         self._form.setContentsMargins(0, 0, 0, 0)
         self._form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
@@ -130,11 +122,9 @@ class ModelPanel(QFrame):
         column.setSpacing(10)
         column.addLayout(head)
         column.addWidget(self._rows)
-        column.addWidget(self.every)
         self.model.setCurrentIndex(self.model.findData(choice.model))
         self.model.currentIndexChanged.connect(lambda _: self._fill({}))
         self._fill(choice.params)
-        self.model.setFocus()
 
     def choice(self) -> ModelChoice:
         """What the panel says, holding only settings that are not the default."""
@@ -144,7 +134,6 @@ class ModelPanel(QFrame):
         return ModelChoice(
             model,
             {k: v for k, v in params.items() if v != usual[k]},
-            self.every.isChecked(),
         )
 
     def _fill(self, params: dict[str, Any]) -> None:
@@ -179,7 +168,7 @@ class ModelPanel(QFrame):
 
     def _path_field(self, key: str, kind: str, value: str) -> QWidget:
         box = QWidget()
-        box.setProperty("role", "panel")
+        box.setProperty("role", "")
         row = QHBoxLayout(box)
         row.setContentsMargins(0, 0, 0, 0)
         edit = QLineEdit(value)
@@ -194,16 +183,11 @@ class ModelPanel(QFrame):
                 if kind == "folder"
                 else QFileDialog.getOpenFileName(window, title)[0]
             )
-            if path:  # the panel closed when the file dialog opened
+            if path:
                 edit.setText(path)
-                self.changed.emit(self.choice())
 
         browse.clicked.connect(pick)
         row.addWidget(edit, 1)
         row.addWidget(browse)
         self._read[key] = lambda: edit.text().strip()
         return box
-
-    def hideEvent(self, event: Any) -> None:  # noqa: N802 - Qt's name
-        self.changed.emit(self.choice())
-        super().hideEvent(event)

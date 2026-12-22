@@ -22,15 +22,15 @@ from collections.abc import Callable, Generator
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from qtpy.QtCore import QObject, Qt, Signal
-from qtpy.QtWidgets import QFrame, QHBoxLayout, QPushButton
+from qtpy.QtCore import QObject, Signal
+from qtpy.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
 from ..words import count
 from . import parts
 from .labels import wrapped
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -128,9 +128,9 @@ class Background(QObject):
     changed = Signal()
     ended = Signal()
 
-    def __init__(self, window: MainWindow, conn: Any) -> None:
-        super().__init__(window)
-        self.window_ = window
+    def __init__(self, panel: Panel, conn: Any) -> None:
+        super().__init__(panel)
+        self.panel = panel
         self.conn = conn
         self.done = 0
         self.total = 0
@@ -150,7 +150,7 @@ class Background(QObject):
             self._group = group_id
             self.begin()
 
-        self.window_.io.run(group, entered, self.failed, background=True)
+        self.panel.io.run(group, entered, self.failed, background=True)
 
     def use(self, conn: Any) -> None:
         """Go on with a new connection of the same user."""
@@ -165,7 +165,7 @@ class Background(QObject):
         raise NotImplementedError
 
     def words(self) -> str:
-        """What it does, for the line on the other pages."""
+        """What it does, for the line under the other steps."""
         raise NotImplementedError
 
     def closing_words(self) -> str:
@@ -203,7 +203,7 @@ class Background(QObject):
             with in_group(conn, group):
                 return fn()
 
-        self.window_.io.run(step, done, failed, background=True)
+        self.panel.io.run(step, done, failed, background=True)
 
     def one_done(self) -> None:
         self.done += 1
@@ -225,23 +225,24 @@ class Background(QObject):
 
 
 class JobLine(QFrame):
-    """What runs in the background, on every page but its own; also offers to go on
+    """What runs in the background, in every step but its own; also offers to go on
     with something that was interrupted."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setProperty("role", "bar-bottom")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 4, 8, 4)
-        layout.setSpacing(12)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(self)
         self.text = wrapped()
-        self.bar = parts.progress_bar(160)
+        self.bar = parts.progress_bar()
         self.go = parts.link("", lambda: self._do[self.go]())
         self.no = parts.link("", lambda: self._do[self.no]())
-        layout.addWidget(self.text, 1)
-        layout.addWidget(self.bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.text)
+        layout.addWidget(self.bar)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
         for button in (self.go, self.no):
-            layout.addWidget(button)
+            buttons.addWidget(button)
+        layout.addLayout(buttons)
         self._do: dict[QPushButton, Callable[[], Any]] = {}
         self.hide()
 

@@ -33,13 +33,13 @@ from .labels import plain, wrapped
 from .training import MODEL
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
 
 logger = logging.getLogger(__name__)
 
 PURPOSE = {
-    "microsam": "Outlines the object you click.",
-    "cellpose4": "Finds cells, nuclei and organoids, and can be trained on your outlines.",
+    "microsam": "Labels the object you click on.",
+    "cellpose4": "Finds cells, nuclei and organoids, and can be trained on your labels.",
     "cellpose3": "Finds cells and nuclei. Faster than Cellpose 4 without a graphics card.",
     "stardist": "Finds round nuclei.",
 }
@@ -75,7 +75,7 @@ def methods_text(status: dict[str, Any]) -> str:
             f"({engine} {number.split('+')[0]}, {where})"
         )
     text = (
-        f"Objects were outlined with OMERO Annotate "
+        f"Objects were labelled with OMERO Annotate "
         f"{app['packages']['omero-annotate-ai']} (Python {app['python']})"
     )
     if models:
@@ -135,9 +135,9 @@ class ModelRow(QFrame):
 class ModelsDialog(QDialog):
     """Lists the models; one installer process at a time."""
 
-    def __init__(self, window: MainWindow) -> None:
-        super().__init__(window)
-        self.window_ = window
+    def __init__(self, panel: Panel) -> None:
+        super().__init__(panel)
+        self.panel = panel
         self.setWindowTitle("Models")
         self.setMinimumWidth(620)
         self._process: QProcess | None = None
@@ -235,10 +235,10 @@ class ModelsDialog(QDialog):
         else:
             arguments, doing = ["--models", row.model, "--attended"], f"Adding {name}"
         self._busy(doing)
-        window = self.window_
+        panel = self.panel
         # A model that is running holds its files (on Windows they cannot be replaced).
-        window.compute.run(
-            window.models.close,
+        panel.compute.run(
+            panel.models.close,
             lambda _: self._start(arguments, doing),
             lambda _: self._start(arguments, doing),
         )
@@ -298,10 +298,10 @@ class ModelsDialog(QDialog):
         self._busy("")
         if doing:
             if code == 0 or self._stopped:
-                self.window_.say("" if self.isVisible() else self._last_line)
+                self.panel.say("" if self.isVisible() else self._last_line)
             else:
                 logger.error("%s: %s\n%s", doing, self._last_line, errors)
-                self.window_.say(self._last_line, self._log(errors))
+                self.panel.say(self._last_line, self._log(errors))
             self.refresh()
             return
         try:
@@ -341,9 +341,9 @@ class ModelsDialog(QDialog):
             self.show_line(doing)
 
 
-def show_models(window: MainWindow) -> ModelsDialog:
+def show_models(panel: Panel) -> ModelsDialog:
     """Show the window's one *Models* dialog (it may be adding a model still)."""
-    dialog = window.findChild(ModelsDialog) or ModelsDialog(window)
+    dialog = panel.findChild(ModelsDialog) or ModelsDialog(panel)
     dialog.refresh()
     dialog.show()
     dialog.raise_()

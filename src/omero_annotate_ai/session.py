@@ -437,6 +437,7 @@ class AnnotationSession:
         self._held: set[str] = set()  # saved units claimed again (see hold())
         self._unwritten: set[str] = set()  # saved units whose table write failed
         self._made: dict[str, str | None] = {}  # the models that took part, by unit
+        self._released: set[str] = set()  # handed back: only when asked for by name
         self._unreadable: set[str] = set()  # images that failed to load: tried last
         self._finished = False
         training_set.take()
@@ -477,7 +478,10 @@ class AnnotationSession:
             if ((a.processed and not a.excluded) if self.review else not a.processed)
             and (self._ids is None or a.annotation_id in self._ids)
             and (only is None or a.annotation_id in only)
-            and a.annotation_id not in self._handed_out
+            and (
+                a.annotation_id not in self._handed_out
+                or (only is not None and a.annotation_id in self._released)
+            )
             and not (a.error or "").startswith(NEEDS_REVIEW)
             and not claims.held_by_other(a.claimed_by, a.claimed_at, self.token, hours)
         ]
@@ -545,6 +549,7 @@ class AnnotationSession:
         ids = tuple(item.annotation_id for item in items)
         self._open[index] = set(ids)
         self._handed_out.update(ids)
+        self._released.difference_update(ids)
         for a in chosen:
             self._known[a.annotation_id] = {a.label_id if self.review else None}
             digest = a.mask_digest if self.review else None
@@ -967,6 +972,7 @@ class AnnotationSession:
         left = self._open.get(batch.index, set())
         if left:
             self._unclaim(left)
+            self._released |= left
             self._set.events(BatchReleased(batch.index, tuple(sorted(left))))
         self._close(batch)
 

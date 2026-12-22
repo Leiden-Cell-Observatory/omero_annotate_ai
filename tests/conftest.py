@@ -106,21 +106,24 @@ def temp_work_dir():
 
 @pytest.fixture
 def models():
-    """The models the app's window has: none is installed."""
+    """The models of the app: none is installed."""
     from omero_annotate_ai.app.models import ModelWorkers
 
     return ModelWorkers(prefix=lambda _: None)
 
 
 @pytest.fixture
-def window(qtbot, tmp_path, models):
-    """The app's window, not shown and without a page, closed at the end."""
-    from omero_annotate_ai.app.window import MainWindow
+def panel(qtbot, tmp_path, models):
+    """The app's panel, with napari's viewer but not its window (which needs OpenGL);
+    closed at the end."""
+    from napari.components import ViewerModel
 
-    window = MainWindow(home=tmp_path / "home", models=models)
-    qtbot.addWidget(window)
-    yield window
-    window.close()
+    from omero_annotate_ai.app.panel import Panel
+
+    panel = Panel(ViewerModel(), home=tmp_path / "home", models=models)
+    qtbot.addWidget(panel)
+    yield panel
+    panel.shut_down()
 
 
 # =============================================================================

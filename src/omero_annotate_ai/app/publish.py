@@ -1,7 +1,7 @@
 # pyright: reportAttributeAccessIssue=false, reportGeneralTypeIssues=false
-"""*For publication*: what a set needs before others can find, use and cite it.
+"""*Make a copy to share*: what a set needs before others can find, use and cite it.
 
-Nothing here is needed to outline. The exports (RO-Crate, Croissant, bioimage.io) take
+Nothing here is needed to label. The exports (RO-Crate, Croissant, bioimage.io) take
 it from the set's description, and what nobody filled in stays empty: no licence is
 chosen for people, and annotators are numbered unless they enter their own name.
 The copy for others is made here too, in the background (:class:`CopyJob`).
@@ -33,12 +33,12 @@ from qtpy.QtWidgets import (
 from ..schema_export import annotation_set, write_ro_crate
 from ..sharing import copying, public_names
 from ..words import count
-from . import parts, theme
+from . import parts
 from .labels import wrapped
 from .save_cellprofiler import SaveJob, open_folder
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
 
 LICENCES = (
     (None, "Not chosen yet"),
@@ -115,9 +115,9 @@ class CopyJob(SaveJob):
         if not isinstance(result, Path):
             super()._stepped(result)
             return
-        self.window_.say(
-            f"The copy for others is in {self.folder}: {count(self.total, 'image')} with their "
-            "outlines, the table, the history, and a description that archives can "
+        self.panel.say(
+            f"The copy is in {self.folder}: {count(self.total, 'image')} with their "
+            "labels, the table, the history, and a description that archives can "
             "read. No login names are in it.",
             action=("Open folder", lambda: open_folder(self.folder)),
         )
@@ -125,18 +125,18 @@ class CopyJob(SaveJob):
 
     def failed(self, error: BaseException) -> None:
         if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-            self.window_.say(
+            self.panel.say(
                 f"The disk is full, so the copy in {self.folder} is not complete. Make "
                 "space and make it again."
             )
         else:
-            self.window_.problem(error, "make the copy for others")
+            self.panel.problem(error, "make the copy")
         self.finish()
 
     def words(self) -> str:
         if self.stopping:
             return "Stopping after this image"
-        text = f"Making the copy of {self.ts.name} for others"
+        text = f"Making the copy of {self.ts.name}"
         if self.total:
             text += f": {self.done:,} of {count(self.total, 'image')}"
         left = self.left_words()
@@ -150,30 +150,29 @@ class CopyJob(SaveJob):
 
     def closing_words(self) -> str:
         return (
-            f"The copy for others is being made: {self.done:,} of {count(self.total, 'image')}. "
+            f"The copy is being made: {self.done:,} of {count(self.total, 'image')}. "
             "If you close now, make it again later."
         )
 
 
 class PublishDialog(QDialog):
-    def __init__(self, window: MainWindow, ts: Any) -> None:
-        super().__init__(window)
-        self.window_, self.ts = window, ts
+    def __init__(self, panel: Panel, ts: Any) -> None:
+        super().__init__(panel)
+        self.panel, self.ts = panel, ts
         self._closed = False
         config = ts.config
-        self.setWindowTitle(f"For publication: {ts.name}")
+        self.setWindowTitle(f"A copy to share: {ts.name}")
         self.setModal(True)
 
         intro = wrapped(
-            "What others need to use and cite this set. It goes into the copies made "
-            "for them, and can wait until then.",
+            "What others need to use and cite your labels.",
             "muted",
         )
         self.title = QLineEdit(config.study.title if config.study else "")
         self.title.setPlaceholderText(ts.name)
         self.description = _text(config.description, "What the images show, and why")
         self.criteria = _text(
-            config.methodology.criteria, "The rule everybody outlines by"
+            config.methodology.criteria, "The rule everybody labels by"
         )
         people = QWidget()
         self.people = QVBoxLayout(people)
@@ -221,12 +220,12 @@ class PublishDialog(QDialog):
         form.addRow("You as annotator", you)
         form.addRow("", self.notes)
         about = wrapped(
-            "The outlined images, their outlines, the table, the history and how each "
+            "The images, their labels, the table, the history and how each "
             f"model was trained, but not the models themselves. It goes into "
             f"{ts.shared_dir()}.",
             role="muted",
         )
-        form.addRow("The copy for others", about)
+        form.addRow("What is in it", about)
 
         # A paper can have many authors.
         self.scroll = parts.scrolling(self.fields, sideways=False)
@@ -234,7 +233,7 @@ class PublishDialog(QDialog):
         self.error.hide()
         self.outlined = any(r.processed and not r.excluded for r in ts.units())
         self.missing = wrapped()
-        self.copy = QPushButton("Save and make the copy")
+        self.copy = QPushButton("Make the copy")
         self.copy.setAutoDefault(False)
         self.copy.clicked.connect(lambda _=False: self.save(copy=True))
         self.licence.currentIndexChanged.connect(lambda _: self.say_missing())
@@ -266,8 +265,8 @@ class PublishDialog(QDialog):
         """As tall as the fields need, within the window behind it; they scroll when
         that is not enough."""
         layout = self.layout()
-        room = self.window_.size()
-        width = min(theme.scaled(680), room.width() - 40)
+        room = self.panel.window().size()
+        width = min(680, room.width() - 40)
         inside = width - 48  # without the margins of the dialog
         fields = self.fields.heightForWidth(inside) + 4
         self.scroll.setFixedHeight(fields)
@@ -294,7 +293,7 @@ class PublishDialog(QDialog):
         licensed = self.licence.currentData() is not None
         said: list[str] = []
         if not self.outlined:
-            said.append("Nothing is outlined yet, so there is nothing to copy.")
+            said.append("There are no labels yet, so there is nothing to copy.")
         if not licensed:
             said.append("Choose a licence first: without one nobody may use the copy.")
         if not any(f.last.text().strip() for f in self.authors):
@@ -351,8 +350,8 @@ class PublishDialog(QDialog):
             if self._closed:
                 return
             self.accept()
-            if copy and not self.window_.busy_with_job():
-                self.window_.start_job(CopyJob(self.window_, ts, ts.shared_dir()))
+            if copy and not self.panel.busy_with_job():
+                self.panel.start_job(CopyJob(self.panel, ts, ts.shared_dir()))
 
         def failed(_: BaseException) -> None:
             if not self._closed:
@@ -361,7 +360,7 @@ class PublishDialog(QDialog):
                 self.error.setText("This was not saved. Try again.")
                 self.error.show()
 
-        self.window_.run_io(write, done, "save this", failed)
+        self.panel.run_io(write, done, "save this", failed)
 
     def done(self, result: int) -> None:
         self._closed = True

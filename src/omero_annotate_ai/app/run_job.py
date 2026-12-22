@@ -19,12 +19,12 @@ from qtpy.QtCore import QTimer
 from ..errors import ConnectionFailed
 from ..trainingset import TrainingSet, needs_omero
 from ..words import count
-from . import theme
 from .background import Background
-from .run_model import TRY_FIRST, Item, Run
+from .run_model import Item, Run
+from .settings import settings
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
 
 logger = logging.getLogger(__name__)
 
@@ -51,18 +51,18 @@ class Interrupted:
 
 def remember_running(ts: TrainingSet, server: str) -> None:
     """Note in the settings that a run goes on, so the next start can offer it."""
-    store = theme.settings()
+    store = settings()
     store.setValue("run/set", str(ts.table_id or ts.bundle_dir))
     store.setValue("run/server", server if needs_omero(ts.config) else "")
     store.setValue("run/name", ts.name)
 
 
 def forget_interrupted() -> None:
-    theme.settings().remove("run")
+    settings().remove("run")
 
 
 def interrupted() -> Interrupted | None:
-    store = theme.settings()
+    store = settings()
     ref, server = str(store.value("run/set", "")), str(store.value("run/server", ""))
     if not ref:
         return None
@@ -81,11 +81,10 @@ class RunJob(Background):
     """Drives a :class:`Run`: reads and saves on the IO worker while the model works on
     the compute worker, at most :data:`AHEAD` images at a time in memory."""
 
-    def __init__(self, window: MainWindow, run: Run) -> None:
-        super().__init__(window, run.target.conn)
+    def __init__(self, panel: Panel, run: Run) -> None:
+        super().__init__(panel, run.target.conn)
         self.run = run
         self.target = run.target
-        self.last: deque[Item] = deque(maxlen=TRY_FIRST)
         self.waiting = ""  # why nothing happens now
         self.trouble = ""  # why it stopped by itself
         self._loaded: deque[Item] = deque()
@@ -108,7 +107,7 @@ class RunJob(Background):
 
     def begin(self) -> None:
         def started(_: None) -> None:
-            remember_running(self.target, self.window_.server)
+            remember_running(self.target, self.panel.server)
             self.total = len(self.run.copying) + len(self.run.todo)
             self.changed.emit()
             self._go_on()
@@ -116,7 +115,7 @@ class RunJob(Background):
         self.io(self.run.start, started, self.failed)
 
     def failed(self, error: BaseException) -> None:
-        self.window_.problem(error, "start the run")
+        self.panel.problem(error, "start the run")
         self.trouble = "The run could not start."
         self.finish()
 
@@ -127,8 +126,8 @@ class RunJob(Background):
         if not self.running or self.timer.isActive():
             return
         if not self._on_model and self._loaded and not self.stopping:
-            if self._seconds > SLOW and self.window_.compute.quiet_for() < QUIET:
-                self._pause("Waiting while you outline", 5)
+            if self._seconds > SLOW and self.panel.compute.quiet_for() < QUIET:
+                self._pause("Waiting while you label", 5)
             else:
                 self._outline(self._loaded.popleft())
         if self._on_io:
@@ -169,7 +168,7 @@ class RunJob(Background):
                 )
                 return
             logger.error("The run stopped", exc_info=error)
-            self.window_.problem(error, "go on with the run")
+            self.panel.problem(error, "go on with the run")
             self.trouble = "The run stopped because of an error."
             self.finish()
 
@@ -213,13 +212,12 @@ class RunJob(Background):
             self._outlined.append((item, error))
             self._go_on()
 
-        self.window_.compute.run(
+        self.panel.compute.run(
             lambda: self.run.outline(item), did, failed, background=True
         )
 
     def _saved(self, item: Item) -> None:
         self._outlined.popleft()
-        self.last.append(item)
         self.one_done()
 
     def _given_back(self) -> None:
@@ -236,7 +234,7 @@ class RunJob(Background):
         self._go_on()
 
     def close(self) -> None:
-        if self.running and self.window_._closing:  # noqa: SLF001
+        if self.running and self.panel._closing:  # noqa: SLF001
             waiting = [item for item, error in self._outlined if error is None]
 
             def end() -> None:
@@ -268,7 +266,7 @@ class RunJob(Background):
         )
 
     def show_page(self) -> None:
-        self.window_.run_model(self.target)
+        self.panel.open_set(self.target.table_id or self.target.bundle_dir)
 
 
 def sentence(text: str) -> str:

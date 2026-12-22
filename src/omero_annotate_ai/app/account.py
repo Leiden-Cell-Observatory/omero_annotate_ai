@@ -33,11 +33,11 @@ from .labels import on_button
 from .login import server_label
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
 
 GROUP_WORDS: dict[Sharing, str] = {
-    "write": "members outline together",
-    "look": "members see each other's sets, only the owner outlines",
+    "write": "members label together",
+    "look": "members see each other's sets, only the owner labels",
     "private": "only you see your sets",
 }
 
@@ -112,9 +112,9 @@ class AccountButton(QPushButton):
     """Shows ``user @ server, group``; opens the menu, or the login when there is
     nobody to choose from."""
 
-    def __init__(self, window: MainWindow) -> None:
+    def __init__(self, panel: Panel) -> None:
         super().__init__()
-        self.window_ = window
+        self.panel = panel
         self.account: Account | None = None
         self.setProperty("role", "link")
         self.setAccessibleName("Account")
@@ -126,21 +126,21 @@ class AccountButton(QPushButton):
     def refresh(self) -> None:
         """Show the connection the window has now, and ask OMERO for its groups."""
         self.account = None
-        conn = self.window_.conn
+        conn = self.panel.conn
         self._show()
         if conn is None:
             return
 
         def read(account: Account) -> None:
-            if self.window_.conn is conn:
+            if self.panel.conn is conn:
                 self.account = account
                 self._show()
 
         # Without its answer the menu still switches logins: nothing to report.
-        self.window_.io.run(lambda: read_account(conn), read, lambda _: None)
+        self.panel.io.run(lambda: read_account(conn), read, lambda _: None)
 
     def _show(self) -> None:
-        text = self.window_.server if self.window_.conn is not None else "Log in"
+        text = self.panel.server if self.panel.conn is not None else "Log in"
         if self.account is not None:
             text += f", {self.account.group.name}"
         self.setText(on_button(text))
@@ -149,8 +149,8 @@ class AccountButton(QPushButton):
 
     def _open(self) -> None:
         known = SimpleOMEROConnection().known_servers()
-        if self.window_.conn is None and not known:
-            self.window_.log_in()
+        if self.panel.conn is None and not known:
+            self.panel.log_in()
             return
         menu = self.build_menu(known)
         menu.aboutToHide.connect(menu.deleteLater)
@@ -158,13 +158,13 @@ class AccountButton(QPushButton):
         menu.popup(corner - QPoint(menu.sizeHint().width(), 0))
 
     def build_menu(self, known: list[KnownServer]) -> QMenu:
-        window, account = self.window_, self.account
+        panel, account = self.panel, self.account
         menu = QMenu(self)
-        connected = window.conn is not None
+        connected = panel.conn is not None
         current = next((k for k in known if connected and self._is_current(k)), None)
         if connected:
             name = account.full_name if account is not None else ""
-            menu.addAction(on_button(name or window.server)).setEnabled(False)
+            menu.addAction(on_button(name or panel.server)).setEnabled(False)
             self._add_groups(menu)
             menu.addSeparator()
         others = [k for k in known if k is not current]
@@ -177,7 +177,7 @@ class AccountButton(QPushButton):
                 lambda _=False, s=server: self.switch_to(s)
             )
         menu.addAction("Log in as someone else").triggered.connect(
-            lambda: window.log_in(host=self._address(known), user="")
+            lambda: panel.log_in(host=self._address(known), user="")
         )
         # A token of omero-user-token stays in that tool's own file.
         ours = [
@@ -214,32 +214,32 @@ class AccountButton(QPushButton):
 
     def _address(self, known: list[KnownServer]) -> str | None:
         """The server somebody else logs in to: the one in use, else the last one."""
-        if self.window_.conn is not None:
-            return self.window_.server.rpartition(" @ ")[2]
+        if self.panel.conn is not None:
+            return self.panel.server.rpartition(" @ ")[2]
         return server_label(known[0].host, known[0].port, "") if known else None
 
     def _is_current(self, server: KnownServer) -> bool:
-        return self.window_.server == server_label(
+        return self.panel.server == server_label(
             server.host, server.port, server.username
         )
 
     # --- what it does -----------------------------------------------------------------
 
     def choose_group(self, group: Group) -> None:
-        window, conn = self.window_, self.window_.conn
-        window.run_io(
+        panel, conn = self.panel, self.panel.conn
+        panel.run_io(
             lambda: switch_group(conn, group.id),
-            lambda _: window.account_changed(),
+            lambda _: panel.account_changed(),
             f"switch to the group {group.name}",
         )
 
     def switch_to(self, server: KnownServer) -> None:
         """Log in as somebody known; asks for the password if no login is saved, or
         if the saved one has ended."""
-        window, login = self.window_, server.login
+        panel, login = self.panel, server.login
         host = server_label(server.host, server.port, "")
         if login is None:
-            window.log_in(host=host, user=server.username)
+            panel.log_in(host=host, user=server.username)
             return
 
         def connect() -> tuple[Any, str]:
@@ -248,38 +248,38 @@ class AccountButton(QPushButton):
 
         def done(result: tuple[Any, str]) -> None:
             conn, user = result
-            window.say("")
-            window.set_connection(conn, server_label(server.host, server.port, user))
+            panel.say("")
+            panel.set_connection(conn, server_label(server.host, server.port, user))
 
-        window.run_io(
+        panel.run_io(
             connect,
             done,
             "switch to the saved login",
-            lambda _: window.log_in(host=host, user=server.username),
+            lambda _: panel.log_in(host=host, user=server.username),
         )
 
     def log_out(self) -> None:
-        window, known = self.window_, SimpleOMEROConnection().known_servers()
+        panel, known = self.panel, SimpleOMEROConnection().known_servers()
         login = next((k.login for k in known if self._is_current(k)), None)
-        window.set_connection(None, "")
+        panel.set_connection(None, "")
         if login is None or login.source == "omero-user-token":
             return
 
         def done(ended: bool) -> None:
             if not ended:
-                window.say(
+                panel.say(
                     "Logged out here, but the server did not confirm it. Your saved "
                     "login is removed; its session ends after a week without use."
                 )
 
-        window.run_io(lambda: forget_login(login), done, "end the saved login")
+        panel.run_io(lambda: forget_login(login), done, "end the saved login")
 
     def forget(self, server: KnownServer) -> None:
         """Remove a saved login here and end its session on the server."""
-        window = self.window_
+        panel = self.panel
         label = server_label(server.host, server.port, server.username or "token")
-        if window.conn is not None and self._is_current(server):
-            window.set_connection(None, "")
+        if panel.conn is not None and self._is_current(server):
+            panel.set_connection(None, "")
 
         def done(ended: bool) -> None:
             text = f"{label} is no longer saved on this computer."
@@ -290,9 +290,9 @@ class AccountButton(QPushButton):
                     " Its session had ended already, or the server did not answer; "
                     "it then ends after a week without use."
                 )
-            window.say(text)
+            panel.say(text)
 
-        window.run_io(
+        panel.run_io(
             lambda: SimpleOMEROConnection().forget_server(server),
             done,
             "forget the login",

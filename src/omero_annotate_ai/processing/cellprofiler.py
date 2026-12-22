@@ -101,10 +101,10 @@ def saving(
         key=lambda r: (r.well, r.field, r.image_name, r.annotation_id),
     )
     if not rows:
-        raise ValueError("No outlined images to save yet. Outline one first.")
+        raise ValueError("No labelled images to save yet. Label one first.")
     if any(r.is_volumetric for r in rows):
         raise ValueError(
-            "This set outlines z-stacks, and CellProfiler's LoadData reads flat "
+            "This set labels z-stacks, and CellProfiler's LoadData reads flat "
             "images only."
         )
 
@@ -155,7 +155,7 @@ def saving(
         change = changed_input(row, drawn_on)
         if change is not None:
             raise IntegrityError(
-                f"Images on the server no longer match what was outlined: "
+                f"Images on the server no longer match what was labelled: "
                 f"{change}. No load_data.csv was written."
             )
         for c, name in enumerate(channels):
@@ -330,9 +330,9 @@ def _methods(
     config = ts.config
     sentences = [
         f"{count(n_objects, 'object')} {'was' if n_objects == 1 else 'were'} "
-        f"outlined in {count(len(rows), 'image')} "
+        f"labelled in {count(len(rows), 'image')} "
         f'of the set "{config.name}".',
-        f"A person drew, corrected or accepted the outlines of "
+        f"A person drew, corrected or accepted the labels of "
         f"{count(sum(seen), 'image')}.",
     ]
     sessions = {s.id: s for s in config.sessions}
@@ -345,13 +345,13 @@ def _methods(
         made.setdefault(name or str(session.tool), []).append(checked)
     for name, checks in sorted(made.items()):
         sentences.append(
-            f"{name} made the outlines of {count(len(checks), 'image')}, of "
+            f"{name} made the labels of {count(len(checks), 'image')}, of "
             f"which a person checked {sum(checks):,}."
         )
     if unknown := len(rows) - sum(seen) - sum(c.count(False) for c in made.values()):
         sentences.append(
             f"For {count(unknown, 'image')} the set does not record that a person "
-            "saw the outlines."
+            "saw the labels."
         )
     by_tool = {n for n, s in sessions.items() if s.tool is not None}  # told above
     proposed = [r for r in rows if r.segmented_with and r.session not in by_tool]
@@ -365,22 +365,22 @@ def _methods(
         where = " and on ".join(
             f"{name} in {count(n, 'image')}" for name, n in drawn_on.items()
         )
-        sentences.append(f"The outlines were drawn on {where}.")
+        sentences.append(f"The labels were drawn on {where}.")
     units = ts.units()
     if excluded := sum(r.excluded for r in units):
         sentences.append(f"Images left out on purpose: {excluded:,}.")
     if pending := sum(not r.processed for r in units):
-        sentences.append(f"Images not outlined, so not included: {pending:,}.")
+        sentences.append(f"Images not labelled, so not included: {pending:,}.")
     if not config.training.segment_all:
         sentences.append(PART_OF_ALL)
     weakest = weakest_kept(config)
     if weakest.concerns(
         r for r, checked in zip(rows, seen, strict=True) if not checked
     ):
-        sentences.append(f"{weakest.words} Not all outlines there were checked.")
+        sentences.append(f"{weakest.words} Not all labels there were checked.")
     if projections := sorted({r.projection for r in rows if r.projection}):
         sentences.append(
-            f"Z-stacks were projected ({', '.join(projections)}) for the outlined "
+            f"Z-stacks were projected ({', '.join(projections)}) for the labelled "
             "channel; other fluorescence channels by their maximum."
         )
     sentences.append(f"Saved with omero-annotate-ai {_software_version()}.")
@@ -392,18 +392,18 @@ def _labels(ts: TrainingSet, row: Row, shape: tuple[int, ...]) -> np.ndarray:
     mask = ts.saved_mask(row)
     if mask is None:
         raise ValueError(
-            f"The outlines of {row.image_name} are neither in the set's folder nor "
-            "on OMERO. Open the set again and outline it once more."
+            f"The labels of {row.image_name} are neither in the set's folder nor "
+            "on OMERO. Open the set again and label it once more."
         )
     if row.mask_digest and pixel_digest(mask) != row.mask_digest:
         raise IntegrityError(
-            f"The outlines of {row.image_name} no longer match what was saved "
+            f"The labels of {row.image_name} no longer match what was saved "
             f"({row.annotation_id}). No load_data.csv was written."
         )
     mask = np.squeeze(mask)
     if mask.shape != np.squeeze(np.empty(shape, bool)).shape:
         raise ValueError(
-            f"The outlines of {row.image_name} are {mask.shape} pixels and the "
+            f"The labels of {row.image_name} are {mask.shape} pixels and the "
             f"image is {shape}."
         )
     mask = mask.reshape(shape)

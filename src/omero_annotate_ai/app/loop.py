@@ -49,7 +49,7 @@ from ..errors import ConnectionFailed, SessionEnded
 from ..session import NEEDS_REVIEW
 from ..words import count
 from .account import enter_group_of
-from .window import sentence
+from .messages import sentence
 
 if TYPE_CHECKING:
     from ..annotators import Batch, BatchItem
@@ -73,7 +73,7 @@ KEEP_BYTES = 512 * 2**20
 """Saved images kept in memory to go back to; older ones are read from the folder."""
 
 _NOT_WRITTEN = (errno.ENOSPC, errno.EROFS, errno.EACCES, errno.EPERM)
-_DISK = "the disk is not full and that the folder of the set can be changed"
+_DISK = "the disk is not full and that the training set's folder can be changed"
 KEEP_READ = 10
 """Saved images of which the disk keeps what micro-SAM read, at least 14 MB each; older
 ones are read again when they are clicked on."""
@@ -197,6 +197,7 @@ class AnnotateLoop(QObject):
         self._busy = True  # until start() got a session
         self._started = self._closed = False
         self._exhausted = self._told_finished = False
+        self._wanted = ""  # the image the user chose and that is still to come
         self._failed_loads = 0
         self._load_due = 0.0
         self._count = 0  # as last emitted with `unsaved`
@@ -215,7 +216,7 @@ class AnnotateLoop(QObject):
             return
         if self._ts.config.sampling.volumetric:
             self.problem.emit(
-                "This set has 3D images, which cannot be outlined here yet. Use the "
+                "These are 3D images, which cannot be labelled here yet. Use the "
                 "napari plugin for it.",
                 "",
             )
@@ -274,9 +275,9 @@ class AnnotateLoop(QObject):
         labels = np.asarray(labels)
         if labels.shape != image.pixels.shape[:2]:
             self.problem.emit(
-                f"These outlines do not fit {image.name}, so they were not saved. "
+                f"These labels do not fit {image.name}, so they were not saved. "
                 "Open the image again.",
-                f"Outlines {labels.shape}, image {image.pixels.shape}",
+                f"Labels {labels.shape}, image {image.pixels.shape}",
             )
             return
         labels = labels.astype(np.uint32, copy=True)  # not the array on screen
@@ -300,8 +301,8 @@ class AnnotateLoop(QObject):
         except Exception as exc:  # noqa: BLE001 - told; nothing is lost, it stays on screen
             logger.exception("Could not write %s", path)
             self.problem.emit(
-                f"The outlines of {image.name} could not be written to this computer "
-                f"and are not saved. Check that {_DISK}, then press Accept again.",
+                f"The labels of {image.name} could not be written to this computer "
+                f"and are not saved. Check that {_DISK}, then save again.",
                 "".join(traceback.format_exception(exc)),
             )
             return
@@ -345,7 +346,7 @@ class AnnotateLoop(QObject):
             return
         if self._review or image.state in ("accepted", "theirs"):
             self.problem.emit(
-                f"{image.name} has saved outlines, so it cannot be left out.", ""
+                f"{image.name} has saved labels, so it cannot be excluded.", ""
             )
             return
         if image.state != "excluded":
@@ -372,6 +373,33 @@ class AnnotateLoop(QObject):
         if earlier[-1].saved:
             self._hold(earlier[-1])
 
+    def go_to(self, annotation_id: str, draft: np.ndarray | None = None) -> bool:
+        """Show this image of the set; False when this session cannot, because it was
+        saved before the session began.
+
+        ``draft``: as for :meth:`previous`.
+        """
+        image = self._images.get(annotation_id)
+        done = {r.annotation_id for r in self._ts.rows if r.processed}
+        if self._closed or (image is None and annotation_id in done):
+            return False
+        if image is not None and image is self._at:
+            return True
+        if self._on_screen and self._at is not None:
+            self._keep_draft(self._at, draft)
+        if image is None:
+            self._at, self._on_screen, self._wanted = None, False, annotation_id
+            self._told_finished = False
+            self._load_due = 0.0
+            self.waiting.emit("Opening the image.")
+            self._pump()
+        elif image.state != "theirs":
+            self._wanted = ""
+            self._show(image)
+            if image.saved:
+                self._hold(image)
+        return True
+
     def _hold(self, image: _Image) -> None:
         """Keep a saved image from colleagues again: it may be changed now."""
         session = self._session
@@ -380,7 +408,7 @@ class AnnotateLoop(QObject):
         def held(free: bool) -> None:
             if not free and self._at is image and not self._closed:
                 self.problem.emit(
-                    f"Somebody else is changing the outlines of {image.name} right now. "
+                    f"Somebody else is changing the labels of {image.name} right now. "
                     "If they save first, yours are kept in a file on this computer.",
                     "",
                 )
@@ -434,6 +462,7 @@ class AnnotateLoop(QObject):
         """To the first image not dealt with yet, or say what is waited for."""
         if self._closed:
             return
+        self._wanted = ""
         image = self._next_open()
         if image is not None:
             self._show(image)
@@ -480,7 +509,7 @@ class AnnotateLoop(QObject):
 
     def _say_why(self) -> None:
         """Nothing on screen: tell what is waited for, or that all is done."""
-        if self._at is not None or self._closed:
+        if self._at is not None or self._closed or self._wanted:
             return
         if self.login_ended:
             self.waiting.emit(LOGIN_ENDED)
@@ -517,9 +546,10 @@ class AnnotateLoop(QObject):
             return
         now = time.monotonic()
         ahead = sum(i.state == "open" for i in self._images.values())
-        want = not self._exhausted and ahead < self._ahead
+        want = bool(self._wanted) or (not self._exhausted and ahead < self._ahead)
         job = next((j for j in self._jobs.values() if j.due <= now), None)
-        if want and ahead == 0 and self._load_due <= now:
+        first = bool(self._wanted) or ahead == 0  # the user waits for it
+        if want and first and self._load_due <= now:
             self._load()
         elif job is not None:
             self._save(job)
@@ -601,12 +631,28 @@ class AnnotateLoop(QObject):
             self._tell(exc, "start going through the images")
 
     def _load(self) -> None:
-        self._run(self._io_load, self._on_loaded)
+        wanted = self._wanted
 
-    def _io_load(self) -> _Image | Exception | None:
+        def loaded(result: _Image | BaseException | None) -> None:
+            if result is None and wanted:
+                self._not_free(wanted)
+            else:
+                self._on_loaded(result)
+
+        self._run(lambda: self._io_load(wanted), loaded)
+
+    def _not_free(self, annotation_id: str) -> None:
+        """The chosen image is with somebody else, who has it open or has saved it."""
+        self._on_answer()
+        if self._wanted == annotation_id:
+            self._wanted = ""
+            self.problem.emit("Somebody else is working on that image.", "")
+            self._advance()
+
+    def _io_load(self, wanted: str) -> _Image | Exception | None:
         assert self._session is not None
         try:
-            batch = self._session.next_batch()
+            batch = self._session.next_batch([wanted] if wanted else None)
             if batch is None:
                 return None
             return self._io_image(batch, batch.items[0])
@@ -665,10 +711,25 @@ class AnnotateLoop(QObject):
             self._exhausted = True
             return
         self._images[result.id] = result
-        if self._at is None:
+        if self._wanted == result.id:
+            self._wanted = ""
+            self._hand_back_idle(besides=result)
+            self._show(result)
+        elif self._at is None and not self._wanted:
             self._show(result)
         else:
             self.prepared.emit()
+
+    def _hand_back_idle(self, besides: _Image) -> None:
+        """Images the user only looked at do not stay reserved."""
+        idle = [
+            i
+            for i in self._images.values()
+            if i.state == "open" and i.draft is None and i is not besides
+        ]
+        for old in idle[: -self._ahead]:
+            del self._images[old.id]
+            self._hand_back.append(old)
 
     def _tell_not_loaded(self, exc: BaseException) -> None:
         text, details = sentence(exc, "load the next image")
@@ -794,12 +855,12 @@ class AnnotateLoop(QObject):
         if job.labels is None:
             text = f"{name} could not be marked as left out yet."
         elif job.uploaded:
-            text = f"The outlines of {name} are saved, but not in the set's table yet."
+            text = f"The labels of {name} are saved, but not in the table on OMERO yet."
         else:
             which = name if n == 1 else count(n, "image")
             saved = "saved" if self._ts.is_local else "uploaded"
             text = (
-                f"The outlines of {which} could not be {saved} yet. They are safe on "
+                f"The labels of {which} could not be {saved} yet. They are safe on "
                 "this computer."
             )
         self.problem.emit(f"{text} This is tried again by itself.", job.details)
@@ -815,14 +876,14 @@ class AnnotateLoop(QObject):
         assert self._session is not None
         if job.outcome == "review":
             self.problem.emit(
-                f"Other outlines of {image.name} are on OMERO already. Yours are kept "
+                f"Other labels of {image.name} are on OMERO already. Yours are kept "
                 "on this computer, and the image is marked for checking.",
                 f"{job.details}\nYours: {mask_path(bundle, image.id)}",
             )
             return
         kept = beside(bundle, "conflicts", image.id, job.accepted)
         self.problem.emit(
-            f"{image.name} was saved on another computer first. Those outlines are "
+            f"{image.name} was saved on another computer first. Those labels are "
             "kept; yours are in a file on this computer (Copy details).",
             f"Yours: {kept}",
         )
@@ -916,21 +977,21 @@ class AnnotateLoop(QObject):
         )
         if outlines and self._ts.is_local:
             self.problem.emit(
-                f"The outlines of {count(len(outlines), 'image')} could not be saved in the "
-                "set. They are safe on this computer: open the set again, and they are "
+                f"The labels of {count(len(outlines), 'image')} could not be saved. "
+                "They are safe on this computer: open the training set again, and they are "
                 "saved.",
                 details,
             )
         elif outlines:
             self.problem.emit(
-                f"The outlines of {count(len(outlines), 'image')} could not be "
-                "uploaded. They are safe on this computer: open the set again here "
+                f"The labels of {count(len(outlines), 'image')} could not be "
+                "uploaded. They are safe on this computer: open the training set again here "
                 "when OMERO can be reached, and they are uploaded.",
                 details,
             )
         elif ended.kept or ended.problem is not None:
             self.problem.emit(
-                "OMERO could not be told that you stopped. Open the set again here "
+                "OMERO could not be told that you stopped. Open the training set again here "
                 "later; until then some images stay reserved for you.",
                 details,
             )

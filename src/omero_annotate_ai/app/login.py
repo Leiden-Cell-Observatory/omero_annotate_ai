@@ -8,6 +8,7 @@ The password only travels to the server: it is cleared from the field as soon as
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -26,10 +27,12 @@ from qtpy.QtWidgets import (
 from ..omero import certificates
 from ..omero.simple_connection import KnownServer, SimpleOMEROConnection, is_url_host
 from .labels import wrapped
-from .window import close_quietly, sentence
+from .messages import sentence
 
 if TYPE_CHECKING:
-    from .window import MainWindow
+    from .panel import Panel
+
+logger = logging.getLogger(__name__)
 
 
 def split_host(text: str) -> tuple[str, int | None]:
@@ -49,6 +52,15 @@ def split_host(text: str) -> tuple[str, int | None]:
     return text, None
 
 
+def close_quietly(conn: Any) -> None:
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except Exception:  # noqa: BLE001 - a dead connection may raise anything
+        logger.debug("Closing the connection", exc_info=True)
+
+
 def server_label(host: str, port: int | None, username: str) -> str:
     """What the window shows at the top right: ``user @ host``."""
     where = host if port in (None, 4064) else f"{host}:{port}"
@@ -63,10 +75,10 @@ class LoginDialog(QDialog):
     connected = Signal()
 
     def __init__(
-        self, window: MainWindow, host: str | None = None, user: str | None = None
+        self, panel: Panel, host: str | None = None, user: str | None = None
     ) -> None:
-        super().__init__(window)
-        self.window_ = window
+        super().__init__(panel)
+        self.panel = panel
         self.setWindowTitle("Log in to OMERO")
         self.setModal(True)
         self.setMinimumWidth(420)
@@ -196,12 +208,12 @@ class LoginDialog(QDialog):
         def done(result: tuple[Any, str]) -> None:
             conn, username = result
             if self._cancelled:
-                self.window_.io.run(
+                self.panel.io.run(
                     lambda: close_quietly(conn), lambda _: None, lambda _: None
                 )
                 return
-            self.window_.set_connection(conn, server_label(host, port, username))
-            self.window_.say(certificates.note(host, port))
+            self.panel.set_connection(conn, server_label(host, port, username))
+            self.panel.say(certificates.note(host, port))
             self.connected.emit()
             self.accept()
 
@@ -216,7 +228,7 @@ class LoginDialog(QDialog):
         self.button.setEnabled(False)
         self.error.hide()
         self.accept_new.hide()
-        self.window_.io.run(connect, done, failed)
+        self.panel.io.run(connect, done, failed)
 
     def _accept_certificate(self) -> None:
         if self._changed is not None:

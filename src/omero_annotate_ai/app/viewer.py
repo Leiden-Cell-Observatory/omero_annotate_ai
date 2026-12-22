@@ -1,0 +1,232 @@
+# pyright: reportAttributeAccessIssue=false, reportUnknownMemberType=false
+"""An image and its labels in napari, as layers with fixed names.
+
+The layers stay when another image is shown, so what the user set in napari (opacity,
+brush size, contour, which channels are visible) stays too. Everything a tool or a model
+does to the labels goes through the Labels layer, whose own undo takes it back.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+from napari.layers import Image, Labels
+from skimage.measure import label as connected
+from skimage.measure import regionprops
+
+from ..bundle import input_path, mask_path, pixel_digest, read_tiff
+from ..rows import Row
+from ..sources import read_unit
+
+IMAGE, LABELS = "Image", "Labels"
+SPECK = 0.1
+"""A separate piece of a label smaller than this share of its largest piece is a slip of
+the brush, not another object."""
+
+
+class Viewer:
+    """The part of a napari viewer the app works with."""
+
+    def __init__(self, viewer: Any) -> None:
+        self.napari = viewer
+        self.labels: Labels | None = None
+        """The labels of the image shown."""
+
+    def show(
+        self,
+        pixels: np.ndarray,
+        labels: np.ndarray | None,
+        *,
+        channel: tuple[str, str] = (IMAGE, "gray"),
+        context: Mapping[str, np.ndarray] | None = None,
+        colormaps: Mapping[str, str] | None = None,
+        others: Mapping[str, tuple[np.ndarray, str]] | None = None,
+        editable: bool = False,
+    ) -> None:
+        """Show an image with its labels (None: without), in place of the one before.
+
+        ``channel``: its name and colormap. ``context``: other channels of the image, by
+        name, hidden until the user shows them. ``others``: more labels, each in one
+        colour.
+        """
+        wanted = {channel[0]: pixels, **(context or {})}
+        extra = others or {}
+        mine = (LABELS,) if editable or labels is not None else ()
+        for layer in list(self.napari.layers):
+            ours = layer.metadata.get("omero_annotate")
+            if ours and layer.name not in (*wanted, *extra, *mine):
+                self.napari.layers.remove(layer)
+        for name, plane in reversed(wanted.items()):  # the labelled channel on top
+            colormap = channel[1] if name == channel[0] else (colormaps or {}).get(name)
+            self._show_channel(name, plane, colormap, shown=name == channel[0])
+        for name, (mask, colour) in extra.items():
+            self._show_labels(name, np.array(mask, np.uint32), colour).editable = False
+        self.labels = None
+        if mine:
+            data = np.zeros(pixels.shape[:2], np.uint32) if labels is None else labels
+            self.labels = self._show_labels(LABELS, np.array(data, np.uint32))
+            self.labels.editable = editable
+            self.napari.layers.selection.active = self.labels
+        self.napari.reset_view()
+
+    def clear(self) -> None:
+        """No image."""
+        for layer in list(self.napari.layers):
+            if layer.metadata.get("omero_annotate"):
+                self.napari.layers.remove(layer)
+        self.labels = None
+
+    def _ours(self, name: str) -> Any:
+        found = (x for x in self.napari.layers if x.name == name)
+        return next((x for x in found if x.metadata.get("omero_annotate")), None)
+
+    def _show_channel(
+        self, name: str, plane: np.ndarray, colormap: str | None, *, shown: bool
+    ) -> None:
+        layer = self._ours(name)
+        if layer is None:
+            layer = Image(
+                plane,
+                name=name,
+                colormap=colormap or "gray",
+                blending="additive",
+                visible=shown,
+                metadata={"omero_annotate": True},
+            )
+            below = [
+                i for i, x in enumerate(self.napari.layers) if isinstance(x, Labels)
+            ]
+            self.napari.layers.insert(
+                min(below, default=len(self.napari.layers)), layer
+            )
+        else:
+            layer.data = plane
+        low, high = np.percentile(plane[::4, ::4], (0.1, 99.9))
+        layer.reset_contrast_limits_range()
+        layer.contrast_limits = float(low), float(max(high, low + 1))
+
+    def _show_labels(self, name: str, data: np.ndarray, colour: str = "") -> Labels:
+        layer = self._ours(name)
+        if layer is None:
+            more: dict[str, Any] = (
+                {"colormap": {None: colour, 0: "transparent"}} if colour else {}
+            )
+            layer = Labels(data, name=name, metadata={"omero_annotate": True}, **more)
+            self.napari.layers.append(layer)
+        else:
+            layer.data = data
+            layer._reset_history()  # noqa: SLF001 - undo must not reach the image before
+        layer.selected_label = 1
+        return layer
+
+    def view(self) -> tuple[float, float, float, float]:
+        """The part of the image on screen, as ``(y0, x0, y1, x1)``."""
+        if self.labels is None:
+            return 0, 0, 1, 1
+        (y0, x0), (y1, x1) = self.labels.corner_pixels
+        return float(y0), float(x0), float(y1), float(x1)
+
+
+# --- Labels -------------------------------------------------------------------------------
+
+
+def add_object(layer: Labels, mask: np.ndarray, at: tuple[int, int]) -> int:
+    """Add what a model outlined at pixel ``at`` as a new label, where there is none yet;
+    its number, or 0 when there is nothing. One piece: a model also leaves specks."""
+    labels = np.asarray(layer.data)
+    free = mask.astype(bool) & (labels == 0)
+    if not free[at]:
+        return 0
+    pieces = np.asarray(connected(free, connectivity=1))
+    index = np.nonzero(pieces == pieces[at[0], at[1]])
+    number = int(labels.max()) + 1
+    layer.data_setitem(index, number)
+    layer.selected_label = number
+    return number
+
+
+def add_found(layer: Labels, found: np.ndarray) -> list[int]:
+    """Add the objects a model found where there are no labels yet: one that lies for
+    more than half on a label is left out. The new numbers."""
+    labels = np.asarray(layer.data)
+    _, numbered = np.unique(found, return_inverse=True)
+    numbered = numbered.reshape(found.shape)
+    if found.min() > 0:  # no background at all
+        numbered += 1
+    free = np.where(labels == 0, numbered, 0)
+    size = np.bincount(numbered.ravel())
+    left = np.bincount(free.ravel(), minlength=size.size)
+    keep = np.flatnonzero((left > 0) & (left >= 0.5 * size))
+    keep = keep[keep > 0]
+    new = np.zeros(size.size, np.uint32)
+    start = int(labels.max()) + 1
+    new[keep] = np.arange(start, start + keep.size)
+    index = np.nonzero(new[free])
+    if keep.size:
+        layer.data_setitem(index, new[free[index]])
+    return new[keep].tolist()
+
+
+def remove_label(layer: Labels, number: int) -> None:
+    layer.data_setitem(np.nonzero(np.asarray(layer.data) == number), 0)
+
+
+def separate(labels: np.ndarray) -> tuple[np.ndarray, int]:
+    """Two objects drawn with the same number are two objects: each separate piece gets
+    its own. The labels, and how many numbers were added."""
+    pieces = regionprops(connected(labels, connectivity=2))
+    largest: dict[int, float] = {}
+    for piece in pieces:
+        number = int(labels[tuple(piece.coords[0])])
+        largest[number] = max(largest.get(number, 0), piece.area)
+    result, added, kept = labels.copy(), 0, set[int]()
+    for piece in sorted(pieces, key=lambda p: -p.area):
+        number = int(labels[tuple(piece.coords[0])])
+        if number in kept and piece.area >= SPECK * largest[number]:
+            added += 1
+            result[tuple(piece.coords.T)] = int(labels.max()) + added
+        kept.add(number)
+    return result, added
+
+
+def count(labels: np.ndarray) -> int:
+    """How many objects there are."""
+    return int(np.count_nonzero(np.unique(labels)))
+
+
+# --- Reading an image to look at (on the IO worker) ---------------------------------------
+
+
+def read_pixels(ts: Any, row: Row) -> np.ndarray:
+    """The channel that is labelled: the folder's copy if it is the labelled one, else
+    from where the images are."""
+    path = input_path(ts.bundle_dir, row.annotation_id)
+    if path.exists():
+        pixels = read_tiff(path, lambda: path.stat().st_size)  # saved uncompressed
+        if row.input_digest is None or pixel_digest(pixels) == row.input_digest:
+            return pixels
+    ts.ensure_connected()
+    return read_unit(ts.image_source, row, ts.config.label_channel())
+
+
+def read_labels(ts: Any, row: Row) -> np.ndarray | None:
+    """The saved labels: the folder's copy if it is the one in the table, else the file
+    on OMERO. None without labels, or when they are in neither place.
+
+    Unlike ``TrainingSet.saved_mask`` a download is not kept in the set's folder:
+    looking at everybody's labels must not leave copies there that a later repair
+    reports as different once a colleague corrects them.
+    """
+    if not row.processed or row.excluded:
+        return None
+    path = mask_path(ts.bundle_dir, row.annotation_id)
+    if path.exists():
+        mask = read_tiff(path, lambda: ts.most_pixels(row))
+        if ts.is_local or row.label_id is None or pixel_digest(mask) == row.mask_digest:
+            return mask
+    if not ts.is_local and row.label_id is not None:
+        ts.ensure_connected()
+        return ts.download_mask(row, row.label_id)
+    return None
